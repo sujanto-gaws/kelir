@@ -2081,7 +2081,11 @@ While the major version is `0`, the public API may change in any release.
       graph's timing test measures through the Chrome DevTools Protocol, which
       only Chromium speaks, so it cannot run in Firefox as written.
   - **Chrome and Edge are run by CI's manual job**, *Browser compatibility
-    (Chrome, Edge, Firefox)*, and their result is not recorded here.
+    (Chrome, Edge, Firefox)*. Its run of 2026-11-27
+    ([46007750369](https://github.com/sujanto-gaws/kelir/actions/runs/46007750369))
+    passed every flow in both: Chrome 157.0.8103.78 and Edge 157.0.4341.60,
+    51 of 51 each. Firefox 153.0 passed 48 of the whole suite's 52, the four
+    failures being the three findings above.
 
 ## [0.9.0] — 2026-10-09
 
