@@ -525,6 +525,18 @@ While the major version is `0`, the public API may change in any release.
 
 ### Added
 
+- **A restore drill** ([#959](https://github.com/sujanto-gaws/kelir/issues/959),
+  NFR-AVA-004, NFR-SEC-009). `node load/drill.mjs` takes a backup by the
+  timer's own command and settings, removes the stack with its volumes, restores
+  both halves onto an empty stack under a new store key, and checks them by
+  counts and checksums. It times the restore against the 4-hour RTO and reads
+  the RPO from the timer. Its one run, on 2026-12-01, restored 10,000 documents
+  and 1,000 objects in 95.1 s. CI's `restore-drill` job runs the same script
+  only when the workflow is started by hand, keeps the record as an artifact,
+  and is not a required check. The
+  [Installation and Deployment guide](docs/operations/01.%20Installation%20and%20Deployment.md)
+  §8.3 has the figures.
+
 - **Every shell page shows where it sits** ([#968](https://github.com/sujanto-gaws/kelir/issues/968),
   NFR-USE-002). A trail above the page reads from Dashboard down, such as
   *Dashboard › Administration › Forms › Purchase requisition*. Each earlier
@@ -2086,6 +2098,22 @@ While the major version is `0`, the public API may change in any release.
     passed every flow in both: Chrome 157.0.8103.78 and Edge 157.0.4341.60,
     51 of 51 each. Firefox 153.0 passed 48 of the whole suite's 52, the four
     failures being the three findings above.
+- **The backup timer's worst-case gap is 24 h 15 min, over NFR-AVA-004's
+  24-hour RPO** ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037)).
+  The timer fires daily at 02:30 host time with `RandomizedDelaySec=15m`, so two
+  backups can be up to 87,300 s apart, against 86,400 s. It is read from the
+  timer, not measured. By the product owner's ruling on #959 (2026-12-01) it
+  does not hold the tag, and is to be fixed after it. The restore itself
+  took 95.1 s against the 4-hour RTO.
+- **Restore time grows with the number of objects, not only their size**
+  ([#1038](https://github.com/sujanto-gaws/kelir/issues/1038)). The drill
+  restored 20 KiB objects at about 13 a second, so 4 hours holds about 185,000
+  of them. That is arithmetic and not a breach; a store of many small
+  attachments should time its own restore. The Installation and Deployment
+  guide §8.3 sets it beside the 2026-10-28 figure by bytes.
+- **An attachment whose object is missing answers 500, not 404**
+  ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039)). The drill saw
+  it when the database was restored without the store. Restore both halves.
 
 ## [0.9.0] — 2026-10-09
 

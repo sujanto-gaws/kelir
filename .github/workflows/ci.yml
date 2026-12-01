@@ -1024,6 +1024,44 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+  restore-drill:
+    name: Restore drill (NFR-AVA-004, NFR-SEC-009)
+    runs-on: ubuntu-latest
+
+    # #959, plan 22 row 14: a backup taken by the unit's own command, the
+    # stack removed with its volumes, and both halves restored onto an empty
+    # one and timed. **Started by hand and never on a push or a pull
+    # request**, by the product owner's ruling (2026-12-01): the drill's
+    # evidence is one run by hand on a named machine, and this job runs the
+    # same script so it can be run again. It is not a required check.
+    # `gh workflow run ci.yml --ref <branch>` starts it; `load/README.md`
+    # says how to read the record.
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Run the drill
+        run: node load/drill.mjs
+
+      - name: Keep the record
+        # The record only: the archives, the identity and the env file never
+        # leave the runner.
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: restore-drill
+          path: |
+            load/.run/drill/*/record.txt
+            load/.run/drill/*/record.json
+          if-no-files-found: warn
+          retention-days: 90
+
   n-minus-one:
     name: N−1 rehearsal (PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
