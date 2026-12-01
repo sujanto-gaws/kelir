@@ -15,6 +15,11 @@
 #       (the store half into a bucket with no default encryption, then asks
 #       each restored object for its own, #921), and checks retention, the
 #       upgrade's conversion and the refusals.
+#   encryption-at-rest.probe.sh archives <dump.age> <objects.age> <marker> <store-key-file>
+#       Reads a pair kelir-backup has already written: the restore drill's,
+#       at 10,000 documents and 1,000 objects (#959 AC7). The `backup` mode's
+#       raw-read checks on that pair, and two refusals: neither half decrypts
+#       with the store key, nor with an identity it was not encrypted to.
 #   encryption-at-rest.probe.sh deploy
 #       Runs deploy.sh against stubs and checks what it refuses, and that it
 #       refuses before any pull, build or deploy.
@@ -517,6 +522,32 @@ probe_backup() {
 }
 
 # ---------------------------------------------------------------------------
+# archives: #959 AC7, on the restore drill's pair
+# ---------------------------------------------------------------------------
+
+decrypt_refused() { ! age --decrypt -i "$1" "$2" > /dev/null 2>&1; }
+
+probe_archives() {
+    (( $# == 4 )) || { echo "usage: $0 archives <dump.age> <objects.age> <marker> <store-key-file>"; exit 2; }
+    local dump="$1" objects="$2" marker="$3" store_key="$4" archive
+
+    echo "#959 AC7 the pair $(basename "${dump}") and $(basename "${objects}")"
+    check "the dump archive's first line is ${AGE_HEADER}" first_line_is_age "${dump}"
+    check "the dump archive does not start PGDMP" not_pgdmp "${dump}"
+    check "pg_restore --list refuses the raw dump archive" pg_restore_refuses "${dump}"
+    check "the store archive's first line is ${AGE_HEADER}" first_line_is_age "${objects}"
+    check "a raw read of the dump archive finds no '${marker}'" holds_no "${marker}" "${dump}"
+    check "a raw read of the store archive finds no '${marker}'" holds_no "${marker}" "${objects}"
+
+    age-keygen -o "${work}/stranger" 2> /dev/null
+    for archive in "${dump}" "${objects}"; do
+        check "the store key does not decrypt $(basename "${archive}")" decrypt_refused "${store_key}" "${archive}"
+        check "an identity it was not encrypted to does not decrypt $(basename "${archive}")" \
+            decrypt_refused "${work}/stranger" "${archive}"
+    done
+}
+
+# ---------------------------------------------------------------------------
 # deploy: AC10, and AC11's pre-deploy backup
 # ---------------------------------------------------------------------------
 
@@ -612,8 +643,9 @@ ENV
 case "${1:-}" in
     objects) shift; probe_objects "$@" ;;
     backup) shift; probe_backup "$@" ;;
+    archives) shift; probe_archives "$@" ;;
     deploy) shift; probe_deploy "$@" ;;
-    *) echo "usage: $0 objects <marker>... | backup <marker> | deploy"; exit 2 ;;
+    *) echo "usage: $0 objects <marker>... | backup <marker> | archives <dump> <objects> <marker> <store-key> | deploy"; exit 2 ;;
 esac
 
 if (( failures > 0 )); then

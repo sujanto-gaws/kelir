@@ -102,6 +102,32 @@ node run.mjs down
 
 It writes `stack-verified.json`, `race.json`, `traffic-*.json`, `cross-*.json`, `split-*.json`, `split-*-smoke-*.log`, `errors-*.json` and `e2e-*.log` to the run's directory. The two backends share one kernel, so their clocks cannot differ here, and `token` says nothing about skew.
 
+## The restore drill
+
+`node drill.mjs` is [#959](https://github.com/sujanto-gaws/kelir/issues/959), construction plan 22 row 14: NFR-AVA-004's daily backup, RPO and RTO, and NFR-SEC-009's encrypted archives, on the release images tagged with the commit's short sha. **One run, by hand, on a named machine**, whose record is the evidence. CI's `restore-drill` job runs the same script when the workflow is started by hand, and keeps the record as an artifact. It is not a required check.
+
+```bash
+node drill.mjs          # about 3 minutes once the images exist; exit 0, 1, or 2 for a refusal
+node drill.mjs down     # removes what a drill left, if it was stopped part way
+```
+
+It needs Node 24 and Docker with Compose; nothing else on the host. `npm ci` is not needed. It builds `kelir-backend:<sha>` if it is missing, and `kelir-drill-tools:<sha>`: Ubuntu 24.04 with `postgresql-16`, `age`, `jq`, `docker-cli`, `curl` and `systemd`, the host the provisioner makes less its Docker daemon.
+
+**What it does, in order.**
+
+1. **Reads the unit and the timer from `deploy/staging/provision-ubuntu-24.sh`'s text**, not retyped. It refuses an `ExecStart` the provisioner does not install from `kelir-backup.sh`. `systemd-analyze verify` reads both units, `systemd-analyze calendar` gives the next three elapses, and the RPO reader is tested on copies of the timer with delays of 0, 15 min and 2 h.
+2. **Starts its own project**, `kelir-drill`, from the release compose file and `compose.overlay.yml`: PostgreSQL 16 and MinIO publish no host port, and Caddy, the one service that does, is not started. A tools container reaches both by service name on the project's network. It seeds with `seed/seed.mjs`, then writes one 20,480-byte object behind each of the 1,000 attachment rows, with `--enc-s3`, and sets both checksum columns to `sha256:<hex>` in its own database. `seed.sql` is unchanged.
+3. **Takes the backup by the unit's own command and settings**, as root, in the tools container. The record lists each setting that differs from the unit's.
+4. **Probes the pair** with `encryption-at-rest.probe.sh archives`.
+5. **Writes a canary row and object, removes the stack with its volumes**, and restores onto an empty stack under a new store key, as the Installation guide §8.3 does: the identity copied in, the database dropped and made again, `age --decrypt | pg_restore --no-owner --role=<owner>`, the backend up as `kelir_app`, then `kelir-restore-objects`.
+6. **Verifies both halves** by counts and checksums, downloads 5 attachments through the API, and finds the canary absent and the last row before the backup present.
+
+**The RTO clock is machine time**, from the removal of the volumes to the end of verification. Image builds and pulls, the tools image, the backup itself and people's time are not in it, and the record names them. **The RPO is read from the timer, not measured**: the worst case is the interval between elapses plus `RandomizedDelaySec`. A worst case over 24 h is printed as a finding and does not change the exit status.
+
+**What it keeps.** `.run/drill/<time>/` holds `record.txt`, `record.json`, the detail ids and `backups/`, the pair, mode 600 and handed back to the user who ran it. The identity is made in a directory of its own under the system's temporary directory, outside the stack and the run directory, and removed with the stack. The stack's env file is removed too. Nothing in `.run/` is committed. `KELIR_DRILL_KEEP=1` leaves the stack up for a look.
+
+It takes the refusals in `guard.mjs`, and `KELIR_DRILL_PROJECT`, `KELIR_DRILL_DATABASE` and `KELIR_DRILL_IMAGE_TAG` to move it.
+
 ## How to read the output
 
 `measure` prints `summary.json` and exits 1 when the measurement is void.
@@ -170,6 +196,7 @@ The numbers carry these, and any record of them should too.
 | `compose.two-backends.yml` | What #780 adds over that, and why |
 | `two-backends.mjs` | #780's steps: the cold starts, the counts, the cross-instance checks |
 | `two-backends.test.mjs` | Tests of what those steps read from a log: `node --test` |
+| `drill.mjs` | The restore drill (#959) |
 | `seed/seed.sql` | The data set (AC3, AC4) |
 | `seed/seed.mjs` | Runs it, and holds the counts it must equal |
 | `scenarios/views.js` | What a list and a detail send, shared by the two scenarios |
