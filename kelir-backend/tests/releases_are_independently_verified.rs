@@ -1621,10 +1621,23 @@ fn unresolved(cited: &str, on_disk: &BTreeSet<String>) -> Option<String> {
     }
 }
 
-/// The Aftermath's follow-up block: the answer on the `- **Follow-ups filed:**`
-/// line, and every row indented under it.
+/// The Aftermath's follow-up blocks: for each `Follow-ups filed` label line,
+/// its answer and every row indented under it.
 ///
-/// `None` means the record has no such line inside an `## Aftermath` section —
+/// **Every label is read, not the first**
+/// ([#974](https://github.com/sujanto-gaws/kelir/issues/974)). Record 25's
+/// probe R1 ([record 25](../../projects/verifications/25.%20Sprint%2025%20Independent%20Pass.md)
+/// finding 5) passed record 07's unfiled row under a second label below a first
+/// answering `none`, and under the real label below a fenced example of it: the
+/// walk read only the first block, and a fenced example counted. **Now every
+/// label line is judged** ([`follow_ups_label`]), fenced or not, inside an HTML
+/// comment block or not, under any list marker or quote prefix: each block runs
+/// to where it ends, the next label is looked for from there, and
+/// [`read_aftermath`] judges every block. A fenced example is judged as a label,
+/// which can cost a refusal and never excuses a real label's rows. **A block-quoted label is unreadable**:
+/// its rows are quoted too, and the walk does not read inside a quote.
+///
+/// Empty means the record has no such line inside an `## Aftermath` section —
 /// which rule 10 treats as a failure rather than an exemption, for door B's
 /// reason: **a shape the walk cannot find must not be a shape the walk
 /// ignores.**
@@ -1669,8 +1682,10 @@ fn unresolved(cited: &str, on_disk: &BTreeSet<String>) -> Option<String> {
 /// finding 5 wrote record 07's unfiled row under `* `, `+ `, `2. ` and `-` with
 /// a tab, and each was joined to the filed row above it as a wrapped line and
 /// passed — four list items to a reader, one row to the walk.
-fn follow_up_block(body: &str) -> Option<(String, Vec<String>)> {
-    let after_heading = body.split_once(AFTERMATH_HEADING)?.1;
+fn follow_up_block(body: &str) -> Vec<(String, Vec<String>)> {
+    let Some((_, after_heading)) = body.split_once(AFTERMATH_HEADING) else {
+        return Vec::new();
+    };
 
     // Stop at the next section, so a `- **Follow-ups filed:**` line further
     // down the document cannot stand in for a missing one here.
@@ -1679,44 +1694,72 @@ fn follow_up_block(body: &str) -> Option<(String, Vec<String>)> {
         None => after_heading,
     };
 
-    let mut lines = section.lines();
-    let label = lines.find(|line| line.trim_start().starts_with(FOLLOW_UPS_LABEL))?;
+    let mut lines = section.lines().peekable();
+    let mut blocks = Vec::new();
 
-    let mut answer = label.trim_start()[FOLLOW_UPS_LABEL.len()..]
-        .trim()
-        .to_owned();
-    let mut rows: Vec<String> = Vec::new();
-    let mut after_blank = false;
-
-    for line in lines {
-        let trimmed = line.trim();
-
-        if trimmed.is_empty() {
-            // Shape C: a blank line makes the list loose, and does not end it.
-            after_blank = true;
+    // #974: every label line, each from where the last block ended.
+    while let Some((answer, quoted)) = lines.find_map(follow_ups_label) {
+        if quoted {
+            // An empty answer with no rows is unreadable, which fails closed.
+            blocks.push((String::new(), Vec::new()));
             continue;
         }
 
-        // #563: a line not indented with a space or a tab is at column 0, and
-        // only a lazy continuation line keeps the list going there.
-        let indented = line.starts_with([' ', '\t']);
-        if !indented && (after_blank || starts_a_block(line)) {
-            break;
-        }
-        after_blank = false;
+        let mut answer = answer.trim().to_owned();
+        let mut rows: Vec<String> = Vec::new();
+        let mut after_blank = false;
 
-        if indented && (after_list_marker(line).is_some() || trimmed.starts_with("~~")) {
-            rows.push(trimmed.to_owned());
-        } else {
-            // Shape D, and a lazy line: a wrapped line belongs to the item
-            // above it.
-            let item = rows.last_mut().unwrap_or(&mut answer);
-            item.push(' ');
-            item.push_str(trimmed);
+        while let Some(&line) = lines.peek() {
+            let trimmed = line.trim();
+
+            // #563: a line not indented with a space or a tab is at column 0,
+            // and only a lazy continuation line keeps the list going there.
+            // The line that ends the block is left for the next label search.
+            let indented = line.starts_with([' ', '\t']);
+            if !trimmed.is_empty() && !indented && (after_blank || starts_a_block(line)) {
+                break;
+            }
+            lines.next();
+
+            if trimmed.is_empty() {
+                // Shape C: a blank line makes the list loose, and does not end it.
+                after_blank = true;
+                continue;
+            }
+            after_blank = false;
+
+            if indented && (after_list_marker(line).is_some() || trimmed.starts_with("~~")) {
+                rows.push(trimmed.to_owned());
+            } else {
+                // Shape D, and a lazy line: a wrapped line belongs to the item
+                // above it.
+                let item = rows.last_mut().unwrap_or(&mut answer);
+                item.push(' ');
+                item.push_str(trimmed);
+            }
         }
+
+        blocks.push((answer, rows));
     }
 
-    Some((answer, rows))
+    blocks
+}
+
+/// The answer on a `Follow-ups filed` label line, and whether the line is
+/// block-quoted ([#974](https://github.com/sujanto-gaws/kelir/issues/974)):
+/// any indent, any `>` prefixes, any list marker ([`after_list_marker`]),
+/// spaces or tabs, and then the label's words. Not a mention mid-line.
+fn follow_ups_label(line: &str) -> Option<(&str, bool)> {
+    let mut rest = line.trim_start();
+    let mut quoted = false;
+    while let Some(inner) = rest.strip_prefix('>') {
+        rest = inner.trim_start_matches([' ', '\t']);
+        quoted = true;
+    }
+
+    let words = &FOLLOW_UPS_LABEL["- ".len()..];
+    let rest = after_list_marker(rest)?.trim_start_matches([' ', '\t']);
+    rest.strip_prefix(words).map(|answer| (answer, quoted))
 }
 
 /// The text after the CommonMark list marker `line` opens with, if it opens
@@ -1908,22 +1951,28 @@ enum Aftermath {
 ///   which is how shape B's `— recorded nonetheless` got through. A row is a
 ///   follow-up, and a follow-up opens with its issue.
 fn read_aftermath(body: &str) -> Aftermath {
-    let Some((answer, rows)) = follow_up_block(body) else {
-        return Aftermath::Unreadable;
-    };
-
-    // An answer that neither says `none` nor has rows beneath it is the shape
-    // record 07 would have had if its row had been deleted rather than left
-    // unfiled — which must not be the cheap way out.
-    if rows.is_empty() && !says_none(&answer) {
+    let blocks = follow_up_block(body);
+    if blocks.is_empty() {
         return Aftermath::Unreadable;
     }
 
-    Aftermath::Unfiled(
-        rows.into_iter()
-            .filter(|row| !row_opens_with_issue_link(row))
-            .collect(),
-    )
+    // #974: every block is judged, and one unreadable block is enough.
+    let mut unfiled = Vec::new();
+    for (answer, rows) in blocks {
+        // An answer that neither says `none` nor has rows beneath it is the
+        // shape record 07 would have had if its row had been deleted rather
+        // than left unfiled — which must not be the cheap way out.
+        if rows.is_empty() && !says_none(&answer) {
+            return Aftermath::Unreadable;
+        }
+
+        unfiled.extend(
+            rows.into_iter()
+                .filter(|row| !row_opens_with_issue_link(row)),
+        );
+    }
+
+    Aftermath::Unfiled(unfiled)
 }
 
 /// The run of fence characters a line opens with, as its character, its
@@ -3262,7 +3311,9 @@ fn the_pre_rule_releases_are_named_rather_than_silently_skipped() {
 ///   the rows after it.
 /// - **A follow-up under another label** — `- **Issues found post-release:**`,
 ///   or record 02's `- **Carried into the sprint plan:**`. Rule 10 reads the
-///   one label the template gives follow-ups.
+///   one label the template gives follow-ups — every line carrying it since
+///   [#974](https://github.com/sujanto-gaws/kelir/issues/974), fenced or not,
+///   under any list marker or quote prefix — and no other label.
 /// - **A row that opens with an issue and then describes a second follow-up
 ///   that has none.** The row's subject is filed; what else the row says is
 ///   prose, and judging prose is what the pass is for.
@@ -3279,8 +3330,9 @@ fn the_pre_rule_releases_are_named_rather_than_silently_skipped() {
 ///   a row, and refused, where CommonMark would keep it in the paragraph.
 /// - **A fenced code block inside the follow-up block** is not recognised as
 ///   one: its indented lines opening `-`, `*`, `+` or `N.` are read as rows.
-///   Before #486 only its `- ` lines were. That costs a refusal, not a pass, and
-///   no record `main` has held carries one.
+///   Before #486 only its `- ` lines were. Since #974 a fenced label is judged
+///   as a label too. That can cost a refusal and never excuses a real label's
+///   rows; a fenced `none` with no real label is accepted, as on `main`.
 ///
 /// Two more, drawn 2026-10-29 when [#563](https://github.com/sujanto-gaws/kelir/issues/563)
 /// read past a lazy line at column 0:
@@ -3658,7 +3710,10 @@ fn a_line_that_only_looks_like_a_marker_continues_the_row() {
         let body = record_with_follow_ups(&format!(
             "- **Follow-ups filed:** one:\n{RECORD_07_FILED_ROW}\n    {wrapped}"
         ));
-        let (_, rows) = follow_up_block(&body).expect("the block is readable");
+        // #974: the reader returns every block, and this record has one.
+        let [(_, rows)] = &follow_up_block(&body)[..] else {
+            panic!("the block is readable");
+        };
         assert_eq!(
             rows.len(),
             1,
@@ -6632,4 +6687,245 @@ fn rule_14_reads_a_citation_outside_the_independent_pass_row() {
         "rule 14 read only the row, and the walk found:\n  {}",
         refused.join("\n  ")
     );
+}
+
+// ---------------------------------------------------------------------------
+// Every follow-ups label (#974)
+// ---------------------------------------------------------------------------
+
+/// A fenced example of the label, as a record quoting the template writes it.
+const FENCED_LABEL: &str = "```markdown\n- **Follow-ups filed:** none\n```";
+
+/// **R1's first shape: a second label is read**
+/// ([#974](https://github.com/sujanto-gaws/kelir/issues/974)). Under a first
+/// label answering `none`, record 07's row sat under a second, and passed.
+#[test]
+fn a_second_follow_ups_label_is_read() {
+    let r1_first = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** none\n- **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&r1_first),
+        "R1: record 07's row under a second label, after a first that says `none`: {:?}",
+        read_aftermath(&r1_first)
+    );
+
+    let after_a_filed_block = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** one:\n{RECORD_07_FILED_ROW}\n\n\
+         - **Follow-ups filed:** none\n\n- **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&after_a_filed_block),
+        "a third label, past a filed block and a blank line: {:?}",
+        read_aftermath(&after_a_filed_block)
+    );
+
+    let first_unfiled = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}\n\
+         - **Follow-ups filed:** one:\n{RECORD_07_FILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&first_unfiled),
+        "a clean second label does not excuse the first: {:?}",
+        read_aftermath(&first_unfiled)
+    );
+}
+
+/// **A label is a label under any list marker or quote prefix**: R1's first
+/// shape, with the second label written each way a reader sees a list item.
+#[test]
+fn a_label_under_any_marker_is_read() {
+    for marker in ["* ", "+ ", "1. ", "2) ", "-  ", "-\t", "*\t "] {
+        let body = record_with_follow_ups(&format!(
+            "- **Follow-ups filed:** none\n{marker}**Follow-ups filed:** one:\n\
+             {RECORD_07_UNFILED_ROW}"
+        ));
+        assert!(
+            refuses_the_unfiled_row(&body),
+            "R1 with the second label under {marker:?}: {:?}",
+            read_aftermath(&body)
+        );
+    }
+
+    let indented = record_with_follow_ups(&format!(
+        " - **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&indented),
+        "a label indented one space: {:?}",
+        read_aftermath(&indented)
+    );
+
+    // A quoted label's rows are quoted too, and are not read: the record is
+    // unreadable, which is a refusal, never a pass.
+    for quote in ["> - ", ">- ", "> > * ", ">\t1. "] {
+        for follow_ups in [
+            format!("- **Follow-ups filed:** none\n{quote}**Follow-ups filed:** one:\n>   - row"),
+            format!("{quote}**Follow-ups filed:** none\n{RECORD_07_FILED_ROW}"),
+        ] {
+            let body = record_with_follow_ups(&follow_ups);
+            assert_eq!(
+                read_aftermath(&body),
+                Aftermath::Unreadable,
+                "a label quoted with {quote:?}: {follow_ups:?}"
+            );
+        }
+    }
+}
+
+/// **Every block is judged by the same rules**, so a second label that is
+/// unreadable makes the record unreadable, whatever the first one says.
+#[test]
+fn an_unreadable_second_label_makes_the_record_unreadable() {
+    for second in ["one:", "none yet", "none of it filed yet"] {
+        let body = record_with_follow_ups(&format!(
+            "- **Follow-ups filed:** none\n- **Follow-ups filed:** {second}"
+        ));
+        assert_eq!(
+            read_aftermath(&body),
+            Aftermath::Unreadable,
+            "a second label answering {second:?} with no row under it"
+        );
+    }
+}
+
+/// **R1's second shape: a fenced label does not stand in for the real one**
+/// ([#974](https://github.com/sujanto-gaws/kelir/issues/974)). A fenced example
+/// before the real label was read in its place, and the real one never was.
+#[test]
+fn a_fenced_label_does_not_stand_in_for_the_real_one() {
+    let r1_second = record_with_follow_ups(&format!(
+        "{FENCED_LABEL}\n- **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&r1_second),
+        "R1: a fenced example label before the real one carrying record 07's row: {:?}",
+        read_aftermath(&r1_second)
+    );
+
+    let tilde = record_with_follow_ups(&format!(
+        "~~~\n- **Follow-ups filed:** none\n~~~\n\n- **Follow-ups filed:** one:\n\
+         {RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&tilde),
+        "a tilde fence: {:?}",
+        read_aftermath(&tilde)
+    );
+
+    // The gate's REG1: a closing fence indented five spaces closes nothing, so
+    // a fence-skipping search (since dropped) lost the real label and read a
+    // later example.
+    let reg1 = record_with_follow_ups(&format!(
+        "- Example:\n  ```\n  text\n     ```\n- **Follow-ups filed:** one:\n\
+         {RECORD_07_UNFILED_ROW}\n\n{FENCED_LABEL}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&reg1),
+        "REG1: a fence that never closes hid the real label: {:?}",
+        read_aftermath(&reg1)
+    );
+}
+
+/// **A fenced label is judged as a label**: alone it is read by its answer, and
+/// an unfiled row under it is refused — a false refusal, never a pass; a label
+/// in an HTML comment block is judged the same way.
+#[test]
+fn a_fenced_label_is_judged_as_a_label() {
+    let only_fenced = record_with_follow_ups(FENCED_LABEL);
+    assert!(
+        accepted(&only_fenced),
+        "an Aftermath whose only label is fenced is read by that label: {:?}",
+        read_aftermath(&only_fenced)
+    );
+
+    let fenced_unfiled = record_with_follow_ups(&format!(
+        "```markdown\n- **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}\n```\n\
+         - **Follow-ups filed:** none"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&fenced_unfiled),
+        "an unfiled row under a fenced label, beside a clean real one: {:?}",
+        read_aftermath(&fenced_unfiled)
+    );
+
+    let commented = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** none\n\n<!--\n- **Follow-ups filed:** one:\n\
+         {RECORD_07_UNFILED_ROW}\n-->"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&commented),
+        "a label in an HTML comment block is read and judged: {:?}",
+        read_aftermath(&commented)
+    );
+}
+
+/// **The label is still found only in the Aftermath, and only at a line's
+/// start, after any indent or marker**: a label in a later `## ` section, or
+/// the label's words mid-line, is not one.
+#[test]
+fn a_label_elsewhere_is_still_not_a_label() {
+    let later_section = "\n## Notes\n\n- **Follow-ups filed:** one:\n";
+
+    let after_a_clean_one = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** none\n{later_section}{RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        accepted(&after_a_clean_one),
+        "a label in a later section is not the Aftermath's: {:?}",
+        read_aftermath(&after_a_clean_one)
+    );
+
+    let in_place_of_one = record_with_follow_ups(&format!("{later_section}{RECORD_07_FILED_ROW}"));
+    assert_eq!(
+        read_aftermath(&in_place_of_one),
+        Aftermath::Unreadable,
+        "a label in a later section does not stand in for a missing one"
+    );
+
+    for mention in [
+        "A second `- **Follow-ups filed:**` line would be read too:",
+        "- see **Follow-ups filed:** in the template:",
+    ] {
+        let mid_line = record_with_follow_ups(&format!(
+            "- **Follow-ups filed:** none\n\n{mention}\n{RECORD_07_UNFILED_ROW}"
+        ));
+        assert!(
+            accepted(&mid_line),
+            "the label's words mid-line are not a label: {mention:?}: {:?}",
+            read_aftermath(&mid_line)
+        );
+    }
+}
+
+/// **The controls**: record 07's row under a single label is still refused,
+/// and a clean record with two labels is accepted.
+#[test]
+fn one_label_and_two_clean_labels_are_judged_as_before() {
+    let control = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}"
+    ));
+    assert!(
+        refuses_the_unfiled_row(&control),
+        "R1's control: record 07's row under a single label: {:?}",
+        read_aftermath(&control)
+    );
+
+    for follow_ups in [
+        format!(
+            "- **Follow-ups filed:** none\n- **Follow-ups filed:** one:\n{RECORD_07_FILED_ROW}"
+        ),
+        format!(
+            "- **Follow-ups filed:** one:\n{RECORD_07_FILED_ROW}\n\n\
+             * **Follow-ups filed:** one:\n{RECORD_07_FILED_ROW}"
+        ),
+        "- **Follow-ups filed:** none\n- **Follow-ups filed:** `none`".to_owned(),
+    ] {
+        let clean = record_with_follow_ups(&follow_ups);
+        assert!(
+            accepted(&clean),
+            "a clean record with two labels: {:?}",
+            read_aftermath(&clean)
+        );
+    }
 }
