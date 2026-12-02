@@ -33,6 +33,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
+use common::audit_chain::{chain_breaks, stored_rows};
 use common::{fixtures, TestApp};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -482,6 +483,39 @@ async fn a_transition_is_audited_under_its_own_action_with_both_ends_and_the_rea
     .await
     .expect("query runs");
     assert_eq!(borrowed, 0, "the transition was audited as a status change");
+}
+
+/// **[#971], [#925]: a blank transition `reason` is audited as null.** Empty,
+/// spaces or U+200B alone leaves the audit row's `reason` null; a visible one
+/// is stored trimmed, its invisible edge kept. The chain still verifies.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+/// [#925]: https://github.com/sujanto-gaws/kelir/issues/925
+#[tokio::test]
+async fn a_blank_transition_reason_is_audited_as_null() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (index, (sent, stored)) in fixtures::OPTIONAL_TEXTS.into_iter().enumerate() {
+        let party = given_party(&app, &token, &format!("PARTY-REASON-{index}")).await;
+        let path = format!("{PARTIES}/{party}/transition");
+        let body = json!({ "recordStatusId": "ACTIVE", "reason": sent });
+        let (status, body) = transition(&app, &token, &path, body).await;
+        assert_eq!(status, StatusCode::OK, "{sent:?}: {body}");
+
+        let reason: Option<String> = sqlx::query_scalar(
+            "SELECT reason FROM audit_events \
+             WHERE object_id = $1 AND action = 'RECORD_STATUS_CHANGE'",
+        )
+        .bind(party)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the transition is on the record");
+        assert_eq!(reason.as_deref(), stored, "sent {sent:?}");
+    }
+
+    let breaks = chain_breaks(&stored_rows(&app).await);
+    assert!(breaks.is_empty(), "the chain broke:\n{}", breaks.join("\n"));
 }
 
 #[tokio::test]

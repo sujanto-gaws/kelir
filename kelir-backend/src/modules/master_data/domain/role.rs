@@ -36,6 +36,7 @@ use super::{
     MAX_VOCABULARY_LENGTH,
 };
 use crate::error::{AppError, ValidationDetail};
+use crate::utils::text::non_blank;
 
 /// The role type codes that have a profile table behind them (§4.12-4.15).
 ///
@@ -218,7 +219,12 @@ impl AssignedRole {
             from_date: request.from_date,
             thru_date: request.thru_date,
             status_id: request.status_id,
-            comments: request.comments.clone(),
+            // As stored (#925): a blank is not sent, so it is not echoed.
+            comments: request
+                .comments
+                .as_deref()
+                .and_then(non_blank)
+                .map(str::to_owned),
             additional_attributes: request.additional_attributes.clone(),
         }
     }

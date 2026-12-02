@@ -111,7 +111,7 @@ pub async fn create_party(
             party_type: request.party_type_id.as_db(),
             status: status.as_db(),
             external_id: trimmed(request.external_id.as_deref()),
-            description: request.description.as_deref(),
+            description: trimmed(request.description.as_deref()),
             attributes_json: &attributes,
             created_by: actor,
         },
@@ -135,7 +135,7 @@ pub async fn create_party(
                     gender: person.gender.map(|gender| gender.as_db()),
                     birth_date: person.birth_date,
                     marital_status: trimmed(person.marital_status.as_deref()),
-                    comments: person.comments.as_deref(),
+                    comments: trimmed(person.comments.as_deref()),
                 },
                 actor,
             )
@@ -154,7 +154,7 @@ pub async fn create_party(
                     annual_revenue: trimmed(group.annual_revenue.as_deref()),
                     num_employees: group.num_employees,
                     ticker_symbol: trimmed(group.ticker_symbol.as_deref()),
-                    comments: group.comments.as_deref(),
+                    comments: trimmed(group.comments.as_deref()),
                 },
                 actor,
             )
@@ -319,7 +319,7 @@ pub async fn update_party(
         id,
         request.status_id.map(PartyStatusCode::as_db),
         trimmed(request.external_id.as_deref()),
-        request.description.as_deref(),
+        trimmed(request.description.as_deref()),
         request.additional_attributes.as_ref(),
         actor,
     )
@@ -343,7 +343,7 @@ pub async fn update_party(
                 gender: person.gender.map(|gender| gender.as_db()),
                 birth_date: person.birth_date,
                 marital_status: trimmed(person.marital_status.as_deref()),
-                comments: person.comments.as_deref(),
+                comments: trimmed(person.comments.as_deref()),
             },
             actor,
         )
@@ -362,7 +362,7 @@ pub async fn update_party(
                 annual_revenue: trimmed(group.annual_revenue.as_deref()),
                 num_employees: group.num_employees,
                 ticker_symbol: trimmed(group.ticker_symbol.as_deref()),
-                comments: group.comments.as_deref(),
+                comments: trimmed(group.comments.as_deref()),
             },
             actor,
         )
@@ -428,6 +428,9 @@ pub async fn update_party(
     // A status change is history, not a field edit: the row is what makes the
     // previous state and who left it recoverable (FR-MDM-003).
     let status_changed = matches!(request.status_id, Some(status) if status != before.status);
+    // One value for the history row and the audit row: a blank is absent in
+    // both (#925).
+    let status_comments = trimmed(request.status_comments.as_deref());
     if status_changed {
         let status = request.status_id.unwrap_or(before.status);
         repo::insert_status(
@@ -436,7 +439,7 @@ pub async fn update_party(
             id,
             status.as_db(),
             actor,
-            request.status_comments.as_deref(),
+            status_comments,
         )
         .await?;
     }
@@ -473,7 +476,7 @@ pub async fn update_party(
             object_id: id,
             actor_user_id: actor,
             ip_address: caller.ip_address(),
-            reason: request.status_comments.as_deref(),
+            reason: status_comments,
             old_value: Some(old_value),
             new_value: Some(new_value),
         },
@@ -881,7 +884,7 @@ fn relationship_fields<'a>(
             ends_at: input.thru_date,
             status: trimmed(input.status_id.as_deref()),
             priority: input.priority,
-            comments: input.comments.as_deref(),
+            comments: trimmed(input.comments.as_deref()),
             attributes_json: input.additional_attributes.as_ref().unwrap_or(empty),
         })
         .collect()
@@ -895,7 +898,7 @@ fn classification_fields(inputs: &[PartyClassificationInput]) -> Vec<Classificat
             classification_code: trimmed(input.party_classification_id.as_deref()),
             starts_at: input.from_date,
             ends_at: input.thru_date,
-            comments: input.comments.as_deref(),
+            comments: trimmed(input.comments.as_deref()),
         })
         .collect()
 }

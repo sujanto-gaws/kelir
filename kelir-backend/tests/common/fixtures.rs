@@ -22,6 +22,25 @@ use super::harness_failure;
 /// `0052_audit_events_append_only.sql`.
 pub const AUDIT_APPEND_ONLY_TRIGGER: &str = "trg_audit_events_append_only";
 
+/// An optional body text where blank means absent ([#971], [#925]): each
+/// value sent, and what is stored for it. The three blanks, empty, spaces and
+/// U+200B alone, are null; a visible value is stored trimmed and keeps its
+/// invisible edge.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+/// [#925]: https://github.com/sujanto-gaws/kelir/issues/925
+pub const OPTIONAL_TEXTS: [(&str, Option<&str>); 5] = [
+    ("", None),
+    ("   ", None),
+    ("\u{200B}", None),
+    (" note ", Some("note")),
+    ("\u{200B}a", Some("\u{200B}a")),
+];
+
+/// The three blanks of [`OPTIONAL_TEXTS`], which an edit sends to a field
+/// that already holds a value and which leave that value as it is.
+pub const BLANK_TEXTS: [&str; 3] = ["", "   ", "\u{200B}"];
+
 /// Runs one write against `audit_events` past its append-only trigger.
 ///
 /// **For a test that needs a tampered row, and for nothing else.** Every such

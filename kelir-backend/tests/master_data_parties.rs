@@ -29,6 +29,7 @@
 mod common;
 
 use axum::http::StatusCode;
+use common::audit_chain::{chain_breaks, stored_rows};
 use common::{fixtures, TestApp};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -362,6 +363,219 @@ async fn an_optional_role_type_or_revenue_that_shows_nothing_is_stored_as_absent
         .expect("the relationship");
         assert_eq!(roles, (None, None), "{blank:?}");
     }
+}
+
+/// The party's `description` and the four `comments` the aggregate carries
+/// (person, party group, relationship, classification), as `GET` reads them.
+async fn party_texts(
+    app: &TestApp,
+    token: &str,
+    person: Uuid,
+    group: Uuid,
+) -> [(&'static str, Value); 5] {
+    let person = app.get(&format!("{PARTIES}/{person}"), Some(token)).await;
+    let group = app.get(&format!("{PARTIES}/{group}"), Some(token)).await;
+    let (person, group) = (person.data(), group.data());
+
+    [
+        ("description", person["description"].clone()),
+        ("person.comments", person["person"]["comments"].clone()),
+        (
+            "partyGroup.comments",
+            group["partyGroup"]["comments"].clone(),
+        ),
+        (
+            "relationshipsFrom[0].comments",
+            person["relationshipsFrom"][0]["comments"].clone(),
+        ),
+        (
+            "classifications[0].comments",
+            person["classifications"][0]["comments"].clone(),
+        ),
+    ]
+}
+
+/// A person with a `description`, and a person, relationship and
+/// classification comment, each `text`, related to the group `group_code`.
+fn person_with_texts(code: &str, group_code: &str, text: &str) -> Value {
+    let mut person = full_person(code);
+    person["description"] = json!(text);
+    person["person"]["comments"] = json!(text);
+    person["classifications"][0]["comments"] = json!(text);
+    person["relationshipsFrom"] = json!([{
+        "partyIdFrom": code,
+        "partyIdTo": group_code,
+        "partyRelationshipTypeId": "EMPLOYMENT",
+        "fromDate": "2026-01-01T00:00:00Z",
+        "comments": text,
+    }]);
+    person
+}
+
+/// **[#971], [#925]: a blank optional party text is stored as null.** A
+/// `description` or a person, party group, relationship or classification
+/// `comments` that is empty, spaces or U+200B alone reads back null; a visible
+/// one reads back trimmed, its invisible edge kept.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+/// [#925]: https://github.com/sujanto-gaws/kelir/issues/925
+#[tokio::test]
+async fn a_blank_optional_party_text_is_stored_as_null() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (index, (sent, stored)) in fixtures::OPTIONAL_TEXTS.into_iter().enumerate() {
+        let group_code = format!("ORG-TEXT-{index}");
+        let mut group = party_group(&group_code, "Acme");
+        group["partyGroup"]["comments"] = json!(sent);
+        let group = create_ok(&app, &token, group).await;
+        let code = format!("PARTY-TEXT-{index}");
+        let person = create_ok(&app, &token, person_with_texts(&code, &group_code, sent)).await;
+
+        for (field, text) in party_texts(&app, &token, person, group).await {
+            assert_eq!(text.as_str(), stored, "{field} sent as {sent:?}: {text}");
+        }
+    }
+}
+
+/// **[#971]: a blank on an edit leaves the stored text.** The update merges,
+/// so a blank `description`, person or party group `comments` is no value
+/// and the one stored stays. Relationships and classifications have no edit:
+/// an update replaces them, as a create does.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+#[tokio::test]
+async fn a_blank_optional_party_text_on_an_edit_leaves_the_stored_one() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let mut group = party_group("ORG-KEPT", "Acme");
+    group["partyGroup"]["comments"] = json!("kept");
+    let group = create_ok(&app, &token, group).await;
+    let person = create_ok(
+        &app,
+        &token,
+        person_with_texts("PARTY-KEPT", "ORG-KEPT", "kept"),
+    )
+    .await;
+
+    for blank in fixtures::BLANK_TEXTS {
+        let edits = [
+            (
+                person,
+                json!({ "description": blank, "person": { "comments": blank } }),
+            ),
+            (
+                group,
+                json!({ "description": blank, "partyGroup": { "comments": blank } }),
+            ),
+        ];
+        for (id, edit) in edits {
+            let edited = app
+                .put(&format!("{PARTIES}/{id}"), Some(&token), edit)
+                .await;
+            assert_eq!(edited.status, StatusCode::OK, "{blank:?}: {}", edited.body);
+        }
+
+        for (field, text) in party_texts(&app, &token, person, group).await {
+            assert_eq!(text, "kept", "{field} edited with {blank:?}");
+        }
+    }
+}
+
+/// **[#971]: a blank stored before the change is not repaired.** A party
+/// `description` and a person and party group `comments` written blank
+/// straight into their columns read back as written, before and after an
+/// edit that does not send them.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+#[tokio::test]
+async fn a_blank_stored_before_971_reads_back_unchanged() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let group = create_ok(&app, &token, party_group("ORG-OLD", "Acme")).await;
+    let person = create_ok(&app, &token, full_person("PARTY-OLD")).await;
+
+    for statement in [
+        "UPDATE mdm_parties SET description = '   ' WHERE id = $1",
+        "UPDATE mdm_persons SET comments = E'\\u200B' WHERE party_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(person)
+            .execute(&app.pool)
+            .await
+            .expect(statement);
+    }
+    sqlx::query("UPDATE mdm_party_groups SET comments = '' WHERE party_id = $1")
+        .bind(group)
+        .execute(&app.pool)
+        .await
+        .expect("the group's blank");
+
+    for pass in ["before an edit", "after an edit"] {
+        let read = app.get(&format!("{PARTIES}/{person}"), Some(&token)).await;
+        assert_eq!(read.status, StatusCode::OK, "{pass}: {}", read.body);
+        assert_eq!(read.data()["description"], "   ", "{pass}");
+        assert_eq!(read.data()["person"]["comments"], "\u{200B}", "{pass}");
+        let read = app.get(&format!("{PARTIES}/{group}"), Some(&token)).await;
+        assert_eq!(read.status, StatusCode::OK, "{pass}: {}", read.body);
+        assert_eq!(read.data()["partyGroup"]["comments"], "", "{pass}");
+
+        for id in [person, group] {
+            let edit = json!({ "externalId": "SAP-EDITED" });
+            let edited = app
+                .put(&format!("{PARTIES}/{id}"), Some(&token), edit)
+                .await;
+            assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+        }
+    }
+}
+
+/// **[#971], [#925]: a blank `statusComments` reaches both rows as null.** A
+/// status change whose comment is empty, spaces or U+200B alone writes a null
+/// to the history row and to the audit row's `reason`; a visible one writes
+/// it trimmed to both. The audit chain still verifies.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+/// [#925]: https://github.com/sujanto-gaws/kelir/issues/925
+#[tokio::test]
+async fn a_blank_status_comment_reaches_the_history_and_the_audit_as_null() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (index, (sent, stored)) in fixtures::OPTIONAL_TEXTS.into_iter().enumerate() {
+        let id = create_ok(
+            &app,
+            &token,
+            party_group(&format!("ORG-STATUS-{index}"), "Acme"),
+        )
+        .await;
+        let change = json!({ "statusId": "PARTY_DISABLED", "statusComments": sent });
+        let changed = app
+            .put(&format!("{PARTIES}/{id}"), Some(&token), change)
+            .await;
+        assert_eq!(changed.status, StatusCode::OK, "{sent:?}: {}", changed.body);
+
+        let history: Option<String> = sqlx::query_scalar(
+            "SELECT comments FROM mdm_party_statuses WHERE party_id = $1 AND status = 'PARTY_DISABLED'",
+        )
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the history row");
+        let reason: Option<String> = sqlx::query_scalar(
+            "SELECT reason FROM audit_events WHERE object_id = $1 AND action = 'STATUS_CHANGE'",
+        )
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the audit row");
+        assert_eq!(history.as_deref(), stored, "the history, sent {sent:?}");
+        assert_eq!(reason.as_deref(), stored, "the audit, sent {sent:?}");
+    }
+
+    let breaks = chain_breaks(&stored_rows(&app).await);
+    assert!(breaks.is_empty(), "the chain broke:\n{}", breaks.join("\n"));
 }
 
 #[tokio::test]

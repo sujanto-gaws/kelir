@@ -21,6 +21,7 @@ use crate::error::AppError;
 use crate::middleware::auth::Authenticated;
 use crate::modules::audit::{self, AuditEntry};
 use crate::state::AppState;
+use crate::utils::text::non_blank;
 
 /// The permission a transition needs.
 ///
@@ -110,7 +111,7 @@ pub async fn transition(
             object_id: id,
             actor_user_id: actor,
             ip_address: caller.ip_address(),
-            reason: request.reason.as_deref(),
+            reason: request.reason.as_deref().and_then(non_blank),
             old_value: Some(json!({ "recordStatusId": current.as_db() })),
             new_value: Some(json!({ "recordStatusId": request.record_status_id.as_db() })),
         },

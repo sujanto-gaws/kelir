@@ -45,6 +45,7 @@ use crate::middleware::auth::Authenticated;
 use crate::modules::audit::{self, domain::ObjectType, AuditEntry};
 use crate::modules::master_data::service::governance::GovernedAudit;
 use crate::state::AppState;
+use crate::utils::text::non_blank;
 
 /// Moves one document to a new status, or refuses and says why.
 ///
@@ -96,6 +97,10 @@ pub async fn transition(
     // differently.
     current.check_move_to(request.status)?;
 
+    // One value for the history row and the audit row: a blank is absent in
+    // both (#971).
+    let reason = request.reason.as_deref().and_then(non_blank);
+
     let mut transaction = state.pool.begin().await?;
 
     let moved = repo::move_status(
@@ -123,7 +128,7 @@ pub async fn transition(
         Some(current),
         request.status,
         actor,
-        request.reason.as_deref(),
+        reason,
     )
     .await?;
 
@@ -164,7 +169,7 @@ pub async fn transition(
             object_id: id,
             actor_user_id: actor,
             ip_address: caller.ip_address(),
-            reason: request.reason.as_deref(),
+            reason,
             old_value: Some(json!({ "status": current })),
             new_value: Some(json!({ "status": request.status })),
         },

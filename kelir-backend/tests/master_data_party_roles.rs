@@ -189,6 +189,75 @@ async fn an_optional_profile_text_that_shows_nothing_is_stored_as_none() {
         .assert_refused_at("profile.customer.creditLimit", "INVALID_FORMAT");
 }
 
+/// The `comments` of the party's SUPPLIER role, as `GET .../roles` reads it.
+async fn supplier_comments(app: &TestApp, token: &str, party: Uuid) -> Value {
+    let roles = app
+        .get(&format!("{PARTIES}/{party}/roles"), Some(token))
+        .await;
+    roles.data()["roles"]
+        .as_array()
+        .and_then(|roles| roles.iter().find(|role| role["roleTypeId"] == "SUPPLIER"))
+        .unwrap_or_else(|| panic!("the party holds no SUPPLIER role: {}", roles.body))["comments"]
+        .clone()
+}
+
+/// **[#971], [#925]: a blank role `comments` is stored as null.** Empty,
+/// spaces or U+200B alone reads back null, and the answer omits it as one the
+/// call did not send; a visible one is stored trimmed, its invisible edge
+/// kept. On an edit, a blank leaves the stored comment, as an absent one does.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+/// [#925]: https://github.com/sujanto-gaws/kelir/issues/925
+#[tokio::test]
+async fn a_blank_role_comment_is_stored_as_null_and_an_edit_keeps_the_stored_one() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (index, (sent, stored)) in fixtures::OPTIONAL_TEXTS.into_iter().enumerate() {
+        let party = create_party(
+            &app,
+            &token,
+            party_group(&format!("PARTY-TX-{index}"), "Acme"),
+        )
+        .await;
+        let mut body = supplier_profile(&format!("SUP-TX-{index}"));
+        body["comments"] = json!(sent);
+        let assigned = app
+            .put(&role_path(party, "SUPPLIER"), Some(&token), body)
+            .await;
+        assert_eq!(assigned.status, StatusCode::CREATED, "{}", assigned.body);
+
+        assert_eq!(
+            assigned.data()["comments"].as_str(),
+            stored,
+            "answered, sent {sent:?}"
+        );
+        let comments = supplier_comments(&app, &token, party).await;
+        assert_eq!(comments.as_str(), stored, "stored, sent {sent:?}");
+    }
+
+    let party = create_party(&app, &token, party_group("PARTY-KEPT", "Acme")).await;
+    let mut body = supplier_profile("SUP-KEPT");
+    body["comments"] = json!("kept");
+    let assigned = app
+        .put(&role_path(party, "SUPPLIER"), Some(&token), body)
+        .await;
+    assert_eq!(assigned.status, StatusCode::CREATED, "{}", assigned.body);
+
+    for blank in fixtures::BLANK_TEXTS {
+        let edit = json!({ "fromDate": "2026-01-01T00:00:00Z", "comments": blank });
+        let edited = app
+            .put(&role_path(party, "SUPPLIER"), Some(&token), edit)
+            .await;
+        assert_eq!(edited.status, StatusCode::OK, "{blank:?}: {}", edited.body);
+        assert_eq!(
+            supplier_comments(&app, &token, party).await,
+            "kept",
+            "{blank:?}"
+        );
+    }
+}
+
 /// **[#797] through the route: a business number.** A supplier number of
 /// U+200B alone is `REQUIRED` at its path, on the first assignment and on a
 /// change to it, and the stored number is left as it was.
