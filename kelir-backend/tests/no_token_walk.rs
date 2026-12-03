@@ -57,7 +57,7 @@ use axum::http::{Method, StatusCode};
 use regex::Regex;
 use serde_json::json;
 
-use common::operations::{every_operation, Operation};
+use common::operations::{every_operation, Operation, THE_DOCUMENT_ITSELF};
 use common::TestApp;
 
 /// **Every operation a caller reaches with no token, and why.** A row here is a
@@ -94,10 +94,6 @@ const PUBLIC: [(&str, &str, &str); 10] = [
         "takes a reset token from the mail",
     ),
 ];
-
-/// Served, public and outside the document it serves: it has no annotation of
-/// its own, which `router::tests` excuses by name.
-const THE_DOCUMENT_ITSELF: &str = "/api/docs/openapi.json";
 
 /// Whether [`PUBLIC`] names the operation.
 fn is_public(operation: &Operation) -> bool {

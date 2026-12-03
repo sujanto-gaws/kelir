@@ -658,11 +658,17 @@ mod tests {
         // (#60). Every path is listed, and the operation carries the method
         // that serves it.
         //
-        // **What this cannot catch:** a route added to the router and
-        // documented nowhere. `axum::Router` exposes no list of its paths, so
-        // the expectation below is written by hand, and a new route reaches it
-        // only when someone adds it. What it does catch is the reverse and more
-        // likely direction — a documented route quietly losing its annotation.
+        // **This test does not catch a route added to the router and
+        // documented nowhere; three others do.** The expectation below is
+        // written by hand, so a new auth route reaches it only when someone
+        // adds it. What it catches is a documented auth route quietly losing
+        // its annotation. An undocumented route is caught by
+        // `every_annotated_route_reaches_the_document` below (a `.route` path
+        // with no annotation), by `every_served_method_is_in_the_document` in
+        // `tests/no_token_walk.rs` (more method handlers than operations), and
+        // by `the_served_method_and_path_pairs_are_the_documented_pairs` in
+        // `tests/served_routes_are_documented.rs`, which holds every served
+        // (method, path) pair, whatever registered it, equal to the document's.
         let (_, body) = get("/api/docs/openapi.json").await;
 
         let expected = [

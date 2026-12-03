@@ -21,6 +21,12 @@ pub const METHODS: [(&str, Method); 5] = [
     ("delete", Method::DELETE),
 ];
 
+/// Served, public and outside the document it serves: it has no annotation of
+/// its own. Every check under `tests/` that holds the router to the document
+/// excuses it by this name. `router::tests` excuses the same literal itself,
+/// because a unit test in `src/` cannot import from `tests/`.
+pub const THE_DOCUMENT_ITSELF: &str = "/api/docs/openapi.json";
+
 /// One operation of the document.
 pub struct Operation {
     pub method: Method,
