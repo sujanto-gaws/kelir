@@ -1038,6 +1038,24 @@ While the major version is `0`, the public API may change in any release.
   **D-98** and **D-101**. SRS §10's two drag-and-drop lines are struck: the workflow builder is a
   list editor with a read-only graph, not a drag-and-drop designer. SRS v0.10, 167 FRs; MVP scope
   is unchanged. Decision **D-109**.
+- **The design documents say PostgreSQL only, and the SDD reaches Sprint 26**
+  ([#963](https://github.com/sujanto-gaws/kelir/issues/963),
+  [#1035](https://github.com/sujanto-gaws/kelir/issues/1035)). Every line in the
+  SDD, the Database Schema, architecture documents 01 and 02 and the coding
+  standard that offered MariaDB as optional is struck and restated to cite
+  ADR-0003; the SRS's own MariaDB lines are the product owner's. SDD §14 now
+  runs through the builder pair and hardening, §15 states how FR-API-004 is met
+  by `ApiDoc` and three checks, and §17 lists what remains before and
+  after `v1.0.0`. The User Manual's numbering rule now says a template without
+  `{sequence}`, or with an unknown placeholder, is refused at save
+  ([#867](https://github.com/sujanto-gaws/kelir/issues/867)), and the
+  installation guide's service count, ClamAV port, deploy variables and backup
+  time zone match `deploy/`. A new test,
+  `the_served_method_and_path_pairs_are_the_documented_pairs`, holds the served
+  (method, path) pairs equal to the documented ones in both directions. It
+  closes the blind spots the two earlier checks had: a route registered by
+  `route_service`, `nest_service` or `fallback`, and an extra method offset by a
+  phantom operation. No product code changes.
 
 - **Publishing a workflow definition refuses one that names a role that is
   not live** ([#572](https://github.com/sujanto-gaws/kelir/issues/572),

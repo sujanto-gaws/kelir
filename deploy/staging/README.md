@@ -3,11 +3,11 @@
 This directory holds the release deployment: the compose file, the single-origin
 Caddy configuration, the host provisioning script and the deploy scripts.
 
-**Five of the six deployment files run today, and the three #778 added run in a container (below). One has never run, and one of the five has never run the way it was written for: both describe a host that does not exist.** (Corrected 2026-10-01: this said two of five, and counted `deploy.sh` as unused although `deploy-local.sh` runs it.)
+~~**Five of the six deployment files run today, and the three #778 added run in a container (below). One has never run, and one of the five has never run the way it was written for: both describe a host that does not exist.** (Corrected 2026-10-01: this said two of five, and counted `deploy.sh` as unused although `deploy-local.sh` runs it.)~~ **Restated 2026-12-03, against the eleven files the table now lists: ten run, by hand, by CI or in a container; `provision-ubuntu-24.sh` has never run, and `deploy.sh` has never run against a host.** The count above stopped at the six files of 2026-10-01.
 
 | File | State |
 |---|---|
-| `docker-compose.staging.yml` | **In use.** The release stack — Caddy, backend, MinIO, Mailpit — running the immutable `kelir-backend` / `kelir-frontend` images selected by `KELIR_VERSION` |
+| `docker-compose.staging.yml` | **In use.** The release stack — Caddy, backend, MinIO with its one-shot `minio-init`, ClamAV, Mailpit (ClamAV and `minio-init` added to this list 2026-12-03) — running the immutable `kelir-backend` / `kelir-frontend` images selected by `KELIR_VERSION` |
 | `docker-compose.e2e.yml` | **In use, by the browser flows only.** An overlay that `deploy.sh` layers over the release stack when `KELIR_COMPOSE_OVERLAY` names it: a stand-in external system on a private network, its one address in `KELIR_INTEGRATION_ALLOWED_CIDRS`, and the system tenant's secret ([#593](https://github.com/sujanto-gaws/kelir/issues/593), [`e2e/README.md`](../../e2e/README.md)). No deployment sets the variable |
 | `deploy-local.sh` | **In use.** Brings that stack up locally from release images and runs the smoke test. This is [release process](../../docs/standards/04.%20Release%20Process.md) §4 step 7, and the environment the Definition of Done names |
 | `Caddyfile` | In use by the compose file; TLS applies only to a hostname deployment. It sets the bundle's `Cache-Control` ([below](#what-the-browser-may-keep)) |
