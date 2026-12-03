@@ -23,6 +23,7 @@ use crate::modules::workflow::TASK_REASSIGN;
 use crate::response::{PageMeta, Pagination};
 use crate::state::AppState;
 use crate::utils::search::search_term;
+use crate::utils::text::non_blank;
 
 /// Whether the tenant and the user an access token names are deleted (#650,
 /// decision D-105; ADR-0045).
@@ -529,7 +530,7 @@ pub async fn create_role(
         tenant_id,
         request.role_code.trim(),
         request.name.trim(),
-        request.description.as_deref(),
+        request.description.as_deref().and_then(non_blank),
         // Nothing a caller creates is a system role; `is_system` is what makes
         // a role undeletable, and a caller minting one could not undo it.
         false,
@@ -589,7 +590,7 @@ pub async fn update_role(
         tenant_id,
         id,
         request.name.as_deref().map(str::trim),
-        request.description.as_deref(),
+        request.description.as_deref().and_then(non_blank),
         Some(caller.user_id()),
     )
     .await?;

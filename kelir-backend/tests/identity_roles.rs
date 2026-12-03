@@ -1075,6 +1075,68 @@ async fn an_update_cannot_carry_a_role_code_and_a_null_name_is_left_alone() {
     assert_eq!(stored_name(&app, id).await, "Fixed");
 }
 
+/// The role's `description` as `GET /identity/roles/{id}` answers it.
+async fn read_description(app: &TestApp, token: &str, role: Uuid) -> Value {
+    let read = app
+        .get(&format!("/api/v1/identity/roles/{role}"), Some(token))
+        .await;
+    assert_eq!(read.status, StatusCode::OK, "{}", read.body);
+    read.data()["description"].clone()
+}
+
+/// **[#971]: a blank role `description` is stored as null** (record 25's B1).
+/// Empty, spaces or U+200B alone reads back null from the create's answer and
+/// from `GET`; a visible one is stored trimmed, its invisible edge kept. On an
+/// edit, a blank leaves the stored description, as an absent one does.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+#[tokio::test]
+async fn a_blank_role_description_is_stored_as_null_and_an_edit_keeps_the_stored_one() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (index, (sent, stored)) in fixtures::OPTIONAL_TEXTS.into_iter().enumerate() {
+        let code = format!("ROLE-TEXT-{index}");
+        let body = json!({ "roleCode": code, "name": "Texts", "description": sent });
+        let created = app.post("/api/v1/identity/roles", Some(&token), body).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        assert_eq!(
+            created.data()["description"].as_str(),
+            stored,
+            "answered, sent {sent:?}"
+        );
+
+        let read = read_description(&app, &token, role_id(&app, &code).await).await;
+        assert_eq!(read.as_str(), stored, "stored, sent {sent:?}");
+    }
+
+    let body = json!({ "roleCode": "ROLE-KEPT", "name": "Kept", "description": "kept" });
+    let created = app.post("/api/v1/identity/roles", Some(&token), body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = role_id(&app, "ROLE-KEPT").await;
+
+    for blank in fixtures::BLANK_TEXTS {
+        let edit = json!({ "description": blank });
+        let edited = app
+            .put(&format!("/api/v1/identity/roles/{id}"), Some(&token), edit)
+            .await;
+        assert_eq!(edited.status, StatusCode::OK, "{blank:?}: {}", edited.body);
+        assert_eq!(
+            read_description(&app, &token, id).await,
+            "kept",
+            "{blank:?}"
+        );
+    }
+
+    // A blank stored before #971 is not repaired: it reads back as written.
+    sqlx::query("UPDATE roles SET description = '   ' WHERE id = $1")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .expect("the stored blank");
+    assert_eq!(read_description(&app, &token, id).await, "   ");
+}
+
 /// **[#575]: authorization is decided before the body is read.** A caller
 /// holding `identity:role:read` but neither `identity:role:create` nor
 /// `identity:role:update` is answered 403, never a 422 whose details describe

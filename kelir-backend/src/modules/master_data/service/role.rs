@@ -157,7 +157,7 @@ pub async fn assign_role(
         starts_at: request.from_date,
         ends_at: request.thru_date,
         status: request.status_id.map(PartyRoleStatus::as_db),
-        comments: request.comments.as_deref(),
+        comments: trimmed(request.comments.as_deref()),
         attributes_json: request.additional_attributes.as_ref(),
     };
 

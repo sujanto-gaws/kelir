@@ -1428,6 +1428,29 @@ While the major version is `0`, the public API may change in any release.
   days, and updated at least every 14 days while a fix is in progress.
   Before, the three times were placeholders.
 
+- **A blank optional text is stored as null**
+  ([#971](https://github.com/sujanto-gaws/kelir/issues/971),
+  [#925](https://github.com/sujanto-gaws/kelir/issues/925)). A party's
+  `description` and `statusComments`; a person's, party group's, party
+  relationship's, party classification's and party role's `comments`; a
+  role's `description`; and the `reason` of a record-status or a
+  document-status transition, sent empty, as whitespace or as invisible
+  characters alone (such as U+200B), are now stored as `null`. A status
+  reason sent that way leaves the audit row's `reason` null, and also the
+  history row's for a document-status transition or a party's
+  `statusComments`. Before, the blank was stored as sent. A visible text is
+  now stored trimmed, with an invisible character at its edge kept. So a
+  client that compares its own sent body, rather than the one it read
+  back, may find the leading and trailing spaces gone. A party role's edit
+  answer leaves a blank `comments` out, where before it echoed it. On an
+  edit of a party's `description`, a person's, party group's or party
+  role's `comments`, or a role's `description`, a blank leaves the stored
+  value as it is, as an absent field does: it cannot clear one. Blanks
+  stored before the upgrade are not repaired and read back as they were.
+  A governed change's `description` is not covered
+  ([#1045](https://github.com/sujanto-gaws/kelir/issues/1045)). No
+  migration.
+
 - **A blank workflow-binding condition starts the approval**
   ([#970](https://github.com/sujanto-gaws/kelir/issues/970)). A document
   type bound with a `conditionExpression` that is empty, whitespace or

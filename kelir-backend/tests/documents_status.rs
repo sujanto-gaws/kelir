@@ -15,6 +15,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
+use common::audit_chain::{chain_breaks, stored_rows};
 use common::{fixtures, TestApp};
 use kelir_backend::modules::document::domain::DocumentStatus;
 use kelir_backend::modules::document::repository as document_repo;
@@ -600,6 +601,66 @@ async fn a_transition_is_audited_with_both_ends_and_its_reason() {
     assert_eq!(row.2.as_deref(), Some("The budget line is exhausted."));
     assert_eq!(row.3.expect("both ends")["status"], "SUBMITTED");
     assert_eq!(row.4.expect("both ends")["status"], "REJECTED");
+}
+
+/// **[#971], [#925]: a blank transition `reason` reaches both rows as null.**
+/// A document returned with a reason that is empty, spaces or U+200B alone
+/// has a null `reason` in its history and in the audit row; a visible one is
+/// stored trimmed in both, its invisible edge kept. The chain still verifies.
+///
+/// [#971]: https://github.com/sujanto-gaws/kelir/issues/971
+/// [#925]: https://github.com/sujanto-gaws/kelir/issues/925
+#[tokio::test]
+async fn a_blank_transition_reason_reaches_the_history_and_the_audit_as_null() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let id = submitted_document(&app, &token, "PR_BLANK_REASON").await;
+
+    for (sent, _) in fixtures::OPTIONAL_TEXTS {
+        let returned = json!({ "status": "RETURNED", "reason": sent });
+        let returned = transition(&app, &token, id, returned).await;
+        assert_eq!(
+            returned.status,
+            StatusCode::OK,
+            "{sent:?}: {}",
+            returned.body
+        );
+        let resent = transition(&app, &token, id, json!({ "status": "SUBMITTED" })).await;
+        assert_eq!(resent.status, StatusCode::OK, "{}", resent.body);
+    }
+    let stored: Vec<Option<&str>> = fixtures::OPTIONAL_TEXTS.iter().map(|text| text.1).collect();
+
+    let history = app
+        .send(
+            Method::GET,
+            &format!("/api/v1/documents/{id}/status-history"),
+            Some(&token),
+            None,
+        )
+        .await;
+    let entries = history.body["data"]
+        .as_array()
+        .expect("the history is a list");
+    let in_history: Vec<Option<&str>> = entries
+        .iter()
+        .filter(|entry| entry["status"] == "RETURNED")
+        .map(|entry| entry["reason"].as_str())
+        .collect();
+    assert_eq!(in_history, stored, "the history");
+
+    let audited: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT reason FROM audit_events WHERE object_id = $1 AND action = 'STATUS_CHANGE' \
+         AND new_value_json ->> 'status' = 'RETURNED' ORDER BY created_at, id",
+    )
+    .bind(id)
+    .fetch_all(&app.pool)
+    .await
+    .expect("the audit rows");
+    let audited: Vec<Option<&str>> = audited.iter().map(Option::as_deref).collect();
+    assert_eq!(audited, stored, "the audit");
+
+    let breaks = chain_breaks(&stored_rows(&app).await);
+    assert!(breaks.is_empty(), "the chain broke:\n{}", breaks.join("\n"));
 }
 
 /// The history is readable, oldest first, and starts at the document's creation.
