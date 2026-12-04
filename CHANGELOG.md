@@ -77,10 +77,9 @@ While the major version is `0`, the public API may change in any release.
   ```
 
   **The Caddyfile is copied too.** The compose file mounts it from the app
-  directory, and the image does not carry it; the new `deploy.sh` refuses
-  one without
-  [#771](https://github.com/sujanto-gaws/kelir/issues/771)'s `Cache-Control`
-  rules once the stack is up, so `v0.9.0`'s fails the deploy with `1.0.0`
+  directory, and the image does not carry it; the new `deploy.sh` refuses one
+  without [#771](https://github.com/sujanto-gaws/kelir/issues/771)'s
+  `Cache-Control` rules once the stack is up, so `v0.9.0`'s fails the deploy with `1.0.0`
   already serving, and nothing rolls back.
 
   **The provisioner restarts PostgreSQL once** when it adds `kelir_app`'s
@@ -543,9 +542,9 @@ While the major version is `0`, the public API may change in any release.
   the RPO from the timer. It ran twice on 2026-12-01, restoring 10,000
   documents and 1,000 objects each time: by hand on the development box in
   95.1 s, the run the figures come from, and in CI run 46612066175 in 40.5 s.
-  CI's `restore-drill` job runs the same script
-  only when the workflow is started by hand, keeps the record as an artifact,
-  and is not a required check. The
+  CI's `restore-drill` job runs the same script only when the workflow is
+  started by hand, keeps the record as an artifact, and is not a required
+  check. The
   [Installation and Deployment guide](docs/operations/01.%20Installation%20and%20Deployment.md)
   §8.3 has the figures.
 
@@ -2161,8 +2160,8 @@ While the major version is `0`, the public API may change in any release.
   The timer fires daily at 02:30 host time with `RandomizedDelaySec=15m`, so two
   backups can be up to 87,300 s apart, against 86,400 s. It is read from the
   timer, not measured. By the product owner's ruling on #959 (2026-12-01) it
-  does not hold the tag, and is to be fixed after it. The restore itself
-  took 95.1 s against the 4-hour RTO.
+  does not hold the tag, and is to be fixed after it. The local run's
+  restore took 95.1 s against the 4-hour RTO.
 - **Restore time grows with the number of objects, not only their size**
   ([#1038](https://github.com/sujanto-gaws/kelir/issues/1038)). The drill
   restored 20 KiB objects at about 13 a second, so 4 hours holds about 185,000

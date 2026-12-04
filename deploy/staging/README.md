@@ -42,8 +42,8 @@ file `/` names, and a made-up path under `/assets/`, which must not answer
 **It has no version floor**, unlike its `/version.json` check. The rules are in
 this directory's `Caddyfile`, which the compose file mounts over the Caddy base
 image's default one; the frontend image adds only the bundle. So they arrive
-with the script when the Caddyfile is copied beside it: an image built before #771, a rollback target included, is
-served with them.
+with the script when the Caddyfile is copied beside it: an image built
+before #771, a rollback target included, is served with them.
 
 ## Why the unused ones are still here
 
