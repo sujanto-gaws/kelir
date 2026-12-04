@@ -2734,8 +2734,7 @@ async fn every_profile_shape_audits_the_stored_role() {
     }
 }
 
-/// **[#1058]: a tenant role type spelt as a system one in lower case borrows
-/// no profile.** `supplier` is not `SUPPLIER`, so its row carries none.
+/// **[#1058]: a tenant's `supplier` borrows no `SUPPLIER` profile.**
 #[tokio::test]
 async fn a_lower_case_tenant_role_borrows_no_system_profile() {
     let app = TestApp::spawn().await;

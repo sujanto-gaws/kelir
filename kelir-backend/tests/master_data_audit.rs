@@ -111,7 +111,6 @@ async fn a_party_with_a_history(app: &TestApp, token: &str) -> Uuid {
         }),
     )
     .await;
-    // #1058: an update's row now carries the stored values it moved.
     app.put(
         &format!("{PARTIES}/{party}/roles/SUPPLIER"),
         Some(token),
