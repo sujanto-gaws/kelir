@@ -17,7 +17,11 @@
 //! `[Unreleased]` runs `./deploy.sh` in a fence without one, and when the
 //! provisioner's list cannot be parsed.
 
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn staging() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../deploy/staging")
@@ -27,9 +31,13 @@ fn read(path: PathBuf) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
+/// A `./` mount source is shipped when it is a file in `dir`, not a directory.
+fn is_shipped(dir: &Path, name: &str) -> bool {
+    dir.join(name).is_file()
+}
+
 /// The chosen `cp` line: its 1-based line in CHANGELOG.md, its section, its files.
-fn note_cp_line() -> (usize, String, BTreeSet<String>) {
-    let changelog = read(staging().join("../../CHANGELOG.md"));
+fn note_cp_line(changelog: &str) -> (usize, String, BTreeSet<String>) {
     let (mut heading, mut in_notes, mut fenced, mut deploys) = (String::new(), false, false, false);
     for (index, line) in changelog.lines().enumerate() {
         let trimmed = line.trim_start();
@@ -68,11 +76,11 @@ fn the_upgrade_note_copies_every_shipped_file_the_staging_compose_mounts() {
         "docker-compose.staging.yml: no `./` bind mount found; the extraction is wrong"
     );
 
-    let (at, heading, copied) = note_cp_line();
+    let (at, heading, copied) = note_cp_line(&read(staging().join("../../CHANGELOG.md")));
     eprintln!("reading CHANGELOG.md:{at}, under {heading}: {copied:?}");
     let missing: Vec<String> = sources
         .iter()
-        .filter(|(_, name)| staging().join(name).is_file() && !copied.contains(*name))
+        .filter(|(_, name)| is_shipped(&staging(), name) && !copied.contains(*name))
         .map(|(line, name)| format!("{name} (docker-compose.staging.yml:{line})"))
         .collect();
     assert!(
@@ -99,9 +107,39 @@ fn the_upgrade_note_copies_what_the_provisioner_says_to_copy() {
         })
         .expect("provision-ubuntu-24.sh: no parseable `Copy deploy/staging/{…}` line");
 
-    let (at, heading, copied) = note_cp_line();
+    let (at, heading, copied) = note_cp_line(&read(staging().join("../../CHANGELOG.md")));
     assert_eq!(
         copied, listed,
         "CHANGELOG.md:{at} ({heading}) copies a different set of files from provision-ubuntu-24.sh:{line}"
     );
+}
+
+const NOTE_1_0_0: &str =
+    "## [1.0.0]\n### Upgrade notes\n  cp docker-compose.staging.yml Caddyfile /opt/kelir/\n";
+
+#[test]
+fn the_newest_section_with_a_cp_line_is_read() {
+    let older = "## [0.9.0]\n### Upgrade notes\n  cp docker-compose.staging.yml /opt/kelir/\n";
+    let (at, heading, copied) = note_cp_line(&format!("## [Unreleased]\n\n{NOTE_1_0_0}\n{older}"));
+    assert_eq!((at, heading.as_str()), (5, "## [1.0.0]"));
+    assert!(copied.contains("Caddyfile"), "{copied:?}");
+}
+
+#[test]
+#[should_panic(expected = "[Unreleased] runs ./deploy.sh in a fenced block")]
+fn an_unreleased_deploy_without_a_cp_line_fails_closed() {
+    let unreleased = "## [Unreleased]\n### Upgrade notes\n```sh\n./deploy.sh 1.0.1\n```\n\n";
+    note_cp_line(&format!("{unreleased}{NOTE_1_0_0}"));
+}
+
+#[test]
+fn a_mounted_directory_is_not_a_shipped_file() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("upgrade-note-shipped");
+    fs::create_dir_all(dir.join("db-tls")).unwrap();
+    fs::write(dir.join("Caddyfile"), "").unwrap();
+    let shipped: Vec<&str> = ["Caddyfile", "db-tls"]
+        .into_iter()
+        .filter(|n| is_shipped(&dir, n))
+        .collect();
+    assert_eq!(shipped, ["Caddyfile"]);
 }
