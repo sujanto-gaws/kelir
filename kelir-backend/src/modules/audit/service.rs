@@ -7,6 +7,7 @@ use super::repository as repo;
 use super::AUDIT_READ;
 use crate::error::{AppError, ValidationDetail};
 use crate::middleware::auth::Authenticated;
+use crate::modules::master_data::domain::is_role_action;
 use crate::response::{PageMeta, Pagination};
 use crate::state::AppState;
 use crate::utils::storable::refuse_out_of_range;
@@ -104,10 +105,17 @@ pub async fn search_audit(
 /// [`ObjectType`], and every variant has a permission or the crate does not
 /// compile.
 ///
+/// **A role row also needs `master-data:party-role:read`** ([#1058]). It is
+/// filed under `PARTY`, and its values are the role and its profile, which the
+/// party's read does not open. The gate keys on the action, as the party's own
+/// history does, because each role type has its own event name.
+///
 /// [#323]: https://github.com/sujanto-gaws/kelir/issues/323
+/// [#1058]: https://github.com/sujanto-gaws/kelir/issues/1058
 fn redact_for(caller: &Authenticated, row: AuditEvent) -> AuditEvent {
     let may_read = ObjectType::from_db(&row.object_type)
-        .is_some_and(|object_type| caller.holds(object_type.readable_by()));
+        .is_some_and(|object_type| caller.holds(object_type.readable_by()))
+        && (!is_role_action(&row.action) || caller.holds("master-data:party-role:read"));
 
     if may_read {
         return row;

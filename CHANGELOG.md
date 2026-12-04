@@ -1239,6 +1239,14 @@ While the major version is `0`, the public API may change in any release.
 
 ### Fixed
 
+- **A party role assignment audits the role that was stored**
+  ([#1058](https://github.com/sujanto-gaws/kelir/issues/1058), NFR-AUD-004,
+  FR-MDM-009). Its events held `hasProfile` from the request and no old
+  value. `.Created` now holds the stored role and profile, and `.Updated` the
+  fields that moved; the audit search withholds role rows' values without
+  `master-data:party-role:read`. Rows written before the fix keep their old
+  shape. The keys are listed in the Database Schema §10.2, "Audit events".
+
 - **A long unbroken title no longer makes a page scroll sideways at tablet
   width** ([#1026](https://github.com/sujanto-gaws/kelir/issues/1026),
   [#961](https://github.com/sujanto-gaws/kelir/issues/961), NFR-USE-001). At

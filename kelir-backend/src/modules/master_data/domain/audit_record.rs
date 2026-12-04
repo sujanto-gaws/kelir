@@ -64,11 +64,15 @@ impl AuditRecord {
     /// vocabulary is fixed by this module and is the thing that can be
     /// enumerated.
     pub fn is_role_change(&self) -> bool {
-        matches!(
-            self.action.as_str(),
-            "ROLE_ASSIGNED" | "ROLE_UPDATED" | "ROLE_REMOVED"
-        )
+        is_role_action(&self.action)
     }
+}
+
+/// Whether an audit `action` is one a role assignment writes. The generic
+/// audit search gates on it too (#1058), so both surfaces withhold the same
+/// rows.
+pub fn is_role_action(action: &str) -> bool {
+    matches!(action, "ROLE_ASSIGNED" | "ROLE_UPDATED" | "ROLE_REMOVED")
 }
 
 #[cfg(test)]

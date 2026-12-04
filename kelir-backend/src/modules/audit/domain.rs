@@ -57,8 +57,14 @@ use uuid::Uuid;
 /// ever needs to audit a party role as its own object, this is where that
 /// decision is taken again, with the previous one in front of it.
 ///
+/// **The search still withholds a role row's values** without that permission
+/// ([#1058]). `service::redact_for` keys on the row's action, `ROLE_ASSIGNED`,
+/// `ROLE_UPDATED` or `ROLE_REMOVED`, as the party's own history does, and not
+/// on a type: the row stays `PARTY`, and no `PARTY_ROLE` variant is added.
+///
 /// [#252]: https://github.com/sujanto-gaws/kelir/issues/252
 /// [#323]: https://github.com/sujanto-gaws/kelir/issues/323
+/// [#1058]: https://github.com/sujanto-gaws/kelir/issues/1058
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectType {
     // Master data.
