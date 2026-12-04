@@ -416,11 +416,16 @@ async fn stored_role(
             serde_json::to_value(role).unwrap_or(Value::Null)
         });
 
-    // `PartyProfiles` names each profile for its role type in lower case and
-    // leaves out the ones the party does not have.
+    // `PartyProfiles` names each profile for its system role type in lower
+    // case and leaves out the ones the party does not have. Only the four
+    // system codes have one: a tenant's `supplier` is not `SUPPLIER`.
+    let key = match role_type {
+        "SUPPLIER" | "CUSTOMER" | "EMPLOYEE" | "CONTACT" => role_type.to_lowercase(),
+        _ => String::new(),
+    };
     let profile = serde_json::to_value(profiles)
         .ok()
-        .and_then(|profiles| profiles.get(role_type.to_lowercase()).cloned());
+        .and_then(|profiles| profiles.get(&key).cloned());
 
     if let (Some(fields), Some(profile)) = (role.as_object_mut(), profile) {
         fields.insert("profile".to_owned(), profile);

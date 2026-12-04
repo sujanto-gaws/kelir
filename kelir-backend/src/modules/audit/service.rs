@@ -17,8 +17,9 @@ use crate::utils::storable::refuse_out_of_range;
 /// # Two rules, and only the first one refuses
 ///
 /// **`audit:read` opens the surface** — may this account ask who did what.
-/// **The object's own read permission opens a row's values** — and a caller
-/// without it gets the row with `valuesWithheld: true` rather than no row
+/// **The object's own read permission opens a row's values** (a party-role row
+/// also needs `master-data:party-role:read`, below) — and a caller without it
+/// gets the row with `valuesWithheld: true` rather than no row
 /// (#252 AC2).
 ///
 /// That split is **D-12** generalized, which is the whole of this item.

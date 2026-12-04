@@ -2734,6 +2734,36 @@ async fn every_profile_shape_audits_the_stored_role() {
     }
 }
 
+/// **[#1058]: a tenant role type spelt as a system one in lower case borrows
+/// no profile.** `supplier` is not `SUPPLIER`, so its row carries none.
+#[tokio::test]
+async fn a_lower_case_tenant_role_borrows_no_system_profile() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    tenant_role_type(&app, "supplier").await;
+    let party = create_party(&app, &token, person("PARTY-1058-LOW", "Low", "Case")).await;
+    app.put(
+        &role_path(party, "SUPPLIER"),
+        Some(&token),
+        supplier_profile("SUP-LOW"),
+    )
+    .await;
+
+    let lower = json!({ "fromDate": "2026-01-01T00:00:00Z", "comments": "lower" });
+    let created = app
+        .put(&role_path(party, "supplier"), Some(&token), lower)
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    let rows = role_audit(&app, party).await;
+    let row = rows.last().expect("the tenant role's row");
+    assert_eq!(row.2["roleTypeId"], "supplier", "{rows:?}");
+    assert!(
+        row.2.get("profile").is_none(),
+        "borrowed a profile: {rows:?}"
+    );
+}
+
 /// **[#1058] AC8: a call that moves nothing still writes its row**, with two
 /// empty halves, and a blank comment is audited as the `null` it is stored as.
 #[tokio::test]
