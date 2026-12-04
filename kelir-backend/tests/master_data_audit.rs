@@ -85,7 +85,7 @@ fn actions(body: &Value) -> Vec<String> {
 }
 
 /// A party with one of every kind of change against it: created, edited, its
-/// status changed, a role assigned, the role removed, and a lifecycle
+/// status changed, a role assigned, updated and removed, and a lifecycle
 /// transition.
 async fn a_party_with_a_history(app: &TestApp, token: &str) -> Uuid {
     let party = given_party(app, token, "PARTY-ACME").await;
@@ -108,6 +108,15 @@ async fn a_party_with_a_history(app: &TestApp, token: &str) -> Uuid {
         json!({
             "fromDate": "2026-01-01T00:00:00Z",
             "profile": { "supplier": { "supplierNumber": "SUP-0001", "bankAccount": "1234567890" } },
+        }),
+    )
+    .await;
+    app.put(
+        &format!("{PARTIES}/{party}/roles/SUPPLIER"),
+        Some(token),
+        json!({
+            "fromDate": "2026-01-01T00:00:00Z",
+            "profile": { "supplier": { "bankAccount": "999999" } },
         }),
     )
     .await;
@@ -147,13 +156,14 @@ async fn every_change_the_module_records_is_readable_against_the_record_it_happe
             "UPDATE",
             "STATUS_CHANGE",
             "ROLE_ASSIGNED",
+            "ROLE_UPDATED",
             "ROLE_REMOVED",
             "RECORD_STATUS_CHANGE",
         ],
         "the history is not what happened, in the order it happened: {}",
         history.body
     );
-    assert_eq!(history.body["meta"]["total"], 6, "{}", history.body);
+    assert_eq!(history.body["meta"]["total"], 7, "{}", history.body);
 }
 
 #[tokio::test]
@@ -291,7 +301,7 @@ async fn the_history_withholds_the_role_records_without_the_role_read_permission
 
     // And nothing that came back names the role or the profile behind it.
     let body = history.body.to_string();
-    for secret in ["SUPPLIER", "SUP-0001", "1234567890"] {
+    for secret in ["SUPPLIER", "SUP-0001", "1234567890", "999999"] {
         assert!(
             !body.contains(secret),
             "the history handed back {secret} without {ROLE_READ}: {body}"
@@ -327,11 +337,16 @@ async fn the_history_shows_the_role_records_to_a_caller_who_may_read_roles() {
         history.body
     );
     assert!(
+        seen.contains(&"ROLE_UPDATED".to_owned()),
+        "{}",
+        history.body
+    );
+    assert!(
         seen.contains(&"ROLE_REMOVED".to_owned()),
         "{}",
         history.body
     );
-    assert_eq!(history.body["meta"]["total"], 6, "{}", history.body);
+    assert_eq!(history.body["meta"]["total"], 7, "{}", history.body);
 }
 
 #[tokio::test]
@@ -479,14 +494,14 @@ async fn the_history_pages_and_reports_a_total_that_counts_the_same_rows() {
         "{}",
         first.body
     );
-    assert_eq!(first.body["meta"]["total"], 6, "{}", first.body);
+    assert_eq!(first.body["meta"]["total"], 7, "{}", first.body);
 
     let last = app
-        .get(&format!("{path}?page=3&pageSize=2"), Some(&token))
+        .get(&format!("{path}?page=4&pageSize=2"), Some(&token))
         .await;
     assert_eq!(
         actions(&last.body),
-        vec!["ROLE_REMOVED", "RECORD_STATUS_CHANGE"],
+        vec!["RECORD_STATUS_CHANGE"],
         "{}",
         last.body
     );
@@ -500,7 +515,7 @@ async fn the_history_pages_and_reports_a_total_that_counts_the_same_rows() {
         past_the_end.body
     );
     assert_eq!(
-        past_the_end.body["meta"]["total"], 6,
+        past_the_end.body["meta"]["total"], 7,
         "{}",
         past_the_end.body
     );

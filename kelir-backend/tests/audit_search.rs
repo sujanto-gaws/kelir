@@ -648,3 +648,129 @@ async fn the_object_types_come_from_the_rows() {
         listed.body
     );
 }
+
+/// **[#1058]: a role row's values need `master-data:party-role:read`.** A
+/// role row is filed under `PARTY`, so `master-data:party:read` placed it;
+/// its values are the role and its profile, which the per-party history
+/// withholds without the role read. The gate is on the action: the tenant's
+/// own role type here has an event name no list of role types would hold.
+///
+/// [#1058]: https://github.com/sujanto-gaws/kelir/issues/1058
+#[tokio::test]
+async fn a_role_rows_values_need_the_role_read() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    sqlx::query(
+        "INSERT INTO mdm_role_types (id, tenant_id, role_type_code, name, is_system)
+         VALUES ($1, $2, 'UNIT_LEAD', 'Unit Lead', false)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(fixtures::SYSTEM_TENANT_ID)
+    .execute(&app.pool)
+    .await
+    .expect("a tenant role type");
+    let created = app
+        .post(
+            "/api/v1/master-data/parties",
+            Some(&token),
+            json!({ "partyId": "PARTY-1058", "partyTypeId": "PARTY_GROUP",
+                    "partyGroup": { "groupName": "Acme" } }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let party = id_of(&created.body["data"]);
+    let roles = format!("/api/v1/master-data/parties/{party}/roles");
+    let from = "2026-01-01T00:00:00Z";
+    for (path, body) in [
+        (
+            "SUPPLIER",
+            json!({ "fromDate": from, "profile": { "supplier": {
+            "supplierNumber": "SUP-SECRET-1058", "bankAccount": "1234567890" } } }),
+        ),
+        (
+            "SUPPLIER",
+            json!({ "fromDate": from, "profile": { "supplier": { "bankAccount": "999999" } } }),
+        ),
+        (
+            "UNIT_LEAD",
+            json!({ "fromDate": from, "comments": "lead-secret" }),
+        ),
+    ] {
+        let assigned = app
+            .put(&format!("{roles}/{path}"), Some(&token), body)
+            .await;
+        assert!(assigned.status.is_success(), "{}", assigned.body);
+    }
+    app.delete(&format!("{roles}/SUPPLIER"), Some(&token)).await;
+    let edited = app
+        .put(
+            &format!("/api/v1/master-data/parties/{party}"),
+            Some(&token),
+            json!({ "description": "party-visible" }),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+
+    let search = format!("/api/v1/audit?objectId={party}");
+    let party_read = ["audit:read", "master-data:party:read"];
+    let without = person(&app, "audit-no-role", &party_read).await;
+    let listed = app.get(&search, Some(&without)).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    let mut withheld = Vec::new();
+    for row in rows(&listed.body) {
+        let action = row["action"].as_str().expect("an action");
+        if action.starts_with("ROLE_") {
+            assert_eq!(row["valuesWithheld"], true, "{row}");
+            assert!(
+                row["oldValue"].is_null() && row["newValue"].is_null(),
+                "{row}"
+            );
+            withheld.push(action.to_owned());
+        }
+    }
+    withheld.sort();
+    assert_eq!(
+        withheld,
+        [
+            "ROLE_ASSIGNED",
+            "ROLE_ASSIGNED",
+            "ROLE_REMOVED",
+            "ROLE_UPDATED"
+        ]
+    );
+    for secret in ["999999", "SUP-SECRET-1058", "lead-secret"] {
+        assert!(
+            !listed.body.to_string().contains(secret),
+            "{secret}: {}",
+            listed.body
+        );
+    }
+    let party_row = rows(&listed.body)
+        .iter()
+        .find(|row| row["eventType"] == "Party.Updated")
+        .expect("the party's own update");
+    assert_eq!(party_row["valuesWithheld"], false, "{party_row}");
+    assert_eq!(party_row["newValue"]["description"], "party-visible");
+
+    let with = person(
+        &app,
+        "audit-role",
+        &[party_read[0], party_read[1], "master-data:party-role:read"],
+    )
+    .await;
+    let listed = app.get(&search, Some(&with)).await;
+    assert!(
+        rows(&listed.body)
+            .iter()
+            .all(|row| row["valuesWithheld"] == false),
+        "{}",
+        listed.body
+    );
+    for secret in ["999999", "SUP-SECRET-1058", "lead-secret"] {
+        assert!(
+            listed.body.to_string().contains(secret),
+            "{secret}: {}",
+            listed.body
+        );
+    }
+}
