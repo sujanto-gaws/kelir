@@ -72,9 +72,15 @@ While the major version is `0`, the public API may change in any release.
   # from the new release's checkout: creates kelir_app, grants it, admits it in pg_hba.conf
   cd <release>/deploy/staging
   sudo KELIR_APP_DIR=/opt/kelir ./provision-ubuntu-24.sh
-  cp docker-compose.staging.yml .env.staging.example deploy.sh /opt/kelir/
+  cp docker-compose.staging.yml Caddyfile .env.staging.example deploy.sh /opt/kelir/
   cd /opt/kelir && ./deploy.sh 1.0.0
   ```
+
+  **The Caddyfile is copied too.** The compose file mounts it from the app
+  directory, and the image does not carry it; the new `deploy.sh` refuses one
+  without [#771](https://github.com/sujanto-gaws/kelir/issues/771)'s
+  `Cache-Control` rules once the stack is up, so `v0.9.0`'s fails the deploy with `1.0.0`
+  already serving, and nothing rolls back.
 
   **The provisioner restarts PostgreSQL once** when it adds `kelir_app`'s
   `pg_hba.conf` line, so the running `v0.9.0` backend loses its connections
@@ -100,7 +106,10 @@ While the major version is `0`, the public API may change in any release.
 
   Where `pg_hba.conf` names roles, add a line for `kelir_app` beside
   `kelir`'s and run `SELECT pg_reload_conf();`. Then add
-  `KELIR_DB_APP_PASSWORD` to `.env`, copy the new compose file, and deploy.
+  `KELIR_DB_APP_PASSWORD` to `.env`, copy the new compose file with the
+  Caddyfile, which it mounts from its own directory, and deploy. A host that
+  runs from a checkout of `deploy/staging`, as the local deployment does,
+  has both already.
   Nothing changes owner and no data is rewritten. **A rollback to `v0.9.0`
   runs as the owner.** `v0.9.0`'s binary migrates at startup, and as
   `kelir_app` its migrator is refused, for want of `CREATE` on schema
@@ -530,10 +539,12 @@ While the major version is `0`, the public API may change in any release.
   timer's own command and settings, removes the stack with its volumes, restores
   both halves onto an empty stack under a new store key, and checks them by
   counts and checksums. It times the restore against the 4-hour RTO and reads
-  the RPO from the timer. Its one run, on 2026-12-01, restored 10,000 documents
-  and 1,000 objects in 95.1 s. CI's `restore-drill` job runs the same script
-  only when the workflow is started by hand, keeps the record as an artifact,
-  and is not a required check. The
+  the RPO from the timer. It ran twice on 2026-12-01, restoring 10,000
+  documents and 1,000 objects each time: by hand on the development box in
+  95.1 s, the run the figures come from, and in CI run 46612066175 in 40.5 s.
+  CI's `restore-drill` job runs the same script only when the workflow is
+  started by hand, keeps the record as an artifact, and is not a required
+  check. The
   [Installation and Deployment guide](docs/operations/01.%20Installation%20and%20Deployment.md)
   §8.3 has the figures.
 
@@ -1380,8 +1391,10 @@ While the major version is `0`, the public API may change in any release.
   behind the file as shipped and fails unless the split is even within
   5 %. With one backend, as the shipped compose file starts, the one change
   is that a restarted backend is served about 2 seconds after it is
-  ready, where the old file served it at once. A deployment that edited its Caddyfile carries the change
-  over by hand.
+  ready, where the old file served it at once. A deployment that edited its
+  Caddyfile carries over by hand both this `dynamic a` change and
+  [#771](https://github.com/sujanto-gaws/kelir/issues/771)'s `Cache-Control`
+  rules; without #771's, the deploy fails at `check_bundle_caching`.
 
 - **A stop finishes the work in hand**
   ([#856](https://github.com/sujanto-gaws/kelir/issues/856)). On
@@ -1878,8 +1891,11 @@ While the major version is `0`, the public API may change in any release.
   type row, read under that row's lock, is now kept without the check. A
   changed one is still checked: a retired form or list is refused with 422
   `NOT_FOUND`, and a draft form with `NOT_PUBLISHED`. `null` still clears
-  either. The dialog is unchanged, and a test now pins that it sends both
-  back as read. No migration, and no schema change.
+  either. The dialog is unchanged by this fix. Since
+  [#742](https://github.com/sujanto-gaws/kelir/issues/742) (above) an edit
+  leaves both off unless they changed, and a test pins that a type whose form
+  and list were retired is renamed with neither sent. No migration, and no
+  schema change.
 - **A stale document type save no longer deletes a workflow binding added
   since it was read** ([#728](https://github.com/sujanto-gaws/kelir/issues/728),
   decision **D-117** A). A sent `workflows` array replaces the type's whole
@@ -2144,8 +2160,8 @@ While the major version is `0`, the public API may change in any release.
   The timer fires daily at 02:30 host time with `RandomizedDelaySec=15m`, so two
   backups can be up to 87,300 s apart, against 86,400 s. It is read from the
   timer, not measured. By the product owner's ruling on #959 (2026-12-01) it
-  does not hold the tag, and is to be fixed after it. The restore itself
-  took 95.1 s against the 4-hour RTO.
+  does not hold the tag, and is to be fixed after it. The local run's
+  restore took 95.1 s against the 4-hour RTO.
 - **Restore time grows with the number of objects, not only their size**
   ([#1038](https://github.com/sujanto-gaws/kelir/issues/1038)). The drill
   restored 20 KiB objects at about 13 a second, so 4 hours holds about 185,000
