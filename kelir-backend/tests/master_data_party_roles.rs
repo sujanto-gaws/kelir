@@ -2522,3 +2522,342 @@ async fn a_restatement_that_omits_everything_optional_clears_the_end_date_and_ke
         restated.body
     );
 }
+
+// ---------------------------------------------------------------------------
+// The audit rows hold the stored role (#1058)
+// ---------------------------------------------------------------------------
+
+/// The role `role_type` as `GET .../roles` reads it, with its profile under
+/// `profile` when it has one. This is what `.Created` audits whole.
+async fn stored_role(app: &TestApp, token: &str, party: Uuid, role_type: &str) -> Value {
+    let read = app
+        .get(&format!("{PARTIES}/{party}/roles"), Some(token))
+        .await;
+    let data = read.data();
+    let mut role = data["roles"]
+        .as_array()
+        .and_then(|roles| roles.iter().find(|role| role["roleTypeId"] == role_type))
+        .unwrap_or_else(|| panic!("the party does not hold {role_type}: {data}"))
+        .clone();
+    let profile = &data["profiles"][role_type.to_lowercase()];
+    if !profile.is_null() {
+        role["profile"] = profile.clone();
+    }
+    role
+}
+
+/// What moved between two [`stored_role`] reads, as `.Updated`'s two halves
+/// name it: a role field by its own name, a profile field as `profile.<name>`.
+fn moved(before: &Value, after: &Value) -> (Value, Value) {
+    let flat = |role: &Value| {
+        let mut fields = serde_json::Map::new();
+        for (name, value) in role.as_object().expect("a role") {
+            match (name.as_str(), value.as_object()) {
+                ("profile", Some(profile)) => fields.extend(
+                    profile
+                        .iter()
+                        .map(|(name, value)| (format!("profile.{name}"), value.clone())),
+                ),
+                _ => drop(fields.insert(name.clone(), value.clone())),
+            }
+        }
+        fields
+    };
+    let (before, after) = (flat(before), flat(after));
+    let (mut old, mut new) = (serde_json::Map::new(), serde_json::Map::new());
+    for name in before.keys().chain(after.keys()) {
+        let (was, is) = (&before[name], &after[name]);
+        if was != is {
+            old.insert(name.clone(), was.clone());
+            new.insert(name.clone(), is.clone());
+        }
+    }
+    (Value::Object(old), Value::Object(new))
+}
+
+/// The party's role audit rows, oldest first: action, old half, new half.
+async fn role_audit(app: &TestApp, party: Uuid) -> Vec<(String, Value, Value)> {
+    sqlx::query_as(
+        "SELECT action, COALESCE(old_value_json, 'null'), COALESCE(new_value_json, 'null')
+           FROM audit_events WHERE object_id = $1 AND action LIKE 'ROLE_%'
+          ORDER BY created_at, id",
+    )
+    .bind(party)
+    .fetch_all(&app.pool)
+    .await
+    .expect("read the role audit rows")
+}
+
+/// **R26-2 ([#1058]): an update audits what moved, read off the stored role.**
+/// Record 26's probe: the update to `999999` and `BLACKLISTED` wrote `old` null
+/// and `new` `{"hasProfile": true}`; the `fromDate`-only update wrote
+/// `{"hasProfile": false}` while the profile was still stored.
+///
+/// [#1058]: https://github.com/sujanto-gaws/kelir/issues/1058
+#[tokio::test]
+async fn a_role_update_audits_the_stored_fields_it_moved() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let party = create_party(&app, &token, party_group("PARTY-R262", "Acme")).await;
+    let path = role_path(party, "SUPPLIER");
+
+    app.put(&path, Some(&token), supplier_profile("SUP-R262"))
+        .await;
+    let assigned = stored_role(&app, &token, party, "SUPPLIER").await;
+    let update = json!({
+        "fromDate": "2026-03-01T00:00:00Z",
+        "profile": { "supplier": { "bankAccount": "999999", "approvalStatus": "BLACKLISTED" } },
+    });
+    let answered = app.put(&path, Some(&token), update).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    let updated = stored_role(&app, &token, party, "SUPPLIER").await;
+    app.put(
+        &path,
+        Some(&token),
+        json!({ "fromDate": "2026-04-01T00:00:00Z" }),
+    )
+    .await;
+    let dated = stored_role(&app, &token, party, "SUPPLIER").await;
+
+    let rows = role_audit(&app, party).await;
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let (old, new) = moved(&assigned, &updated);
+    assert_eq!(rows[1].1, old, "the update's before is the stored role");
+    assert_eq!(rows[1].2, new, "the update's after is the stored role");
+    assert_eq!(old["profile.bankAccount"], "1234567890");
+    assert_eq!(new["profile.bankAccount"], "999999");
+    assert_eq!(new["profile.approvalStatus"], "BLACKLISTED");
+    assert_eq!(new["fromDate"], "2026-03-01T00:00:00Z");
+    assert!(new.get("profile.supplierNumber").is_none(), "{new}");
+
+    // A merge is not an absence: nothing about the profile moved.
+    let (old, new) = moved(&updated, &dated);
+    assert_eq!((&rows[2].1, &rows[2].2), (&old, &new));
+    assert_eq!(new, json!({ "fromDate": "2026-04-01T00:00:00Z" }));
+
+    // The create is the stored role, whole.
+    assert_eq!(rows[0], ("ROLE_ASSIGNED".to_owned(), Value::Null, assigned));
+}
+
+/// A tenant role type with no profile, as `ORGANIZATION_UNIT_LEAD` above.
+async fn tenant_role_type(app: &TestApp, code: &str) {
+    sqlx::query(
+        "INSERT INTO mdm_role_types (id, tenant_id, role_type_code, name, is_system)
+         VALUES ($1, $2, $3, 'Tenant role', false)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(fixtures::SYSTEM_TENANT_ID)
+    .bind(code)
+    .execute(&app.pool)
+    .await
+    .expect("insert a tenant role type");
+}
+
+/// **[#1058] AC5 and AC6: every profile shape, and a role with none.** The
+/// create audits the stored role whole, a comment trimmed; the update, of the
+/// role and its profile, what moved.
+#[tokio::test]
+async fn every_profile_shape_audits_the_stored_role() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    tenant_role_type(&app, "UNIT_LEAD").await;
+    let from = "2026-01-01T00:00:00Z";
+    let cases = [
+        (
+            "CUSTOMER",
+            customer_profile("CUS-1058"),
+            json!({ "fromDate": from, "profile": { "customer": { "creditLimit": "75000000.00" } } }),
+            "profile.creditLimit",
+        ),
+        (
+            "EMPLOYEE",
+            json!({ "fromDate": from, "profile": { "employee": { "employeeNumber": "EMP-1058" } } }),
+            json!({ "fromDate": from, "profile": { "employee": { "position": "Clerk" } } }),
+            "profile.position",
+        ),
+        (
+            "CONTACT",
+            json!({ "fromDate": from, "profile": { "contact": { "contactType": "PRIMARY", "doNotContact": true } } }),
+            json!({ "fromDate": from, "profile": { "contact": { "doNotContact": false } } }),
+            "profile.doNotContact",
+        ),
+        (
+            "UNIT_LEAD",
+            json!({ "fromDate": from, "comments": "  x  " }),
+            json!({ "fromDate": from, "statusId": "INACTIVE" }),
+            "statusId",
+        ),
+    ];
+
+    for (index, (role_type, create, update, key)) in cases.into_iter().enumerate() {
+        let code = format!("PARTY-1058-{index}");
+        let party = create_party(&app, &token, person(&code, "Shape", role_type)).await;
+        let path = role_path(party, role_type);
+        let created = app.put(&path, Some(&token), create).await;
+        assert_eq!(
+            created.status,
+            StatusCode::CREATED,
+            "{role_type}: {}",
+            created.body
+        );
+        let assigned = stored_role(&app, &token, party, role_type).await;
+        let updated = app.put(&path, Some(&token), update).await;
+        assert_eq!(
+            updated.status,
+            StatusCode::OK,
+            "{role_type}: {}",
+            updated.body
+        );
+        let after = stored_role(&app, &token, party, role_type).await;
+
+        let rows = role_audit(&app, party).await;
+        assert_eq!(
+            rows[0],
+            ("ROLE_ASSIGNED".to_owned(), Value::Null, assigned.clone()),
+            "{role_type}"
+        );
+        let (old, new) = moved(&assigned, &after);
+        assert_eq!((&rows[1].1, &rows[1].2), (&old, &new), "{role_type}");
+        assert_eq!(
+            new.as_object().map(|half| half.len()),
+            Some(1),
+            "{role_type}: {new}"
+        );
+        assert!(
+            new.get(key).is_some(),
+            "{role_type} did not audit {key}: {new}"
+        );
+        if role_type == "UNIT_LEAD" {
+            assert_eq!(assigned["comments"], "x", "audited as stored, trimmed");
+            assert!(assigned.get("profile").is_none(), "{assigned}");
+        }
+    }
+}
+
+/// **[#1058]: a tenant's `supplier` borrows no `SUPPLIER` profile.**
+#[tokio::test]
+async fn a_lower_case_tenant_role_borrows_no_system_profile() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    tenant_role_type(&app, "supplier").await;
+    let party = create_party(&app, &token, person("PARTY-1058-LOW", "Low", "Case")).await;
+    app.put(
+        &role_path(party, "SUPPLIER"),
+        Some(&token),
+        supplier_profile("SUP-LOW"),
+    )
+    .await;
+
+    let lower = json!({ "fromDate": "2026-01-01T00:00:00Z", "comments": "lower" });
+    let created = app
+        .put(&role_path(party, "supplier"), Some(&token), lower)
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    let rows = role_audit(&app, party).await;
+    let row = rows.last().expect("the tenant role's row");
+    assert_eq!(row.2["roleTypeId"], "supplier", "{rows:?}");
+    assert!(
+        row.2.get("profile").is_none(),
+        "borrowed a profile: {rows:?}"
+    );
+}
+
+/// **[#1058] AC8: a call that moves nothing still writes its row**, with two
+/// empty halves, and a blank comment is audited as the `null` it is stored as.
+#[tokio::test]
+async fn a_role_update_that_moves_nothing_writes_empty_halves() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    tenant_role_type(&app, "IDLE_ROLE").await;
+    let party = create_party(&app, &token, person("PARTY-1058-IDLE", "Idle", "Role")).await;
+    let body = json!({ "fromDate": "2026-01-01T00:00:00Z", "comments": "   " });
+
+    app.put(&role_path(party, "IDLE_ROLE"), Some(&token), body.clone())
+        .await;
+    app.put(&role_path(party, "IDLE_ROLE"), Some(&token), body)
+        .await;
+
+    let rows = role_audit(&app, party).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].2["comments"], Value::Null, "{rows:?}");
+    assert_eq!(rows[1], ("ROLE_UPDATED".to_owned(), json!({}), json!({})));
+}
+
+/// How many requests wait on a row lock of `mdm_parties` now.
+async fn waiting_on_parties(app: &TestApp) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'
+           AND query ~* '\\mmdm_parties\\M'",
+    )
+    .fetch_one(&app.pool)
+    .await
+    .expect("read pg_stat_activity")
+}
+
+/// **[#1058] AC7: two updates of one role at once audit one history.** Staged
+/// as `two_edits_of_one_role_at_once_audit_one_history` is: the party's row is
+/// held `FOR SHARE` until both updates wait on it. A "before" read ahead of
+/// the party's lock gives both updates the original role.
+#[tokio::test]
+async fn two_updates_of_one_role_at_once_audit_one_history() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let party = create_party(&app, &token, party_group("PARTY-1058-RACE", "Race")).await;
+    app.put(
+        &role_path(party, "SUPPLIER"),
+        Some(&token),
+        supplier_profile("SUP-RACE"),
+    )
+    .await;
+
+    let mut holder = app.pool.begin().await.expect("begin the holder");
+    sqlx::query("SELECT 1 FROM mdm_parties WHERE id = $1 FOR SHARE")
+        .bind(party)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the party's row");
+    let updates = ["Raced X", "Raced Y"].map(|comments| {
+        let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+        tokio::spawn(async move {
+            let body = json!({ "fromDate": "2026-01-01T00:00:00Z", "comments": comments });
+            app.put(&role_path(party, "SUPPLIER"), Some(&token), body)
+                .await
+        })
+    });
+    let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+    while waiting_on_parties(&app).await < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both updates should wait on the party's row"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    holder.rollback().await.expect("release the party's row");
+    for update in updates {
+        let answered = tokio::time::timeout(common::gate::PATIENCE, update)
+            .await
+            .expect("an update never answered")
+            .expect("an update panicked");
+        assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+    }
+
+    let rows: Vec<_> = role_audit(&app, party)
+        .await
+        .into_iter()
+        .filter(|row| row.0 == "ROLE_UPDATED")
+        .collect();
+    assert_eq!(rows.len(), 2, "each update writes one row: {rows:?}");
+    let earlier = rows
+        .iter()
+        .position(|row| row.1 == json!({ "comments": null }))
+        .expect("one update's before is the original role");
+    let later = &rows[1 - earlier];
+    assert_eq!(
+        later.1, rows[earlier].2,
+        "the later before is the earlier after"
+    );
+    let stored = stored_role(&app, &token, party, "SUPPLIER").await;
+    assert_eq!(later.2, json!({ "comments": stored["comments"] }));
+}

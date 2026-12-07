@@ -4,7 +4,7 @@
 //! role-filtered list endpoints are in [`super::role_view`]; what is here is
 //! the roles of one party.
 
-use serde_json::json;
+use serde_json::{json, Map, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -20,7 +20,7 @@ use super::repository::{
 use super::ROLE_READ;
 use crate::error::{AppError, ValidationDetail};
 use crate::middleware::auth::Authenticated;
-use crate::modules::audit::{self, domain::ObjectType, AuditEntry};
+use crate::modules::audit::{self, domain::ObjectType, AuditEntry, ChangeSet};
 use crate::state::AppState;
 use crate::utils::text::non_blank;
 
@@ -153,6 +153,27 @@ pub async fn assign_role(
     // outside the lock is what this change exists to stop doing.
     validate_assign_role(&request, role_type, &party.party_code, creating)?;
 
+    // The audit's two halves are the stored role, read on this connection: the
+    // "before" under the party's lock and ahead of the write, the "after" ahead
+    // of the commit, so no concurrent assignment can come between them. Built
+    // from the request, they had no "before" and could not tell a field the
+    // call omitted, which the update merges and keeps, from one it cleared
+    // (#1058).
+    let before = if creating {
+        None
+    } else {
+        Some(
+            stored_role(
+                &mut transaction,
+                tenant_id,
+                party_id,
+                &party.party_code,
+                role_type,
+            )
+            .await?,
+        )
+    };
+
     let role_fields = PartyRoleFields {
         starts_at: request.from_date,
         ends_at: request.thru_date,
@@ -200,6 +221,15 @@ pub async fn assign_role(
         .map_err(duplicate_profile_to_conflict)?;
     }
 
+    let after = stored_role(
+        &mut transaction,
+        tenant_id,
+        party_id,
+        &party.party_code,
+        role_type,
+    )
+    .await?;
+
     transaction.commit().await?;
 
     // The event is named for the business subject, not the table: a party
@@ -209,6 +239,15 @@ pub async fn assign_role(
     // is the party — that is the object an auditor asks about.
     let entity = event_entity(role_type);
     let event_type = format!("{entity}.{}", if creating { "Created" } else { "Updated" });
+
+    // A create audits the role whole; an update, the fields it moved (#135).
+    let (old_value, new_value) = match before {
+        None => (None, after),
+        Some(before) => {
+            let (old, new) = role_changes(&before, &after);
+            (Some(old), new)
+        }
+    };
 
     audit::record_or_warn(
         &state.pool,
@@ -225,12 +264,8 @@ pub async fn assign_role(
             actor_user_id: actor,
             ip_address: caller.ip_address(),
             reason: None,
-            old_value: None,
-            new_value: Some(json!({
-                "partyId": party.party_code,
-                "roleTypeId": role_type,
-                "hasProfile": request.profile.is_some(),
-            })),
+            old_value,
+            new_value: Some(new_value),
         },
     )
     .await;
@@ -360,6 +395,71 @@ pub(super) async fn load_roles(
     };
 
     Ok(PartyRoles { roles, profiles })
+}
+
+/// The role `role_type` as the party holds it, as `GET .../roles` reads it,
+/// with its profile under `profile` when it has one.
+async fn stored_role(
+    connection: &mut PgConnection,
+    tenant_id: Uuid,
+    party_id: Uuid,
+    party_code: &str,
+    role_type: &str,
+) -> Result<Value, AppError> {
+    let PartyRoles { roles, profiles } =
+        load_roles(connection, tenant_id, party_id, party_code).await?;
+
+    let mut role = roles
+        .into_iter()
+        .find(|role| role.role_type_id == role_type)
+        .map_or(Value::Null, |role| {
+            serde_json::to_value(role).unwrap_or(Value::Null)
+        });
+
+    // `PartyProfiles` names a system role's profile in lower case, and only the
+    // four system codes have one: a tenant's `supplier` is not `SUPPLIER`.
+    let system = matches!(role_type, "SUPPLIER" | "CUSTOMER" | "EMPLOYEE" | "CONTACT");
+    let profile = serde_json::to_value(profiles)
+        .ok()
+        .filter(|_| system)
+        .and_then(|profiles| profiles.get(role_type.to_lowercase()).cloned());
+
+    if let (Some(fields), Some(profile)) = (role.as_object_mut(), profile) {
+        fields.insert("profile".to_owned(), profile);
+    }
+
+    Ok(role)
+}
+
+/// What an update moved, of the role and its profile, as `ChangeSet` records
+/// it: a role field under its own name and a profile field as
+/// `profile.<name>`, both in the API's spelling.
+fn role_changes(before: &Value, after: &Value) -> (Value, Value) {
+    fn flat(role: &Value) -> Map<String, Value> {
+        let mut fields = Map::new();
+        for (name, value) in role.as_object().into_iter().flatten() {
+            match (name.as_str(), value.as_object()) {
+                ("profile", Some(profile)) => fields.extend(
+                    profile
+                        .iter()
+                        .map(|(name, value)| (format!("profile.{name}"), value.clone())),
+                ),
+                _ => {
+                    fields.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        fields
+    }
+
+    let (before, after) = (flat(before), flat(after));
+    let mut changes = ChangeSet::new();
+    for name in before.keys().chain(after.keys()) {
+        let field = |side: &Map<String, Value>| side.get(name).cloned().unwrap_or(Value::Null);
+        changes.field(name, &field(&before), &field(&after));
+    }
+
+    changes.halves()
 }
 
 /// The party and department keys a profile names, resolved from the business
