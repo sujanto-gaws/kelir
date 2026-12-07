@@ -1,4 +1,4 @@
-//! **A lock wait is read from a row that says it waits** (#865).
+//! **A lock wait is not read from a stale row** (#865).
 //!
 //! A backend reads `state` and `query` from a snapshot it keeps for the rest
 //! of its transaction, while `pg_blocking_pids(pid)` is read live. The old reads
@@ -27,7 +27,9 @@ const KEY: i64 = 865;
 /// waits on an advisory lock a holder keeps. Inside the observer's
 /// transaction the old read answers `BEGIN`, [`lock_wait`] answers nothing,
 /// [`blocks_any`] still sees the wait, and once the snapshot is cleared
-/// [`lock_wait`] answers `W`'s real statement.
+/// [`lock_wait`] answers `W`'s real statement. The stale row here is idle, so
+/// the `state` guard rejects it; a stale *active* row, which only the re-read
+/// rejects, cannot be held still deterministically and is not shown.
 #[tokio::test]
 async fn a_stale_snapshot_is_not_read_as_the_waiting_statement() {
     let app = TestApp::spawn().await;

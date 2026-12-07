@@ -1543,8 +1543,10 @@ pub async fn deadlocks_once_settled(app: &TestApp) -> i64 {
 /// transaction, beside a live wait on `blocker`; `state = 'active'` rejects
 /// that row. A stale row of an earlier *active* statement still passes every
 /// guard, and only the re-read rejects it: on a pool connection it is a new
-/// transaction and so a new snapshot. Call this on a pool, never inside an
-/// open transaction, and poll with a fresh pair of statements each time.
+/// transaction and so a new snapshot, and the answer stands only if it returns
+/// the same statement. Call this on a pool, not inside an open transaction
+/// (`lock_wait_snapshot.rs` does so only to show the stale snapshot), and poll
+/// with a fresh pair of statements each time.
 pub async fn lock_wait<'a, A>(db: A, blocker: i32) -> Option<(i32, String)>
 where
     A: sqlx::Acquire<'a, Database = sqlx::Postgres>,
