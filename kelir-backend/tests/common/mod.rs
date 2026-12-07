@@ -1536,15 +1536,15 @@ pub async fn deadlocks_once_settled(app: &TestApp) -> i64 {
 /// `None` if none is seen yet. `None` means "not yet": a caller polls it under
 /// its own deadline and fails when the deadline passes.
 ///
-/// **Why the row itself must say it waits.** A backend reads
-/// `pg_stat_activity` from a snapshot it takes once per transaction, so a
-/// single statement can pair a stale row with a live `pg_blocking_pids(pid)`.
-/// A backend that ran `BEGIN` and is now waiting shows as `BEGIN`, idle in
-/// its transaction, while `pg_blocking_pids` already names `blocker`. The
-/// pairing is only trusted when one row is `active`, waits on a `Lock`, and
-/// is blocked by `blocker`; its text is then confirmed by a re-read in a new
-/// statement, which on a pool connection is a new transaction and so a new
-/// snapshot. Each poll is a fresh pair of statements for the same reason.
+/// **Why the guards and the re-read.** A backend reads `state` and `query`
+/// from a snapshot of `pg_stat_activity` it takes once per transaction, while
+/// `wait_event_type` and `pg_blocking_pids(pid)` are read live. A backend that
+/// ran `BEGIN` and now waits therefore shows as `BEGIN`, idle in its
+/// transaction, beside a live wait on `blocker`; `state = 'active'` rejects
+/// that row. A stale row of an earlier *active* statement still passes every
+/// guard, and only the re-read rejects it: on a pool connection it is a new
+/// transaction and so a new snapshot. Call this on a pool, never inside an
+/// open transaction, and poll with a fresh pair of statements each time.
 pub async fn lock_wait<'a, A>(db: A, blocker: i32) -> Option<(i32, String)>
 where
     A: sqlx::Acquire<'a, Database = sqlx::Postgres>,

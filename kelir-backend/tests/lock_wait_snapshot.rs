@@ -1,7 +1,7 @@
 //! **A lock wait is read from a row that says it waits** (#865).
 //!
-//! A backend reads `pg_stat_activity` from a snapshot it keeps for the rest of
-//! its transaction, while `pg_blocking_pids(pid)` is read live. The old reads
+//! A backend reads `state` and `query` from a snapshot it keeps for the rest
+//! of its transaction, while `pg_blocking_pids(pid)` is read live. The old reads
 //! paired the two in one statement and trusted whatever `query` the row held,
 //! so a backend seen at `BEGIN` and waiting a moment later was reported as
 //! waiting in `BEGIN`. In CI that was one statement's window; here an
