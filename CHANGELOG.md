@@ -1281,8 +1281,7 @@ once (SDD §13.5).
   backend; it applied because `sqlx` and `axum` turn on the `raw_value`
   feature. RUSTSEC-2026-0649: a `RawValue` deserialized from a `Map` skipped
   JSON validation. RUSTSEC-2026-0659: a `bool` map key could produce an error
-  message that is not UTF-8. All three were published on 2026-12-06, after
-  the freeze, and the product owner admitted the update on 2026-12-08.
+  message that is not UTF-8. All three were published on 2026-12-06.
 
 - **A party role assignment audits the role that was stored**
   ([#1058](https://github.com/sujanto-gaws/kelir/issues/1058), NFR-AUD-004,
@@ -2274,13 +2273,13 @@ once (SDD §13.5).
   (#1026, under *Fixed*).
 - **Two gaps from the auditability walk stay open** (decision **D-156**).
   [#1005](https://github.com/sujanto-gaws/kelir/issues/1005): an
-  engine-driven status change writes no audit row on the document.
+  engine-driven status change writes no audit row on the document
+  (NFR-AUD-001, FR-AUD-002).
   [#1006](https://github.com/sujanto-gaws/kelir/issues/1006): a delete writes
   no `old_value` (FR-AUD-002, *should*). Both are left for after `v1.0.0` by
   the product owner's ruling.
 - **Five findings of the reading before this release stay open**, touching
-  FR-AUD-002,
-  NFR-AVA-004 and NFR-SCA among others:
+  FR-AUD-002, NFR-AUD-001 and 002, and NFR-AVA-004:
   - [#1060](https://github.com/sujanto-gaws/kelir/issues/1060): four audit
     rows carry values that misstate what was stored (FR-AUD-002, *should*;
     every event is still written). A definition marker of the
@@ -2293,10 +2292,10 @@ once (SDD §13.5).
   - [#1061](https://github.com/sujanto-gaws/kelir/issues/1061): a database
     error between a change's commit and its audit row loses the row without
     the audit-loss log. ADR-0052 already accepts that a failed audit write
-    never fails the change; this loss is not logged as one.
+    never fails the change; this loss is not logged as one (NFR-AUD-001).
   - [#1063](https://github.com/sujanto-gaws/kelir/issues/1063): **open,
     exemption under review.** The auditability walk exempts the integration
-    test-call route (NFR-AUD-002) on the premise that `integration_logs`
+    test-call route (NFR-AUD-002, FR-INT-006) on the premise that `integration_logs`
     records the caller. It does not, so who sent an outbound call with a
     stored credential is recorded nowhere.
   - [#1066](https://github.com/sujanto-gaws/kelir/issues/1066): in the

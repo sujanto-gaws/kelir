@@ -10,7 +10,7 @@ Kelir gives security fixes to its **latest release line** only. A fix ships in a
 | `0.9.x` | No |
 | `< 1.0` | No |
 
-The `1.0.x` line replaced `0.9.x` when `v1.0.0` was tagged, and `0.9.x` no longer receives fixes. Upgrading from `0.9.x` follows `v1.0.0`'s `CHANGELOG.md` entry and its *Upgrade notes*.
+The `1.0.x` line replaces `0.9.x` with `v1.0.0`, and `0.9.x` receives no further fixes. Upgrading from `0.9.x` follows `v1.0.0`'s `CHANGELOG.md` entry and its *Upgrade notes*.
 
 ## Reporting a vulnerability
 
