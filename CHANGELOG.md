@@ -27,6 +27,16 @@ one tenant's audit chain no longer forks (ADR-0052). Each finding against a
 limitations*. **The upgrade from `v0.9.0` has required steps**, under
 *Upgrade notes*: read them before deploying.
 
+**NFR-PERF-001 is met on the release images**, on one Linux development box
+with 4 logical cores, with 10,000 documents and 50 signed-in users: at P95 a
+list view read 121 ms in k6 and 202.6 ms in Chromium against 1 second, and a
+detail view 26 ms and 181.9 ms against 2 seconds. It is one machine, one
+seeded data set, a database in a container and plain HTTP, and the reading
+is not independent verification; the
+[SDD](docs/design/01.%20System%20Design%20Document.md) §13.4 holds the
+figures and their limits. On two backends, each notification email was sent
+once (SDD §13.5).
+
 ### Upgrade notes
 
 - **Staging and production refuse a signing secret under 32 bytes**
@@ -1320,8 +1330,9 @@ limitations*. **The upgrade from `v0.9.0` has required steps**, under
   reports each as a break, which is not tampering. **Known limits**: one
   tenant's audit writes now run one at a time, and a writer waiting on the
   lock holds a pooled connection, so a burst of audits for one tenant can
-  delay requests that write none; SDD §13.4 holds the load test's figures.
-  Kelir ships no verifier an operator can run, and audits are
+  delay requests that write none. The load test on the release images saw no
+  lock wait, but its only audited writes are sign-ins, so it does not measure
+  that cost (SDD §13.4). Kelir ships no verifier an operator can run, and audits are
   still written after the change they record commits, so trail order can
   differ from commit order. Database Schema §10.2, "How a row is appended";
   Installation and Deployment §9 and §10.2.
@@ -2306,6 +2317,13 @@ limitations*. **The upgrade from `v0.9.0` has required steps**, under
   ([SDD](docs/design/01.%20System%20Design%20Document.md) §13.5). The shipped
   stack runs one. The shipped Caddyfile spreads traffic across backends
   (#854, under *Fixed*), which does not make two supported.
+- **Two backends starting at once on an empty database can fail one's first
+  start** ([#1085](https://github.com/sujanto-gaws/kelir/issues/1085)). The
+  loser can stop at the startup revoke of the serving role's privileges with
+  `tuple concurrently updated`, and relies on the restart policy to come
+  back. On the release images that happened in 2 of 12 cold starts, and the
+  loser was listening again about 0.5 s later. Two backends are not a supported configuration in 1.0, and the
+  shipped stack runs one, where it does not arise.
 
 ## [0.9.0] — 2026-10-09
 
