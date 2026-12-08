@@ -5,9 +5,27 @@ All notable changes to Kelir are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as applied by the
 [release process](docs/standards/04.%20Release%20Process.md).
 
-While the major version is `0`, the public API may change in any release.
+From `1.0.0` on, standard Semantic Versioning applies: a breaking change takes
+a major version (release process §1).
 
 ## [Unreleased]
+
+## [1.0.0] — 2026-12-08
+
+`v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening
+sprints, 25 and 26, which are not a phase (**D-90**, **D-98**), and the
+builder pair before them, which ships here: the workflow editor and the form
+builder rebuild (FR-WF-018, FR-RAD-013). **Hardening adds no module.** The
+backend now serves as a database role that owns nothing (ADR-0051);
+attachments and backups are encrypted at rest; a burst of sign-in guesses is
+bounded across backends; each notification email is sent once, a stop
+finishes the work in hand, and the shipped Caddyfile spreads traffic across
+backends, though two backends are still not a supported shipped
+configuration; five audit gaps an auditability walk found are closed, and
+one tenant's audit chain no longer forks (ADR-0052). Each finding against a
+*should* requirement that this release leaves open is named under *Known
+limitations*. **The upgrade from `v0.9.0` has required steps**, under
+*Upgrade notes*: read them before deploying.
 
 ### Upgrade notes
 
@@ -37,22 +55,14 @@ While the major version is `0`, the public API may change in any release.
   client refreshes.** The refresh token still works: refresh tokens are
   stored digests, not signed with the secret. Every backend must hold the
   same value (Installation guide §10). Installation guide §7.1 has the row.
-- **`{:?}` of the backend's configuration prints no secret**
-  ([#842](https://github.com/sujanto-gaws/kelir/issues/842), ADR-0051).
-  `AppConfig` derived `Debug`, so any debug print of it showed both database
-  URLs with their passwords, the signing secret, the object store's pair and
-  the bootstrap password. Its `Debug` now names every setting and prints
-  `<redacted>` for each secret, or `None` for an optional one left unset
-  (`config.rs`, `debug_prints_no_secret`). No log line printed it before;
-  nothing to rotate.
 - **The backend migrates as `kelir` and serves as `kelir_app`, a role that
   owns no relation, function, schema or type, and the upgrade from `v0.9.0`
   needs database steps first**
   ([#842](https://github.com/sujanto-gaws/kelir/issues/842), ADR-0051).
   `KELIR_DATABASE_URL` is now the serving role's URL, and the new
   `KELIR_DATABASE_MIGRATION_URL` is the owner's, which migrates at startup
-  through ~~a pool~~ one connection (struck and restated 2026-11-16,
-  [#991](https://github.com/sujanto-gaws/kelir/issues/991)) closed before the
+  through one connection
+  ([#991](https://github.com/sujanto-gaws/kelir/issues/991)) closed before the
   server binds. `staging` and `production`
   refuse to start without it, and refuse a serving role that is a superuser,
   belongs to any role, owns a relation, function, schema or type, may change
@@ -138,6 +148,64 @@ While the major version is `0`, the public API may change in any release.
   twice. Once no `1.0.0` backend runs, a lease left behind is harmless: a
   `PENDING` row is still sent. The development stack keeps one URL, as
   `postgres`.
+- **Attachments and backups are encrypted at rest, and the upgrade needs two
+  keys and a re-run of the provisioner**
+  ([#778](https://github.com/sujanto-gaws/kelir/issues/778), NFR-SEC-009,
+  [ADR-0049](docs/architectures/adr/0049.%20The%20Object%20Store%20Encrypts%20Attachments%20Under%20Its%20Own%20Key,%20and%20a%20Backup%20Is%20Encrypted%20to%20a%20Key%20the%20Host%20Does%20Not%20Hold.md)).
+  Before deploying, and so before the `./deploy.sh` in the note above:
+  1. **Generate the store key** on the host and add it to `.env` as
+     `KELIR_MINIO_KMS_SECRET_KEY`:
+     `printf 'kelir-store:%s\n' "$(openssl rand -base64 32)"`. Keep a copy off
+     the host. `deploy.sh` refuses a `.env` without it.
+  2. **Generate the backup identity on another machine** (`age-keygen -o
+     kelir-backup.key`) and add its `age1...` recipient to `.env` as
+     `KELIR_BACKUP_AGE_RECIPIENTS`. The local deployment, which has no backup
+     timer, may leave it empty, but the line must be there.
+  3. **On a staging host, re-run `provision-ubuntu-24.sh`** from a copy of
+     `deploy/staging/` whole; the run in the note above is this one. It
+     installs `age`, the new backup and restore commands, and a unit that
+     runs as root; it makes the backup directory root's and encrypts each
+     plaintext dump the old unit left. Removing a plaintext dump does not
+     scrub its blocks. `deploy.sh` refuses to deploy over the old unit.
+
+  **The first start after the upgrade is slower, once**: `minio-init`
+  re-encrypts every stored object before the backend starts
+  (515 objects, about 1 GiB, in 52 s on a laptop; a later start rewrites
+  nothing, in 4 s). **Backups take the attachments from the first backup
+  after the upgrade, and none before** (**D-122**). **Do not restore
+  `v0.9.0`'s compose file** after the upgrade: MinIO would start without its
+  key, and every object would be unreadable. `./deploy.sh <previous-version>`
+  is safe, since it changes the images and keeps the compose file and `.env`.
+  **A developer's MinIO needs the key too**: recreate it with
+  `docker compose -f deploy/docker/docker-compose.yml up -d --force-recreate
+  minio minio-init`, or every upload fails: MinIO answers the write
+  `501 Not Implemented`.
+- **A database that is not local must offer TLS, or the backend does not
+  start** ([#803](https://github.com/sujanto-gaws/kelir/issues/803),
+  NFR-SEC-010, decision **D-119** C). Three deployments that started before
+  the upgrade stop with a message naming `KELIR_DATABASE_SSL_MODE`:
+  1. a `KELIR_DATABASE_URL` at a non-local host whose server offers no TLS,
+     refused at the first connection, or whose URL carries `sslmode=disable`,
+     `allow` or `prefer`, refused before any connection;
+  2. a staging or local deployment whose `KELIR_DB_HOST` is not one of the
+     local hosts below, a Docker bridge IP such as `172.17.0.1` included;
+  3. a developer's `DATABASE_URL` or `KELIR_DATABASE_URL` at a PostgreSQL on
+     another machine.
+
+  There are two ways out: **turn TLS on at the server**, or **reach it through
+  a local host** (`localhost`, `127.0.0.1`, `::1`, `[::1]`,
+  `host.docker.internal`, `postgres` or a socket path, compared
+  case-insensitively and exactly). There is no switch that turns the rule off.
+  Existing `.env` files need no new line: the two settings are empty by
+  default.
+- **`{:?}` of the backend's configuration prints no secret**
+  ([#842](https://github.com/sujanto-gaws/kelir/issues/842), ADR-0051).
+  `AppConfig` derived `Debug`, so any debug print of it showed both database
+  URLs with their passwords, the signing secret, the object store's pair and
+  the bootstrap password. Its `Debug` now names every setting and prints
+  `<redacted>` for each secret, or `None` for an optional one left unset
+  (`config.rs`, `debug_prints_no_secret`). No log line printed it before;
+  nothing to rotate.
 - **A sign-in counts towards the lockout before its password is checked**
   ([#855](https://github.com/sujanto-gaws/kelir/issues/855), NFR-SEC-008;
   see *The lockout bounds a burst of guesses* under Fixed). While five
@@ -315,56 +383,6 @@ While the major version is `0`, the public API may change in any release.
   definition `description` sent to an edit or a new revision is stored as
   the empty string a whitespace-only one already was. A value stored
   invisible before the upgrade is not repaired.
-- **Attachments and backups are encrypted at rest, and the upgrade needs two
-  keys and a re-run of the provisioner**
-  ([#778](https://github.com/sujanto-gaws/kelir/issues/778), NFR-SEC-009,
-  [ADR-0049](docs/architectures/adr/0049.%20The%20Object%20Store%20Encrypts%20Attachments%20Under%20Its%20Own%20Key,%20and%20a%20Backup%20Is%20Encrypted%20to%20a%20Key%20the%20Host%20Does%20Not%20Hold.md)).
-  Before deploying:
-  1. **Generate the store key** on the host and add it to `.env` as
-     `KELIR_MINIO_KMS_SECRET_KEY`:
-     `printf 'kelir-store:%s\n' "$(openssl rand -base64 32)"`. Keep a copy off
-     the host. `deploy.sh` refuses a `.env` without it.
-  2. **Generate the backup identity on another machine** (`age-keygen -o
-     kelir-backup.key`) and add its `age1...` recipient to `.env` as
-     `KELIR_BACKUP_AGE_RECIPIENTS`. The local deployment, which has no backup
-     timer, may leave it empty, but the line must be there.
-  3. **On a staging host, re-run `provision-ubuntu-24.sh`** from a copy of
-     `deploy/staging/` whole. It installs `age`, the new backup and restore
-     commands, and a unit that runs as root; it makes the backup directory
-     root's and encrypts each plaintext dump the old unit left. Removing a
-     plaintext dump does not scrub its blocks. `deploy.sh` refuses to deploy
-     over the old unit.
-
-  **The first start after the upgrade is slower, once**: `minio-init`
-  re-encrypts every stored object before the backend starts
-  (515 objects, about 1 GiB, in 52 s on a laptop; a later start rewrites
-  nothing, in 4 s). **Backups take the attachments from the first backup
-  after the upgrade, and none before** (**D-122**). **Do not restore
-  `v0.9.0`'s compose file** after the upgrade: MinIO would start without its
-  key, and every object would be unreadable. `./deploy.sh <previous-version>`
-  is safe, since it changes the images and keeps the compose file and `.env`.
-  **A developer's MinIO needs the key too**: recreate it with
-  `docker compose -f deploy/docker/docker-compose.yml up -d --force-recreate
-  minio minio-init`, or every upload fails: MinIO answers the write
-  `501 Not Implemented`.
-- **A database that is not local must offer TLS, or the backend does not
-  start** ([#803](https://github.com/sujanto-gaws/kelir/issues/803),
-  NFR-SEC-010, decision **D-119** C). Three deployments that started before
-  the upgrade stop with a message naming `KELIR_DATABASE_SSL_MODE`:
-  1. a `KELIR_DATABASE_URL` at a non-local host whose server offers no TLS,
-     refused at the first connection, or whose URL carries `sslmode=disable`,
-     `allow` or `prefer`, refused before any connection;
-  2. a staging or local deployment whose `KELIR_DB_HOST` is not one of the
-     local hosts below, a Docker bridge IP such as `172.17.0.1` included;
-  3. a developer's `DATABASE_URL` or `KELIR_DATABASE_URL` at a PostgreSQL on
-     another machine.
-
-  There are two ways out: **turn TLS on at the server**, or **reach it through
-  a local host** (`localhost`, `127.0.0.1`, `::1`, `[::1]`,
-  `host.docker.internal`, `postgres` or a socket path, compared
-  case-insensitively and exactly). There is no switch that turns the rule off.
-  Existing `.env` files need no new line: the two settings are empty by
-  default.
 - **A form with a pattern in either backtracking shape cannot be revised or
   published until the pattern is rewritten**
   ([#604](https://github.com/sujanto-gaws/kelir/issues/604), decision
@@ -448,11 +466,8 @@ While the major version is `0`, the public API may change in any release.
   `missing_some`, and look for what it reads: the field's own key, the whole
   record in a `calculate`, a field that reads this one back, or a field
   declared later.** No parity or fixture form hits any of this, and stored
-  data cannot be audited from the repository. ~~A form's computed `var` is not
-  refused and gets no edge yet: **D-135** A refuses it at a form's publish, in
-  [#822](https://github.com/sujanto-gaws/kelir/issues/822), which has not
-  landed.~~ (Struck 2026-10-31: a form's computed `var` still gets no edge, and
-  since #822 its publish refuses it, in the next note.)
+  data cannot be audited from the repository. A form's computed `var` gets no
+  edge, and its publish refuses it, in the next note.
 - **A form that published before can be refused at its next publish**
   ([#822](https://github.com/sujanto-gaws/kelir/issues/822), decision
   **D-135** A). Once a definition is otherwise valid, a form's publish refuses
@@ -466,13 +481,11 @@ While the major version is `0`, the public API may change in any release.
   array opening with an object or an array, the scope jump `[[1], "a"]` among
   them, and a `missing` or `missing_some` name that is an expression, anywhere,
   iterator bodies included. Only a raw JSON box or the API writes these. Write
-  each path as a string, with any default beside it. `{"var": 0}`, ~~`null`,
-  `[]`,~~ (struck 2026-11-10: in a `calculate` these are refused since
-  [#936](https://github.com/sujanto-gaws/kelir/issues/936), in the next note)
-  ~~`""`,~~ (struck 2026-11-11: in a `calculate` it is refused since
-  [#941](https://github.com/sujanto-gaws/kelir/issues/941), two notes on)
+  each path as a string, with any default beside it. `{"var": 0}`,
   `[1, "a"]`, `["a", 0]`, `[null, X]`, `[true, X]` and `[false, X]` with X
-  plain, and `["a", {"var": "b"}]` are still accepted. **One thing can no longer
+  plain, and `["a", {"var": "b"}]` are still accepted, and so are `null`, `[]`
+  and `""` in a `conditional`; in a `calculate` those three are refused, in the
+  next two notes. **One thing can no longer
   be written, in a form either**: a body comparing an element with a field
   outside the row. A checked form is
   [#826](https://github.com/sujanto-gaws/kelir/issues/826). Saving a draft does
@@ -600,21 +613,16 @@ While the major version is `0`, the public API may change in any release.
   state's transitions under it. A state carries its task and who it is assigned
   to. A transition carries its action, target, who may take it, whether it
   requires a comment, and a condition built in the shared logic builder. The
-  builder offers only the context the engine fills in~~, not the amount or the
-  actor's roles that JWSS §6.1 names~~. (Struck 2026-10-21: since #706, under
-  *Fixed*, the engine builds the actor's roles, and JWSS §6.1 no longer names
-  the amount.) **The server's verdict is the only one**:
+  builder offers only the context the engine fills in (#706, under *Fixed*).
+  **The server's verdict is the only one**:
   a refusal at save or publish is drawn on the state or transition it names,
   S12's on the comment checkbox, and anything else is listed on the form.
   **A published revision opens read-only, says why, and offers a new
   revision.** Publish saves unsaved changes first, and what the editor does not
   show, such as guards, actions and an escalation, is saved back unchanged. It
-  uses the existing definition routes and adds none. ~~Deprecating a revision
-  follows with #573's route.~~ The route that deprecates a revision is in the
-  entry below ([#573](https://github.com/sujanto-gaws/kelir/issues/573)); ~~the
-  editor's *Deprecate* action follows (row 6b; corrected 2026-10-10)~~ the
-  editor's *Deprecate* action is built, in the entry below (row 6b, corrected
-  again 2026-10-10). **Follow-up
+  uses the existing definition routes and adds none. The route that deprecates
+  a revision, and the editor's *Deprecate* action, are in the entries below
+  ([#573](https://github.com/sujanto-gaws/kelir/issues/573)). **Also
   ([#709](https://github.com/sujanto-gaws/kelir/pull/709))**:
   `workflow:definition:publish` alone may publish a saved draft as it is
   stored. The editor takes no edits while a save or publish is in flight. A
@@ -639,9 +647,8 @@ While the major version is `0`, the public API may change in any release.
   is its first host** (#426, above), for a transition's `condition`; it shows
   an `EXPRESSION` assignment rule's `expression` there too, but only for a
   stored rule that already uses one, because `EXPRESSION` is refused at save
-  (JWSS §5.3) and is not offered. ~~The form builder takes it in its own row.~~
-  The form builder's properties panel is its second host, in the #688 part 2
-  entry below (corrected 2026-10-15).
+  (JWSS §5.3) and is not offered. The form builder's properties panel is its
+  second host, in the #688 part 2 entry below.
   JWSS §6.2 now names the Calculation Rule Registry's §2.5 tier for
   conditions, which is what the save-time check already applied.
 - **A pull request marked not ready fails a check**
@@ -692,12 +699,11 @@ While the major version is `0`, the public API may change in any release.
   Once its running approvals finish, a deprecated revision no longer keeps a
   role it names from being deleted. Each deprecation writes a
   `Workflow.Deprecated` audit record, and no outbox event. Publishing a new
-  revision still leaves the previous one `ACTIVE`, and ~~the workflow editor's
-  *Deprecate* action follows~~ the workflow editor's *Deprecate* action is in
-  the entry below (corrected 2026-10-10).
+  revision still leaves the previous one `ACTIVE`. The workflow editor's
+  *Deprecate* action is two entries below.
 - **The document-type list filters by a bound workflow revision**
   ([#713](https://github.com/sujanto-gaws/kelir/issues/713),
-  [#715](https://github.com/sujanto-gaws/kelir/pull/715), row 6b).
+  [#715](https://github.com/sujanto-gaws/kelir/pull/715)).
   `GET /api/v1/document-types?workflowDefinitionId={id}` lists only the types
   with a live binding to that revision: in the caller's tenant, not deleted,
   and `ACTIVE`. Its validity window is not considered, so a binding that has not
@@ -709,7 +715,7 @@ While the major version is `0`, the public API may change in any release.
   `document-type:read`, as the list always did, and adds no route or permission.
 - **A workflow revision is deprecated from the browser**
   ([#713](https://github.com/sujanto-gaws/kelir/issues/713),
-  [#715](https://github.com/sujanto-gaws/kelir/pull/715), #426 AC1 and AC5,
+  [#715](https://github.com/sujanto-gaws/kelir/pull/715), #426,
   decisions **D-101** B and **D-108**). *Deprecate* sits beside *New revision*
   in the workflow editor's header and on the workflow list's rows, on an
   `ACTIVE` revision only, for a holder of `workflow:definition:deprecate`.
@@ -736,9 +742,9 @@ While the major version is `0`, the public API may change in any release.
   and its fallback is marked *otherwise* (JWSS §1.1, S7). A code a transition
   names and no state declares is drawn as a dashed *not declared* box, so the
   arrow keeps both ends. **It is laid out automatically every time it is
-  opened, and no layout is stored** (up to 80 states or 240 transitions since
-  [#721](https://github.com/sujanto-gaws/kelir/issues/721), under *Changed*;
-  corrected 2026-10-27): nothing is written into the definition,
+  opened, and no layout is stored** (up to 80 states or 240 transitions,
+  [#721](https://github.com/sujanto-gaws/kelir/issues/721), under *Changed*):
+  nothing is written into the definition,
   and `jwss-meta-v1.0.0.json` is unchanged. It follows the draft as it changes,
   an undo and a save's reply included, and nothing in it edits; an edit to
   the name, key or description draws nothing, so it keeps the reader's zoom
@@ -759,11 +765,10 @@ While the major version is `0`, the public API may change in any release.
   path; the graph's chunk is 218.87 kB, 72.75 kB gzipped, with a 4.11 kB
   stylesheet. Kelir code does not import `@vueuse/core` itself.
 - **ADR-0046 is adopted, and lint refuses the packages it turned down**
-  ([#687](https://github.com/sujanto-gaws/kelir/issues/687), the first of plan
-  19's rows 10 and 11 to add a dependency it names). `eslint.config.js` gains
-  its first `no-restricted-imports` rule. It names zod, `@vueuse/core`,
-  `reka-ui`, `vue-sonner`, ~~`@lucide/vue`~~ `lucide-vue-next` (inverted by
-  #698, under *Changed*; corrected 2026-10-10), `json-logic-js`,
+  ([#687](https://github.com/sujanto-gaws/kelir/issues/687)).
+  `eslint.config.js` gains its first `no-restricted-imports` rule. It names
+  zod, `@vueuse/core`, `reka-ui`, `vue-sonner`, `lucide-vue-next` (#698, under
+  *Changed*), `json-logic-js`,
   `vuedraggable`, `elkjs` and `dagre`, each with its subpaths and a message citing the record,
   and a `no-restricted-syntax` rule from the same list refuses an `import()`
   of any of them. Both cover `.ts`, `.mts`, `.cts`, `.tsx`, `.vue`, `.js` and
@@ -792,9 +797,8 @@ While the major version is `0`, the public API may change in any release.
   `rad:form:update`. `vue-draggable-plus` 0.6.1 is the one new dependency
   ([ADR-0046](docs/architectures/adr/0046.%20The%20Builders%20Drag%20with%20Vue%20Draggable%20Plus%20and%20Draw%20with%20Vue%20Flow%20and%20Dagre,%20Off%20the%20First-Load%20Path.md)),
   on the builder's lazy route only, held there by `check:bundle`.
-  ~~Expressions stay raw JSON until part 2.~~ Part 2 replaces the shipped
-  editor with a properties panel that builds expressions visually, in the
-  entry below (corrected 2026-10-15).
+  Part 2 replaces the shipped editor with a properties panel that builds
+  expressions visually, in the entry below.
 - **The form builder's properties panel edits every component it offers, and
   builds expressions visually**
   ([#688](https://github.com/sujanto-gaws/kelir/issues/688), part 2,
@@ -887,8 +891,8 @@ While the major version is `0`, the public API may change in any release.
   `PATTERN_BACKTRACKING_SHAPE` at the pattern's path. That covers
   `validation.pattern` and every `regex` rule, whatever its `scope`, in row
   templates too. The server's `regex` crate does not backtrack, and the
-  browser's engine, which runs the same rule, does: record 17 measured
-  `(?:[a-z]|[a-z0-9])*$` splitting in Firefox and WebKit. **The check names
+  browser's engine, which runs the same rule, does:
+  `(?:[a-z]|[a-z0-9])*$` was measured splitting in Firefox and WebKit. **The check names
   these two shapes and no others.** A group of more than one item, such as
   `([a-z]+\.)+`, is stored, and so is `(a+b?)+`, which is exponential: a
   pattern the check accepts is one it does not name, and a browser may still
@@ -959,8 +963,7 @@ While the major version is `0`, the public API may change in any release.
   any code. JWSS takes R-20, which changes no shape. See *Upgrade notes* for a
   department already so coded.
 - **A requested department must be a live department of the tenant**
-  ([#763](https://github.com/sujanto-gaws/kelir/issues/763), construction plan
-  21 row 29). A `DEPARTMENT_ROLE` rule scoped to `REQUESTED_DEPARTMENT` now
+  ([#763](https://github.com/sujanto-gaws/kelir/issues/763)). A `DEPARTMENT_ROLE` rule scoped to `REQUESTED_DEPARTMENT` now
   resolves only when the document's `requested_for_department_id` names a
   department of the document's tenant that is not deleted, as
   `OWNER_DEPARTMENT` already did (**D-99**). An `INACTIVE` department still
@@ -982,7 +985,7 @@ While the major version is `0`, the public API may change in any release.
   which changes no shape. No migration.
 - **An unclaimed task nobody can decide is not offered, and its claim is
   refused** ([#761](https://github.com/sujanto-gaws/kelir/issues/761),
-  construction plan 21 row 29, the product owner's option A). An open task
+  the product owner's option A). An open task
   whose state has at least one `APPROVE`, `REJECT` or `RETURN` edge, none of
   which resolves (a deleted role, a department scope that does not resolve,
   a `USER` or `OWNER` that is not a live user of the tenant), was hidden only
@@ -1002,7 +1005,7 @@ While the major version is `0`, the public API may change in any release.
   which changes no shape. No migration.
 - **Publishing a workflow definition refuses a department code that is not
   live** ([#764](https://github.com/sujanto-gaws/kelir/issues/764),
-  construction plan 21 row 29, **D-142**). A `DEPARTMENT_ROLE` rule in a
+  **D-142**). A `DEPARTMENT_ROLE` rule in a
   task's `assignment` or a transition's `allowedBy` whose `departmentScope`
   is a department code, not `REQUESTED_DEPARTMENT` or `OWNER_DEPARTMENT`,
   must name a live department of the tenant. Until now a code that was
@@ -1026,8 +1029,7 @@ While the major version is `0`, the public API may change in any release.
   already published is not re-checked. JWSS takes R-23, which changes no
   shape. No migration.
 - **A transition that would raise a task nobody can decide is refused**
-  ([#765](https://github.com/sujanto-gaws/kelir/issues/765), construction plan
-  21 row 29, **D-141** E). #509 refused the raise only when an edge out of the
+  ([#765](https://github.com/sujanto-gaws/kelir/issues/765), **D-141** E). #509 refused the raise only when an edge out of the
   state named a role that is not live. An edge whose department scope, user
   or owner could not resolve did not stop it, so a submit, resubmit or
   decision answered 200 and raised a task every decision on which was then
@@ -1063,12 +1065,12 @@ While the major version is `0`, the public API may change in any release.
   **D-98** and **D-101**. SRS §10's two drag-and-drop lines are struck: the workflow builder is a
   list editor with a read-only graph, not a drag-and-drop designer. SRS v0.10, 167 FRs; MVP scope
   is unchanged. Decision **D-109**.
-- **The design documents say PostgreSQL only, and the SDD reaches Sprint 26**
+- **The design documents say PostgreSQL only, and the SDD reaches `v1.0.0`**
   ([#963](https://github.com/sujanto-gaws/kelir/issues/963),
   [#1035](https://github.com/sujanto-gaws/kelir/issues/1035)). Every line in the
   SDD, the Database Schema, architecture documents 01 and 02 and the coding
-  standard that offered MariaDB as optional is struck and restated to cite
-  ADR-0003; the SRS's own MariaDB lines are the product owner's. SDD §14 now
+  standard that offered MariaDB as optional now cites ADR-0003, PostgreSQL
+  only; the SRS's own MariaDB lines are left to the product owner. SDD §14 now
   runs through the builder pair and hardening, §15 states how FR-API-004 is met
   by `ApiDoc` and three checks, and §17 lists what remains before and
   after `v1.0.0`. The User Manual's numbering rule now says a template without
@@ -1110,10 +1112,8 @@ While the major version is `0`, the public API may change in any release.
   `menuIconModules.ts` that is itself loaded lazily), so **an entry's icon may
   appear a moment after the menu draws**. An icon that cannot be fetched draws
   the circle and is fetched again the next time it is drawn. First load is
-  ~~93,623 bytes gzipped (272,688 raw, from 1,143,298)~~ 93,886 bytes gzipped,
-  measured again after the rebase onto #687's graph (before it, 93,623
-  gzipped and 272,688 raw, against 1,143,298 raw with the whole set;
-  corrected 2026-10-10). `check:bundle` fails if first load carries more than
+  93,886 bytes gzipped, measured with #687's graph in the tree.
+  `check:bundle` fails if first load carries more than
   100 of the package's modules; it carries 28. ESLint now refuses
   `lucide-vue-next`, and the other packages ADR-0046 names.
 
@@ -1160,8 +1160,7 @@ While the major version is `0`, the public API may change in any release.
 - **A `regex` rule's non-string `flags` and an empty `validation.pattern` are
   refused at save and publish**
   ([#735](https://github.com/sujanto-gaws/kelir/issues/735),
-  [#736](https://github.com/sujanto-gaws/kelir/issues/736), construction plan
-  21 row 24, server half). A `flags` of `true`, a number, a list, an object or
+  [#736](https://github.com/sujanto-gaws/kelir/issues/736)). A `flags` of `true`, a number, a list, an object or
   `null` was checked at save as no flags and built at submit as its text, and
   the browser could not build most of them, so the two sides could decide a value
   differently. An empty keyword pattern was stored and accepted every value.
@@ -1321,8 +1320,8 @@ While the major version is `0`, the public API may change in any release.
   reports each as a break, which is not tampering. **Known limits**: one
   tenant's audit writes now run one at a time, and a writer waiting on the
   lock holds a pooled connection, so a burst of audits for one tenant can
-  delay requests that write none; row 19's load test is the first
-  measurement. Kelir ships no verifier an operator can run, and audits are
+  delay requests that write none; SDD §13.4 holds the load test's figures.
+  Kelir ships no verifier an operator can run, and audits are
   still written after the change they record commits, so trail order can
   differ from commit order. Database Schema §10.2, "How a row is appended";
   Installation and Deployment §9 and §10.2.
@@ -1540,8 +1539,7 @@ While the major version is `0`, the public API may change in any release.
   gone.
 
 - **The workflow editor opens a large draft in under a second**
-  ([#800](https://github.com/sujanto-gaws/kelir/issues/800), construction
-  plan 21 row 38). Above 40 states or 112 transitions, the list shows each
+  ([#800](https://github.com/sujanto-gaws/kelir/issues/800)). Above 40 states or 112 transitions, the list shows each
   state's header and draws its fields and transitions when the state is
   opened; a refused save opens the state it is about. On an i5-12450H laptop,
   unloaded, as the median of five loads on the page's clock: 300 states and
@@ -1551,8 +1549,8 @@ While the major version is `0`, the public API may change in any release.
   took 4.0 s before and 0.04 s after. A draft at or under the threshold is
   drawn as before.
 - **A required text field of only invisible characters is blank in every
-  module** ([#797](https://github.com/sujanto-gaws/kelir/issues/797),
-  construction plan 21 row 37). #616 made `is_blank_text` the one definition
+  module** ([#797](https://github.com/sujanto-gaws/kelir/issues/797)). #616
+  made `is_blank_text` the one definition
   of blank and moved identity to it; every other module still asked Rust's
   `trim()`, which knows whitespace and not the format characters that draw
   nothing. So a comment, a reference label, a document title, a metadata key,
@@ -1582,8 +1580,8 @@ While the major version is `0`, the public API may change in any release.
   Optional fields where blank means absent follow in the next entry; the
   JFSS `required` rule is unchanged. No migration, and no schema change.
 - **An optional text field of only invisible characters is absent in every
-  module** ([#797](https://github.com/sujanto-gaws/kelir/issues/797) part 2,
-  construction plan 21 row 37). Where a blank optional text means "not
+  module** ([#797](https://github.com/sujanto-gaws/kelir/issues/797), part
+  2). Where a blank optional text means "not
   given", a value of only invisible code points is now omitted or stored NULL
   exactly as a whitespace-only one is, by one helper, `non_blank`, that the
   validator and the normaliser both ask. A visible value keeps its invisible
@@ -1592,8 +1590,8 @@ While the major version is `0`, the public API may change in any release.
   transition requires one. The answers that move are listed under *Upgrade
   notes*. No migration, and no schema change.
 - **A document type bound to another tenant's workflow, or to none, refuses
-  its submissions with 422** ([#774](https://github.com/sujanto-gaws/kelir/issues/774),
-  construction plan 21 row 30). No route writes such a binding, since a
+  its submissions with 422** ([#774](https://github.com/sujanto-gaws/kelir/issues/774)).
+  No route writes such a binding, since a
   binding is checked in the caller's tenant when it is saved, but a row
   written directly could, and its submit answered 500 (pinned by
   [#745](https://github.com/sujanto-gaws/kelir/issues/745) for
@@ -1609,8 +1607,8 @@ While the major version is `0`, the public API may change in any release.
   approval's pinned revision, the reads of a document type and the check when
   a binding is saved are unchanged. No migration, and no schema change.
 - **A claimed task whose user or owner never resolves is no longer *waiting
-  for you*** ([#762](https://github.com/sujanto-gaws/kelir/issues/762),
-  construction plan 21 row 23). #530 and #635 judged a decision edge's role
+  for you*** ([#762](https://github.com/sujanto-gaws/kelir/issues/762)).
+  #530 and #635 judged a decision edge's role
   and department, and counted every `USER` and `OWNER` edge as resolving. A
   task whose decision edges were all `allowedBy` a `USER` naming a deleted
   user, another tenant's or nobody, or with a `userId` that is not a uuid, or
@@ -1643,8 +1641,7 @@ While the major version is `0`, the public API may change in any release.
   deploy directory and not the image, so a rollback to an older image is
   served with the headers too.
 - **No `/api/v1` response may be stored by a browser or a proxy**
-  ([#881](https://github.com/sujanto-gaws/kelir/issues/881), construction
-  plan 21 row 45). The backend sent no `Cache-Control`, so nothing stopped a
+  ([#881](https://github.com/sujanto-gaws/kelir/issues/881)). The backend sent no `Cache-Control`, so nothing stopped a
   browser writing a profile, a document, a token or a downloaded file to its
   disk cache, or keeping it for back and forward navigation, past the
   sign-out that should have ended it. Every response from the `/api/v1` nest
@@ -1655,8 +1652,8 @@ While the major version is `0`, the public API may change in any release.
   one. No status, body, error code or OpenAPI schema changes (System Design
   Document §11.4).
 - **A form rule with no `pattern` or `target` decides in the browser as on the
-  server** ([#737](https://github.com/sujanto-gaws/kelir/issues/737),
-  construction plan 21 row 24, renderer half). The form renderer read a
+  server** ([#737](https://github.com/sujanto-gaws/kelir/issues/737)). The
+  form renderer read a
   missing parameter as the text `undefined`: a `regex` rule with no `pattern`
   refused most values the server accepted, and a `matchesField` or
   `notMatchesField` rule with no `target` compared the value with a field
@@ -1970,13 +1967,11 @@ While the major version is `0`, the public API may change in any release.
   place. Tests now pin this for both kinds of reset. No behaviour changes: a
   token issued before a reset is not refused early.
 - **`[0.9.0]` no longer says more than the code in three sentences**
-  ([#699](https://github.com/sujanto-gaws/kelir/issues/699), verification
-  record 22's first finding). The `v0.9.0` tag's message cannot change, so
-  `[0.9.0]` below is corrected in place, struck and restated, as release
-  process §4 step 4 now says. **The redaction list is struck.** It named the
-  secret's encoded spellings without ADR-0043 §R's floor, so it was wrong for
-  a short value, and the claim had already been split twice, so it is not
-  narrowed a third time (sprint plan §2 (a)): the entry points at the
+  ([#699](https://github.com/sujanto-gaws/kelir/issues/699)). The `v0.9.0`
+  tag's message cannot change, so `[0.9.0]` below is corrected in place,
+  struck and restated, as release process §4 step 4 says. **The redaction
+  list is struck.** It named the secret's encoded spellings without ADR-0043
+  §R's floor, so it was wrong for a short value; the entry points at the
   spellings ADR-0043 §R lists. **Masking by key in a body not parsed as
   JSON** covers a `"<key>": "<string>"` pair only. **A submission refused
   while a role is deleted, or on a role that is gone** (#487 and #509),
@@ -2028,9 +2023,8 @@ While the major version is `0`, the public API may change in any release.
   `{"target": ""}` for `matchesField` and `notMatchesField`,
   `{"pattern": ""}` for `regex`, and `{"values": []}` for `oneOf` and
   `notOneOf`. Choosing a different rule writes the new rule's. The author
-  fills them in; ~~an empty one is not refused (see *Known limitations*)~~ an
-  empty one is marked, and refused at save and publish (#722, under
-  *Changed*; corrected 2026-10-15).
+  fills them in; an empty one is marked, and refused at save and publish
+  (#722, under *Changed*).
 - **The document type dialog's workflow chooser keeps a bound workflow's
   name** ([#625](https://github.com/sujanto-gaws/kelir/issues/625)). Editing
   a type bound to a revision that no search returned showed *The current
@@ -2039,15 +2033,13 @@ While the major version is `0`, the public API may change in any release.
   and list choosers already read such a value back by its id, and the
   workflow chooser now does too, through `GET /workflow/definitions/{id}`. A
   deprecated revision is named as deprecated, as in *Approval (r2,
-  deprecated)*, since no search offers it again~~ and the type cannot be saved
-  until it is rebound or cleared~~. The value was always kept; only its name
-  was lost. (Struck 2026-10-15: since
-  [#718](https://github.com/sujanto-gaws/kelir/issues/718), a save that leaves
-  the chooser alone keeps the binding, and the type's documents are refused
-  at submit until it is bound to an active revision.)
+  deprecated)*, since no search offers it again. The value was always kept;
+  only its name was lost. A save that leaves the chooser alone keeps the
+  binding ([#718](https://github.com/sujanto-gaws/kelir/issues/718)), and the
+  type's documents are refused at submit until it is bound to an active
+  revision.
 - **A dialog hands focus back to what opened it when it closes**
-  (PR [#715](https://github.com/sujanto-gaws/kelir/pull/715)'s campaign on
-  [#713](https://github.com/sujanto-gaws/kelir/issues/713)). The shared
+  ([#713](https://github.com/sujanto-gaws/kelir/issues/713)). The shared
   dialog moved focus into its panel on open and never returned it, so after
   a confirmation was cancelled or answered a keyboard user was left on the
   page's body. It now restores focus to the element that held it, as the
@@ -2123,12 +2115,11 @@ While the major version is `0`, the public API may change in any release.
   kept a row as written. `0052_audit_events_append_only.sql` adds a trigger
   that refuses `UPDATE`, `DELETE` and `TRUNCATE` on `audit_events`, a write
   matching no row included. **It holds against the application's connection,
-  not against the table's owner or a superuser**, ~~and the application connects
-  as the owner, so a stolen application credential defeats it
-  ([#842](https://github.com/sujanto-gaws/kelir/issues/842) is the separate
-  roles)~~ (struck 2026-11-15: since #842 the application serves as
+  not against the table's owner or a superuser**. The application serves as
   `kelir_app`, which owns nothing and holds no `UPDATE`, `DELETE` or
-  `TRUNCATE` on the table; the owner, `kelir`, only migrates, ADR-0051). `INSERT` stays allowed, so a forged appended row is not stopped.
+  `TRUNCATE` on the table, and the owner, `kelir`, only migrates
+  ([#842](https://github.com/sujanto-gaws/kelir/issues/842), ADR-0051).
+  `INSERT` stays allowed, so a forged appended row is not stopped.
   `0052` changes no table and no column, and the audit module only inserts and
   selects, so the previous image runs against the schema it leaves (release
   process §6).
@@ -2147,30 +2138,10 @@ While the major version is `0`, the public API may change in any release.
 
 ### Known limitations
 
-- ~~**A validation rule with empty parameters is saved and published without
-  error, and misbehaves at submit**
-  ([#722](https://github.com/sujanto-gaws/kelir/issues/722)). An empty
-  `regex`, `notMatchesField` or `notOneOf` passes every value, and an empty
-  `matchesField` or `oneOf` refuses every value, so nobody can submit the
-  form. The form builder writes a new rule's parameters empty for the author
-  to fill in (*Fixed*, above), so check each before publishing.~~ (Struck
-  2026-10-15: such a rule is refused at save and publish since #722, under
-  *Changed*. A revision published before it is not re-checked.)
-- ~~**A non-data component's expression escapes the operator check**
-  ([#828](https://github.com/sujanto-gaws/kelir/issues/828)). A save and a
-  publish check the operators of data components only, so a layout's, a
-  display's or an action's `conditional`, or a display's `calculate`, can hold
-  an operator the set refuses. A form can publish that nobody can submit,
-  `merge` there has discarded what the person typed, and `val` or `exists`
-  reads a computed path past **D-135**'s check. It is unprioritised and
-  unplaced.~~ (Struck 2026-11-13: every role's `conditional` and a display's
-  `calculate` are held to the registry at save and publish since
-  [#950](https://github.com/sujanto-gaws/kelir/pull/950), under *Upgrade notes*. A
-  revision published before it is not re-checked.)
 - **A refused layout `conditional` cannot be edited in the form builder**
   ([#830](https://github.com/sujanto-gaws/kelir/issues/830)). The refusal shows
   on the component, and the builder offers no way to change the expression;
-  the way out is the API. It is unprioritised and unplaced.
+  the way out is the API.
 - **PostgreSQL is the only database in `v1.0.0`, and Safari is untested**
   ([#962](https://github.com/sujanto-gaws/kelir/issues/962), decision
   **D-153**, NFR-CMP-001 to 003). `v1.0.0` supports PostgreSQL 16 and 17, and
@@ -2184,9 +2155,7 @@ While the major version is `0`, the public API may change in any release.
   migrations only**, by CI's *Backend tests (PostgreSQL 17)* job and the N−1
   rehearsal's leg on 17; the deployed stack and the release images run on 16.
   - **The whole suite's first run in Firefox, on 2026-11-27, failed in three
-    places, each filed and not fixed**, by the product owner's ruling on
-    #962. A failure in one browser is filed and named, not fixed in the
-    compatibility check.
+    places, each filed and not fixed.**
     - [#1031](https://github.com/sujanto-gaws/kelir/issues/1031): two specs
       read a zstd-compressed response body as JSON. This is most likely the
       harness, not Kelir.
@@ -2211,8 +2180,7 @@ While the major version is `0`, the public API may change in any release.
   24-hour RPO** ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037)).
   The timer fires daily at 02:30 host time with `RandomizedDelaySec=15m`, so two
   backups can be up to 87,300 s apart, against 86,400 s. It is read from the
-  timer, not measured. By the product owner's ruling on #959 (2026-12-01) it
-  does not hold the tag, and is to be fixed after it. The local run's
+  timer, not measured, and is to be fixed after `v1.0.0`. The drill's local
   restore took 95.1 s against the 4-hour RTO.
 - **Restore time grows with the number of objects, not only their size**
   ([#1038](https://github.com/sujanto-gaws/kelir/issues/1038)). The drill
@@ -2227,8 +2195,8 @@ While the major version is `0`, the public API may change in any release.
   `0014_rad.sql` creates `rad_entities` and `rad_fields`, and no route,
   service or screen reads or writes them. Entity definitions, and the domain
   and business model metadata on them, are a platform theme after `v1.0.0`.
-- **Nine planned fixes were left for after `v1.0.0`, in decision **D-150**
-  A's order** (**D-155**). Each stays open:
+- **Nine planned fixes are left for after `v1.0.0`** (decisions **D-150** A
+  and **D-155**). Each stays open, in the order they left:
   1. [#952](https://github.com/sujanto-gaws/kelir/issues/952): four frontend
      specs put `cat` in a display's `calculate`, which the backend refuses
      since [#950](https://github.com/sujanto-gaws/kelir/pull/950). Test code
@@ -2246,11 +2214,11 @@ While the major version is `0`, the public API may change in any release.
      for each kind of edge.
   4. [#565](https://github.com/sujanto-gaws/kelir/issues/565): the release
      gate's status rule 1 can pass a status inside a comment. A release-gate
-     control, with no SRS requirement; release record 10 carries its check
+     control, with no SRS requirement; the release record carries its check
      by hand.
   5. [#623](https://github.com/sujanto-gaws/kelir/issues/623): the release
      gate's rule 14 can skip a citation it cannot parse. A release-gate
-     control, with no SRS requirement; release record 10 cites in the plain
+     control, with no SRS requirement; the release record cites in the plain
      form by hand.
   6. [#758](https://github.com/sujanto-gaws/kelir/issues/758): a workflow
      guard's `currentStatus` is not its own transition's source (FR-WF-015).
@@ -2297,9 +2265,10 @@ While the major version is `0`, the public API may change in any release.
   [#1005](https://github.com/sujanto-gaws/kelir/issues/1005): an
   engine-driven status change writes no audit row on the document.
   [#1006](https://github.com/sujanto-gaws/kelir/issues/1006): a delete writes
-  no `old_value` (FR-AUD-002, *should*). Both were found walking NFR-AUD-001
-  to 004, and by the product owner's ruling neither holds the tag.
-- **Five findings of the pre-tag reading stay open**, touching FR-AUD-002,
+  no `old_value` (FR-AUD-002, *should*). Both are left for after `v1.0.0` by
+  the product owner's ruling.
+- **Five findings of the reading before this release stay open**, touching
+  FR-AUD-002,
   NFR-AVA-004 and NFR-SCA among others:
   - [#1060](https://github.com/sujanto-gaws/kelir/issues/1060): four audit
     rows carry values that misstate what was stored (FR-AUD-002, *should*;
@@ -2321,12 +2290,12 @@ While the major version is `0`, the public API may change in any release.
     stored credential is recorded nowhere.
   - [#1066](https://github.com/sujanto-gaws/kelir/issues/1066): in the
     advisories above.
-  - [#1067](https://github.com/sujanto-gaws/kelir/issues/1067): five filed
-    issues are narrower than the code shows. The backup timer has no time
-    zone, so a host that observes daylight saving gets a 25-hour gap even
-    without the random delay (#1037, NFR-AVA-004); the backup also runs one
-    `mc cat` per object (#1038); and #1045, #1051 and #1052 each reach further
-    than filed.
+  - [#1067](https://github.com/sujanto-gaws/kelir/issues/1067): five open
+    issues reach further than filed. The backup timer has no time zone, so a
+    host that observes daylight saving gets a 25-hour gap even without the
+    random delay (#1037, NFR-AVA-004); the backup also runs one `mc cat` per
+    object (#1038); and #1045, #1051 and #1052 each cover more than they
+    say.
 - **`deploy.sh`'s comment at its Caddyfile check says more than holds**
   ([#1080](https://github.com/sujanto-gaws/kelir/issues/1080)). At
   `deploy.sh:608` it says the `Cache-Control` rules "arrive with this
@@ -6382,7 +6351,10 @@ outstanding. Treat `0.1.0` as cut, not proven.
 - No business endpoints. `/api/v1` is mounted and empty.
 - No production environment, image registry, or rehearsed database restore.
 
-[Unreleased]: https://github.com/sujanto-gaws/kelir/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/sujanto-gaws/kelir/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v1.0.0
+[0.9.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.9.0
+[0.8.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.8.0
 [0.7.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.7.0
 [0.6.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.6.0
 [0.5.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.5.0
