@@ -82,6 +82,14 @@ While the major version is `0`, the public API may change in any release.
   `Cache-Control` rules once the stack is up, so `v0.9.0`'s fails the deploy with `1.0.0`
   already serving, and nothing rolls back.
 
+  **The copy replaces `/opt/kelir/Caddyfile` with the shipped file**
+  ([#1079](https://github.com/sujanto-gaws/kelir/issues/1079)). A host that
+  edited it, such as the ACME `email` or the security headers, keeps a copy
+  of it before the step above and carries those edits over by hand into the
+  shipped file afterwards. Run from the release's `deploy/staging/` before
+  the copy, `diff /opt/kelir/Caddyfile Caddyfile` shows them. The same holds
+  on any other host that copies the Caddyfile.
+
   **The provisioner restarts PostgreSQL once** when it adds `kelir_app`'s
   `pg_hba.conf` line, so the running `v0.9.0` backend loses its connections
   for a few seconds before the deploy replaces it.
@@ -122,8 +130,14 @@ While the major version is `0`, the public API may change in any release.
   it back before rolling forward. **For as long as the rollback lasts,
   NFR-SEC-006 holds only against the application's connection**, as on
   `v0.9.0` today: that connection is the owner's again. The serving role is
-  not given `CREATE` to make `v0.9.0` start. The development stack keeps one
-  URL, as `postgres`.
+  not given `CREATE` to make `v0.9.0` start. **Stop every `1.0.0` backend
+  before starting `v0.9.0`.** `v0.9.0` ignores the delivery lease that
+  `0053_notification_delivery_lease.sql` adds
+  ([#853](https://github.com/sujanto-gaws/kelir/issues/853)), so a `1.0.0`
+  sender and a `v0.9.0` sender running at once can send the same email
+  twice. Once no `1.0.0` backend runs, a lease left behind is harmless: a
+  `PENDING` row is still sent. The development stack keeps one URL, as
+  `postgres`.
 - **A sign-in counts towards the lockout before its password is checked**
   ([#855](https://github.com/sujanto-gaws/kelir/issues/855), NFR-SEC-008;
   see *The lockout bounds a burst of guesses* under Fixed). While five
@@ -1254,8 +1268,16 @@ While the major version is `0`, the public API may change in any release.
   ([#1058](https://github.com/sujanto-gaws/kelir/issues/1058), NFR-AUD-004,
   FR-MDM-009). `.Created` holds the stored role and profile, not the request's
   `hasProfile`, and `.Updated` the fields that moved; the audit search withholds
-  role rows' values without `master-data:party-role:read`. Older rows keep their
-  shape; the keys are in the Database Schema §10.2, "Audit events".
+  role rows' values without `master-data:party-role:read`. **`{Role}.Created`'s
+  new value no longer holds `partyId` either**
+  ([#1078](https://github.com/sujanto-gaws/kelir/issues/1078), FR-AUD-002): it
+  is the role and its profile as `GET .../roles` reads them, and the stored
+  role has no such key. The party code survives in the values only as
+  `profile.partyId`, on a system role with a profile; a tenant role type, or a
+  system role without a profile, carries it nowhere. The row's `object_id`
+  still names the party. Rows written before #1058 keep their shape, with
+  `partyId`, `roleTypeId` and `hasProfile`; the keys are in the Database
+  Schema §10.2, "Audit events".
 
 - **A long unbroken title no longer makes a page scroll sideways at tablet
   width** ([#1026](https://github.com/sujanto-gaws/kelir/issues/1026),
@@ -1398,10 +1420,15 @@ While the major version is `0`, the public API may change in any release.
   behind the file as shipped and fails unless the split is even within
   5 %. With one backend, as the shipped compose file starts, the one change
   is that a restarted backend is served about 2 seconds after it is
-  ready, where the old file served it at once. A deployment that edited its
-  Caddyfile carries over by hand both this `dynamic a` change and
+  ready, where the old file served it at once. The upgrade note's copy
+  replaces an edited Caddyfile with the shipped one, which has both this
+  `dynamic a` change and
   [#771](https://github.com/sujanto-gaws/kelir/issues/771)'s `Cache-Control`
-  rules; without #771's, the deploy fails at `check_bundle_caching`.
+  rules, so a deployment that edited its Caddyfile keeps a copy first and
+  carries its own edits over by hand into the shipped file
+  ([#1079](https://github.com/sujanto-gaws/kelir/issues/1079)). A deployment
+  that keeps its own file instead carries both changes into it by hand;
+  without #771's, the deploy fails at `check_bundle_caching`.
 
 - **A stop finishes the work in hand**
   ([#856](https://github.com/sujanto-gaws/kelir/issues/856)). On
@@ -2142,7 +2169,9 @@ While the major version is `0`, the public API may change in any release.
   browser**, so Safari is untested, not known to fail. No other version or
   browser is claimed. The
   [Installation and Deployment guide](docs/operations/01.%20Installation%20and%20Deployment.md)
-  §2 says the same.
+  §2 says the same. **PostgreSQL 17 is run for the backend tests and
+  migrations only**, by CI's *Backend tests (PostgreSQL 17)* job and the N−1
+  rehearsal's leg on 17; the deployed stack and the release images run on 16.
   - **The whole suite's first run in Firefox, on 2026-11-27, failed in three
     places, each filed and not fixed**, by the product owner's ruling on
     #962. A failure in one browser is filed and named, not fixed in the
@@ -2162,6 +2191,11 @@ While the major version is `0`, the public API may change in any release.
     passed every flow in both: Chrome 157.0.8103.78 and Edge 157.0.4341.60,
     51 of 51 each. Firefox 153.0 passed 48 of the whole suite's 52, the four
     failures being the three findings above.
+- **NFR-AVA-004's 99.5% monthly uptime is an operating target, not drilled**
+  (decision **D-148**). Nothing before a release can measure it, and no
+  deployment is claimed to have met it. The restore drill checks the rest of
+  NFR-AVA-004: its RTO is met and its RPO is breached (#1037, the next note),
+  and the restore's rate by objects is an operating note (#1038, after it).
 - **The backup timer's worst-case gap is 24 h 15 min, over NFR-AVA-004's
   24-hour RPO** ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037)).
   The timer fires daily at 02:30 host time with `RandomizedDelaySec=15m`, so two
@@ -2176,8 +2210,119 @@ While the major version is `0`, the public API may change in any release.
   attachments should time its own restore. The Installation and Deployment
   guide §8.3 sets it beside the 2026-10-28 figure by bytes.
 - **An attachment whose object is missing answers 500, not 404**
-  ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039)). The drill saw
+  ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039), FR-ATT-002). The drill saw
   it when the database was restored without the store. Restore both halves.
+- **FR-RAD-001's entity definitions are tables only** (decision **D-124**).
+  `0014_rad.sql` creates `rad_entities` and `rad_fields`, and no route,
+  service or screen reads or writes them. Entity definitions, and the domain
+  and business model metadata on them, are a platform theme after `v1.0.0`.
+- **Nine planned fixes were left for after `v1.0.0`, in decision **D-150**
+  A's order** (**D-155**). Each stays open:
+  1. [#952](https://github.com/sujanto-gaws/kelir/issues/952): four frontend
+     specs put `cat` in a display's `calculate`, which the backend refuses
+     since [#950](https://github.com/sujanto-gaws/kelir/pull/950). Test code
+     only; no shipped behaviour depends on it.
+  2. [#947](https://github.com/sujanto-gaws/kelir/issues/947): the
+     computed-path message on a display claims *a loop through it goes
+     unseen* (FR-RAD-002, the form definition's publish check).
+  3. [#909](https://github.com/sujanto-gaws/kelir/issues/909): a claim that
+     reads a decision edge as resolvable can commit beside a user, role or
+     department delete that stops it resolving, and leaves a claimed task
+     nobody can decide (FR-WF-004). The race was read, not run. Decision
+     **D-152** B accepts it, and the lock comes after `v1.0.0`. Such a task is
+     [#893](https://github.com/sujanto-gaws/kelir/issues/893)'s class, which
+     nothing finds yet; Installation and Deployment §9 gives the data repair
+     for each kind of edge.
+  4. [#565](https://github.com/sujanto-gaws/kelir/issues/565): the release
+     gate's status rule 1 can pass a status inside a comment. A release-gate
+     control, with no SRS requirement; release record 10 carries its check
+     by hand.
+  5. [#623](https://github.com/sujanto-gaws/kelir/issues/623): the release
+     gate's rule 14 can skip a citation it cannot parse. A release-gate
+     control, with no SRS requirement; release record 10 cites in the plain
+     form by hand.
+  6. [#758](https://github.com/sujanto-gaws/kelir/issues/758): a workflow
+     guard's `currentStatus` is not its own transition's source (FR-WF-015).
+     No shipped guard reads it.
+  7. [#911](https://github.com/sujanto-gaws/kelir/issues/911): a user can be
+     placed in a department deleted under the placement's check (FR-IDM-008).
+  8. [#906](https://github.com/sujanto-gaws/kelir/issues/906): a draft can
+     name another tenant's department as its requested department (FR-DOC-001
+     and 002). It is stored, and refused at submit since
+     [#763](https://github.com/sujanto-gaws/kelir/issues/763).
+  9. [#918](https://github.com/sujanto-gaws/kelir/issues/918): some workflow
+     reads carry no tenant predicate (NFR-SEC-003).
+- **Two findings of the security pass stay open**
+  ([#838](https://github.com/sujanto-gaws/kelir/issues/838),
+  [#839](https://github.com/sujanto-gaws/kelir/issues/839), decision
+  **D-151** C). No walk holds a 403 on every API operation (#838,
+  NFR-SEC-003), and CI runs no dependency audit, secret scan (NFR-SEC-007)
+  or TLS check (NFR-SEC-010) (#839).
+- **Dependency advisories are left open, as of 2026-12-02**
+  ([#835](https://github.com/sujanto-gaws/kelir/issues/835),
+  [#836](https://github.com/sujanto-gaws/kelir/issues/836)). The
+  Rust audit reports 8 and the npm audit 14; both run again on the release
+  commit, and a different count there replaces these. **On a shipped path**:
+  `quick-xml` twice and `jsonwebtoken` GHSA-h395-gr6q-cpjc, #835's second
+  half, and `chrono`'s and `humantime`'s *unmaintained* warnings. **Not
+  shipped**: `rsa` RUSTSEC-2023-0071, `quinn-udp` RUSTSEC-2026-0538 and
+  `libsqlite3-sys` RUSTSEC-2026-0459. **#836's 14 are all dev-only**, `vite`
+  7's major among them. [#1066](https://github.com/sujanto-gaws/kelir/issues/1066)
+  adds two npm advisories, dev-only and published after #836's list, in
+  packages already on it: GHSA-c859-jr93-m5j4 in `minimatch` (medium, fixed
+  in 11.0.8) and GHSA-m6qr-m48x-3xhh in `cross-spawn` (high, argument
+  injection on Windows, fixed in 7.1.0). It adds a yanked crate too,
+  `pin-project-lite` 0.2.17, which is a warning on a shipped path and not an
+  advisory.
+- **Three screens are not checked at tablet width with a long title**
+  ([#1028](https://github.com/sujanto-gaws/kelir/issues/1028)). The
+  `/documents` list, the task inbox and the notifications are an unverified
+  part of NFR-USE-001, not a breach. The screens the check covers pass
+  (#1026, under *Fixed*).
+- **Two gaps from the auditability walk stay open** (decision **D-156**).
+  [#1005](https://github.com/sujanto-gaws/kelir/issues/1005): an
+  engine-driven status change writes no audit row on the document.
+  [#1006](https://github.com/sujanto-gaws/kelir/issues/1006): a delete writes
+  no `old_value` (FR-AUD-002, *should*). Both were found walking NFR-AUD-001
+  to 004, and by the product owner's ruling neither holds the tag.
+- **Five findings of the pre-tag reading stay open**, touching FR-AUD-002,
+  NFR-AVA-004 and NFR-SCA among others:
+  - [#1060](https://github.com/sujanto-gaws/kelir/issues/1060): four audit
+    rows carry values that misstate what was stored (FR-AUD-002, *should*;
+    every event is still written). A definition marker of the
+    form `{bytes, components}` or `{bytes, states, transitions}` cannot show a
+    same-length edit; `Workflow.TaskCompleted`'s `instanceState` and
+    `outcome` are the first edge's when an `AUTO` step follows; an unlock by
+    `status: ACTIVE` clears `locked_until`, which the user's audit value does
+    not carry; and a rejected governed change says nothing was written while
+    its settle moves the record's status back.
+  - [#1061](https://github.com/sujanto-gaws/kelir/issues/1061): a database
+    error between a change's commit and its audit row loses the row without
+    the audit-loss log. ADR-0052 already accepts that a failed audit write
+    never fails the change; this loss is not logged as one.
+  - [#1063](https://github.com/sujanto-gaws/kelir/issues/1063): **open,
+    exemption under review.** The auditability walk exempts the integration
+    test-call route (NFR-AUD-002) on the premise that `integration_logs`
+    records the caller. It does not, so who sent an outbound call with a
+    stored credential is recorded nowhere.
+  - [#1066](https://github.com/sujanto-gaws/kelir/issues/1066): in the
+    advisories above.
+  - [#1067](https://github.com/sujanto-gaws/kelir/issues/1067): five filed
+    issues are narrower than the code shows. The backup timer has no time
+    zone, so a host that observes daylight saving gets a 25-hour gap even
+    without the random delay (#1037, NFR-AVA-004); the backup also runs one
+    `mc cat` per object (#1038); and #1045, #1051 and #1052 each reach further
+    than filed.
+- **`deploy.sh`'s comment at its Caddyfile check says more than holds**
+  ([#1080](https://github.com/sujanto-gaws/kelir/issues/1080)). At
+  `deploy.sh:608` it says the `Cache-Control` rules "arrive with this
+  script". That is true only when the Caddyfile beside the script is the
+  shipped one, as the upgrade note's copy makes it. What the check does is
+  unchanged. A fix changes `deploy/`, so it comes after `v1.0.0`.
+- **Two backends are not a supported shipped configuration**
+  ([SDD](docs/design/01.%20System%20Design%20Document.md) §13.5). The shipped
+  stack runs one. The shipped Caddyfile spreads traffic across backends
+  (#854, under *Fixed*), which does not make two supported.
 
 ## [0.9.0] — 2026-10-09
 
