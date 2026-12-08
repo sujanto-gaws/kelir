@@ -1264,6 +1264,17 @@ While the major version is `0`, the public API may change in any release.
 
 ### Fixed
 
+- **`serde_json` 1.0.157 closes three advisories**
+  ([#835](https://github.com/sujanto-gaws/kelir/issues/835), decision
+  **D-160**). `kelir-backend/Cargo.lock` moves it from 1.0.151.
+  RUSTSEC-2026-0650: parsing a `Value` from untrusted input could overflow
+  the stack through the `$serde_json::private::RawValue` key and abort the
+  backend; it applied because `sqlx` and `axum` turn on the `raw_value`
+  feature. RUSTSEC-2026-0649: a `RawValue` deserialized from a `Map` skipped
+  JSON validation. RUSTSEC-2026-0659: a `bool` map key could produce an error
+  message that is not UTF-8. All three were published on 2026-12-06, after
+  the freeze, and the product owner admitted the update on 2026-12-08.
+
 - **A party role assignment audits the role that was stored**
   ([#1058](https://github.com/sujanto-gaws/kelir/issues/1058), NFR-AUD-004,
   FR-MDM-009). `.Created` holds the stored role and profile, not the request's
@@ -2258,11 +2269,14 @@ While the major version is `0`, the public API may change in any release.
   **D-151** C). No walk holds a 403 on every API operation (#838,
   NFR-SEC-003), and CI runs no dependency audit, secret scan (NFR-SEC-007)
   or TLS check (NFR-SEC-010) (#839).
-- **Dependency advisories are left open, as of 2026-12-02**
+- **Dependency advisories are left open, as of 2026-12-08**
   ([#835](https://github.com/sujanto-gaws/kelir/issues/835),
-  [#836](https://github.com/sujanto-gaws/kelir/issues/836)). The
-  Rust audit reports 8 and the npm audit 14; both run again on the release
-  commit, and a different count there replaces these. **On a shipped path**:
+  [#836](https://github.com/sujanto-gaws/kelir/issues/836)). Read on the
+  release branch that day: `cargo audit` 0.23.0 (advisory-db `c12b32d`) and
+  `osv-scanner` 2.7.1 on `kelir-backend/Cargo.lock` find the 8 #835's list
+  names, and `npm audit --package-lock-only` in `kelir-frontend/` finds 14
+  (1 critical, 1 high, 12 moderate), where `--omit=dev` finds none. **On a
+  shipped path**:
   `quick-xml` twice and `jsonwebtoken` GHSA-h395-gr6q-cpjc, #835's second
   half, and `chrono`'s and `humantime`'s *unmaintained* warnings. **Not
   shipped**: `rsa` RUSTSEC-2023-0071, `quinn-udp` RUSTSEC-2026-0538 and
@@ -2272,8 +2286,8 @@ While the major version is `0`, the public API may change in any release.
   packages already on it: GHSA-c859-jr93-m5j4 in `minimatch` (medium, fixed
   in 11.0.8) and GHSA-m6qr-m48x-3xhh in `cross-spawn` (high, argument
   injection on Windows, fixed in 7.1.0). It adds a yanked crate too,
-  `pin-project-lite` 0.2.17, which is a warning on a shipped path and not an
-  advisory.
+  `pin-project-lite` 0.2.17, still yanked on 2026-12-08, which is a warning
+  on a shipped path and not an advisory.
 - **Three screens are not checked at tablet width with a long title**
   ([#1028](https://github.com/sujanto-gaws/kelir/issues/1028)). The
   `/documents` list, the task inbox and the notifications are an unverified
