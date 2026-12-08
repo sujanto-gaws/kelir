@@ -2392,8 +2392,8 @@ impl Gate {
 }
 
 /// The statement `running` is seen waiting in, blocked by the backend
-/// `blocker`. A request that answers first is a failure, and says what it
-/// answered.
+/// `blocker`, read through [`common::lock_wait`] (#865). A request that
+/// answers first is a failure, and says what it answered.
 async fn waits_on(
     app: &TestApp,
     blocker: i32,
@@ -2402,15 +2402,7 @@ async fn waits_on(
 ) -> (String, JoinHandle<common::TestResponse>) {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
-        let statement: Option<String> = sqlx::query_scalar(
-            "SELECT query FROM pg_stat_activity
-             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
-        )
-        .bind(blocker)
-        .fetch_optional(&app.pool)
-        .await
-        .expect("read pg_stat_activity");
-        if let Some(statement) = statement {
+        if let Some((_, statement)) = common::lock_wait(&app.pool, blocker).await {
             return (statement, running);
         }
         if running.is_finished() {

@@ -1527,3 +1527,68 @@ pub async fn deadlocks_once_settled(app: &TestApp) -> i64 {
     connection.close().await.expect("close the connection");
     deadlocks
 }
+
+// ---------------------------------------------------------------------------
+// Lock waits, read from a live row (#865)
+// ---------------------------------------------------------------------------
+
+/// The pid and statement of a backend waiting on a lock `blocker` holds, or
+/// `None` if none is seen yet. `None` means "not yet": a caller polls it under
+/// its own deadline and fails when the deadline passes.
+///
+/// **Why the guards and the re-read.** A backend reads `state` and `query`
+/// from a snapshot of `pg_stat_activity` it takes once per transaction, while
+/// `wait_event_type` and `pg_blocking_pids(pid)` are read live. A backend that
+/// ran `BEGIN` and now waits therefore shows as `BEGIN`, idle in its
+/// transaction, beside a live wait on `blocker`; `state = 'active'` rejects
+/// that row. A stale row of an earlier *active* statement still passes every
+/// guard, and only the re-read rejects it: on a pool connection it is a new
+/// transaction and so a new snapshot, and the answer stands only if it returns
+/// the same statement. Call this on a pool, not inside an open transaction
+/// (`lock_wait_snapshot.rs` does so only to show the stale snapshot), and poll
+/// with a fresh pair of statements each time.
+pub async fn lock_wait<'a, A>(db: A, blocker: i32) -> Option<(i32, String)>
+where
+    A: sqlx::Acquire<'a, Database = sqlx::Postgres>,
+{
+    let mut connection = db.acquire().await.expect("take a connection");
+    let (pid, query): (i32, String) = sqlx::query_as(
+        "SELECT pid, query FROM pg_stat_activity
+         WHERE datname = current_database() AND state = 'active'
+           AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))",
+    )
+    .bind(blocker)
+    .fetch_optional(&mut *connection)
+    .await
+    .expect("read pg_stat_activity")?;
+    let confirmed: Option<String> = sqlx::query_scalar(
+        "SELECT query FROM pg_stat_activity
+         WHERE pid = $2 AND state = 'active'
+           AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))",
+    )
+    .bind(blocker)
+    .bind(pid)
+    .fetch_optional(&mut *connection)
+    .await
+    .expect("re-read pg_stat_activity");
+    (confirmed.as_deref() == Some(query.as_str())).then_some((pid, query))
+}
+
+/// Whether any backend is blocked by `blocker`, from `pg_blocking_pids` alone:
+/// nothing about the row's `state` or `query` is asked, so a stale snapshot
+/// cannot hide a wait. For a test that passes only when nothing waits.
+pub async fn blocks_any<'a, A>(db: A, blocker: i32) -> bool
+where
+    A: sqlx::Acquire<'a, Database = sqlx::Postgres>,
+{
+    let mut connection = db.acquire().await.expect("take a connection");
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database()
+                          AND $1 = ANY(pg_blocking_pids(pid)))",
+    )
+    .bind(blocker)
+    .fetch_one(&mut *connection)
+    .await
+    .expect("read pg_blocking_pids")
+}

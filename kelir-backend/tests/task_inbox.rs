@@ -6199,16 +6199,12 @@ async fn a_claim_arriving_during_a_reassign_waits_for_it() {
 // | The instance-id equality check under the lock removed | Nothing, and nothing can: a task never changes instance, so the check is a backstop |
 // | `FOR UPDATE` dropped from `lock_task` | Nothing: the instance lock now serializes every task path first |
 
-/// The statement of the backend `blocker` holds up, if one is waiting on it.
+/// The statement of the backend `blocker` holds up, if one is waiting on it
+/// (read through [`common::lock_wait`], #865).
 async fn statement_blocked_by(app: &TestApp, blocker: i32) -> Option<String> {
-    sqlx::query_scalar(
-        "SELECT query FROM pg_stat_activity
-         WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
-    )
-    .bind(blocker)
-    .fetch_optional(&app.pool)
-    .await
-    .expect("read pg_stat_activity")
+    common::lock_wait(&app.pool, blocker)
+        .await
+        .map(|(_, statement)| statement)
 }
 
 /// Whether `statement` is `instance_repo::lock_instance`'s: a `SELECT` whose

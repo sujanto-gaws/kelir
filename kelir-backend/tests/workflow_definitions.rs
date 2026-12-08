@@ -4547,8 +4547,9 @@ async fn holder_with_pid(app: &TestApp) -> (sqlx::Transaction<'static, sqlx::Pos
 }
 
 /// The pid and statement of the session `pg_blocking_pids` says `blocker` is
-/// blocking, polled until there is one. A request that answers first was never
-/// made to wait, and fails here saying so.
+/// blocking, polled until there is one (read through [`common::lock_wait`],
+/// #865). A request that answers first was never made to wait, and fails here
+/// saying so.
 async fn blocked_by(
     app: &TestApp,
     blocker: i32,
@@ -4557,15 +4558,7 @@ async fn blocked_by(
 ) -> (i32, String) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let blocked: Option<(i32, String)> = sqlx::query_as(
-            "SELECT pid, query FROM pg_stat_activity \
-             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
-        )
-        .bind(blocker)
-        .fetch_optional(&app.pool)
-        .await
-        .expect("read pg_stat_activity");
-        if let Some(blocked) = blocked {
+        if let Some(blocked) = common::lock_wait(&app.pool, blocker).await {
             return blocked;
         }
         assert!(!running.is_finished(), "{what} finished without waiting");
@@ -5134,15 +5127,13 @@ async fn finished_without_waiting_on(
 ) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let blocked: Option<String> = sqlx::query_scalar(
-            "SELECT query FROM pg_stat_activity \
-             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
-        )
-        .bind(blocker)
-        .fetch_optional(&app.pool)
-        .await
-        .expect("read pg_stat_activity");
-        if let Some(statement) = blocked {
+        // Detected from `pg_blocking_pids` alone, so no row's state can hide
+        // a wait; the guarded read only names it (#865).
+        if common::blocks_any(&app.pool, blocker).await {
+            let statement = common::lock_wait(&app.pool, blocker).await.map_or_else(
+                || "a statement not read stably".to_owned(),
+                |(_, statement)| statement,
+            );
             return Err(format!("waited on the publish at: {statement}"));
         }
         if running.is_finished() {
