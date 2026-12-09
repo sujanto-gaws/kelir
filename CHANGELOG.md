@@ -36,8 +36,9 @@ a major version (release process §1).
   only when it opened, so a second *Edit* whose read landed while the first
   type's dialog was open changed the target of the `PUT` and not the fields
   shown. The list page now uses only the latest *Edit*'s read, whatever order
-  the reads return in, and the dialog fills again whenever it is handed
-  another type while open.
+  the reads return in, and drops any read still in flight when *New document
+  type* is clicked, so the create dialog stays empty and a create; the dialog
+  fills again whenever it is handed another type while open.
 
 - **A list builder that fails to open after a list is created says so on the
   page** ([#870](https://github.com/sujanto-gaws/kelir/issues/870),

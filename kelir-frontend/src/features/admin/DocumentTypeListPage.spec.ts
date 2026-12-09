@@ -439,6 +439,36 @@ describe('DocumentTypeListPage', () => {
       )
       expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(false)
     })
+
+    it('keeps the create dialog a create when an Edit read lands after New', async () => {
+      const wrapper = await render()
+      await wrapper.get('[data-testid="edit-FIRST_TYPE"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="new-document-type"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="type-name"]').setValue('Brand new type')
+      release.get(FIRST.id)?.()
+      await settle()
+      expect(wrapper.get('[data-testid="document-type-dialog"]').attributes('aria-label')).toBe(
+        'New document type',
+      )
+      expect(shownName(wrapper)).toBe('Brand new type')
+    })
+
+    it('shows no error for an Edit read that fails after New', async () => {
+      failing.add(FIRST.id)
+      const wrapper = await render()
+      await wrapper.get('[data-testid="edit-FIRST_TYPE"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="new-document-type"]').trigger('click')
+      await settle()
+      release.get(FIRST.id)?.()
+      await settle()
+      expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="document-type-dialog"]').attributes('aria-label')).toBe(
+        'New document type',
+      )
+    })
   })
 
   it('shows the refusal rather than opening a dialog it could not fill', async () => {
