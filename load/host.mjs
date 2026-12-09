@@ -136,11 +136,12 @@ export function backgroundLoad({ platform = process.platform, read = liveReaders
     'docker stats: read nothing'
 
   if (platform === 'win32') {
-    const host = read.powershell(
-      `typeperf '\\Processor(_Total)\\% Processor Time' -sc 5 | Select-String '^"\\d';
+    const host =
+      read.powershell(
+        `typeperf '\\Processor(_Total)\\% Processor Time' -sc 5 | Select-String '^"\\d';
        Get-Process | Sort-Object CPU -Descending | Select-Object -First 8 Name,
          @{n='cpuSeconds';e={[int]$_.CPU}} | Format-Table -AutoSize -HideTableHeaders`,
-    )
+      ) ?? 'read nothing'
 
     return `${stats}\nHost: five seconds of CPU, then the busiest processes\n${host}`
   }

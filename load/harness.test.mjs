@@ -474,3 +474,11 @@ test('a missing docker is written as read nothing in the background load (#1089 
   assert.doesNotMatch(text, /undefined/)
   assert.match(text, /docker stats: read nothing/)
 })
+
+test('a PowerShell that reads nothing is written as read nothing in the background load (#1089 criterion 5)', () => {
+  const read = { docker: () => 'kelir-backend-1\t1%\t100MiB', powershell: () => undefined }
+  const text = backgroundLoad({ platform: 'win32', read })
+
+  assert.doesNotMatch(text, /undefined/)
+  assert.match(text, /Host: five seconds of CPU, then the busiest processes\nread nothing/)
+})
