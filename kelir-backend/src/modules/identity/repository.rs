@@ -826,6 +826,39 @@ pub async fn soft_delete_user(
     .map(|result| result.rows_affected())
 }
 
+/// The ids among `role_ids` that are live roles of the tenant, each row held
+/// `FOR KEY SHARE` until the caller's transaction ends ([#996]).
+///
+/// A user's grants are checked with this before [`replace_user_roles`]
+/// writes them: an id missing from the answer names no role, another
+/// tenant's, or a soft-deleted one, and is refused at its index. The lock
+/// keeps the answer true until the grants commit: `lock_role_for_delete`'s
+/// `FOR UPDATE` conflicts with it, so a role delete that locked first makes
+/// this wait and then leaves the role out, and one that arrives second waits
+/// for the grant to commit. Key-share locks do not conflict with one another,
+/// so two users granted one role do not wait on each other, nor on a
+/// transition or a publish holding it.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+pub async fn lock_live_roles(
+    transaction: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    role_ids: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"
+        SELECT id FROM roles
+        WHERE tenant_id = $1 AND id = ANY($2) AND deleted_at IS NULL
+        ORDER BY id
+        FOR KEY SHARE
+        "#,
+        tenant_id,
+        role_ids
+    )
+    .fetch_all(transaction)
+    .await
+}
+
 pub async fn replace_user_roles(
     executor: &mut sqlx::PgConnection,
     tenant_id: Uuid,

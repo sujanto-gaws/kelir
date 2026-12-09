@@ -599,6 +599,51 @@ fn repeated_ids(field: &str, noun: &str, ids: &[Uuid], details: &mut Vec<Validat
     }
 }
 
+/// Refuses what a user's department and roles name that is not live in the
+/// tenant, read under the lock that keeps it so until the user is written
+/// (FR-IDM-008, decision D-8; [#911], [#996]).
+///
+/// `department_live` is `true` when no department is being set. `role_ids`
+/// are the grants asked for, `None` when they are not being replaced, and
+/// `live_role_ids` the ones among them found live in the tenant. Every id
+/// missing from that is reported at its own index, `roleIds.N`, after the
+/// department, as the request orders its fields: an unknown id, another
+/// tenant's role and a soft-deleted one alike. Before [#996] the first two
+/// reached the `user_roles` foreign keys and answered 500, and the third was
+/// granted, a row neither the answer nor the audit showed.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+pub fn check_user_references(
+    department_live: bool,
+    role_ids: Option<&[Uuid]>,
+    live_role_ids: &[Uuid],
+) -> Result<(), AppError> {
+    let mut details = Vec::new();
+
+    if !department_live {
+        details.push(ValidationDetail::new(
+            "departmentId",
+            "exists",
+            "NOT_FOUND",
+            "No department with that id in this tenant",
+        ));
+    }
+
+    for (index, id) in role_ids.unwrap_or_default().iter().enumerate() {
+        if !live_role_ids.contains(id) {
+            details.push(ValidationDetail::new(
+                format!("roleIds.{index}"),
+                "exists",
+                "NOT_FOUND",
+                format!("No role {id} in this tenant"),
+            ));
+        }
+    }
+
+    finish(details)
+}
+
 /// `roles.role_code VARCHAR(64)` (`0004_string_lengths.sql`).
 pub const MAX_ROLE_CODE_LENGTH: usize = 64;
 
@@ -1117,6 +1162,48 @@ mod tests {
 
         assert!(validate_update_user(&update(vec![read, create])).is_ok());
         assert!(validate_update_user(&update(Vec::new())).is_ok());
+    }
+
+    /// #996: every role not found live is refused at its own index, after a
+    /// department not found live, and nothing else is.
+    #[test]
+    fn a_user_reference_not_found_live_is_refused_at_its_path() {
+        let (live, gone, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+
+        let details = details_of(
+            check_user_references(false, Some(&[gone, live, other]), &[live])
+                .expect_err("a reference not found live is refused"),
+        );
+        let placed: Vec<(&str, &str, &str)> = details
+            .iter()
+            .map(|d| (d.path.as_str(), d.rule.as_str(), d.code.as_str()))
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                ("departmentId", "exists", "NOT_FOUND"),
+                ("roleIds.0", "exists", "NOT_FOUND"),
+                ("roleIds.2", "exists", "NOT_FOUND"),
+            ]
+        );
+        assert!(details[1].message.contains(&gone.to_string()));
+        assert!(details[2].message.contains(&other.to_string()));
+
+        let roles_only = details_of(
+            check_user_references(true, Some(&[live, gone]), &[live])
+                .expect_err("a role not found live is refused"),
+        );
+        assert_eq!(roles_only.len(), 1);
+        assert_eq!(roles_only[0].path, "roleIds.1");
+
+        assert!(check_user_references(true, Some(&[live]), &[live]).is_ok());
+        assert!(check_user_references(true, Some(&[]), &[]).is_ok());
+        assert!(check_user_references(true, None, &[]).is_ok());
+        let department_only = details_of(
+            check_user_references(false, None, &[]).expect_err("the department is refused"),
+        );
+        assert_eq!(department_only.len(), 1);
+        assert_eq!(department_only[0].path, "departmentId");
     }
 
     #[test]
