@@ -169,7 +169,7 @@ describe('ListBuilderPage', () => {
   it('shows the key the server could not resolve, rather than an empty table', async () => {
     renderResponse = {
       status: 422,
-      body: errorBody('VALIDATION_FAILED', 'This list cannot be drawn', [
+      body: errorBody('VALIDATION_ERROR', 'This list cannot be drawn', [
         {
           path: 'columns.1.columnKey',
           rule: 'columnKey',
@@ -205,7 +205,7 @@ describe('ListBuilderPage', () => {
   it('reports a list nothing binds as its own state', async () => {
     renderResponse = {
       status: 422,
-      body: errorBody('VALIDATION_FAILED', 'This list has no rows to show', [
+      body: errorBody('VALIDATION_ERROR', 'This list has no rows to show', [
         {
           path: 'listId',
           rule: 'binding',
@@ -598,7 +598,7 @@ describe('ListBuilderPage', () => {
       beforeEach(() => {
         renderResponse = {
           status: 422,
-          body: errorBody('VALIDATION_FAILED', 'This list cannot be drawn', [
+          body: errorBody('VALIDATION_ERROR', 'This list cannot be drawn', [
             {
               path: 'columns.1.columnKey',
               rule: 'columnKey',
@@ -700,6 +700,46 @@ describe('ListBuilderPage', () => {
         expect(list(wrapper).exists()).toBe(false)
       })
 
+      // #871: `plan_sort` names the half it refuses, `defaultSort.0.key` or
+      // `defaultSort.0.dir`, and the bare path only for the entry count.
+      it('shows a render detail on the opening sort’s key under the sort key', async () => {
+        const UNKNOWN_KEY = 'documents cannot be ordered by `entityId`'
+
+        current = definition({ defaultSort: [{ key: 'entityId', dir: 'asc' }] })
+        renderResponse = cannotBeDrawn(
+          'defaultSort.0.key',
+          'defaultSort',
+          'SORT_NOT_RENDERABLE',
+          UNKNOWN_KEY,
+        )
+        const wrapper = await render()
+
+        const sortBlock = wrapper.get('[data-testid="sort-key"]').element.parentElement
+
+        expect(sortBlock?.textContent).toContain(UNKNOWN_KEY)
+        expect(wrapper.get('[data-testid="render-broken"]').text()).toContain(UNKNOWN_KEY)
+        expect(list(wrapper).exists()).toBe(false)
+      })
+
+      it('shows a render detail on the opening sort’s direction under the direction', async () => {
+        const UNKNOWN_DIRECTION = 'a sort direction is `asc` or `desc`, not `sideways`'
+
+        current = definition({ defaultSort: [{ key: 'title', dir: 'sideways' }] })
+        renderResponse = cannotBeDrawn(
+          'defaultSort.0.dir',
+          'defaultSort',
+          'SORT_NOT_RENDERABLE',
+          UNKNOWN_DIRECTION,
+        )
+        const wrapper = await render()
+
+        const directionBlock = wrapper.get('[data-testid="sort-dir"]').element.parentElement
+
+        expect(directionBlock?.textContent).toContain(UNKNOWN_DIRECTION)
+        expect(wrapper.get('[data-testid="render-broken"]').text()).toContain(UNKNOWN_DIRECTION)
+        expect(list(wrapper).exists()).toBe(false)
+      })
+
       // AC6 beside a broken render panel: the panel is the render check's,
       // and a save's refusal is not repeated in it.
       it('says a save’s refusal once while the render panel is up', async () => {
@@ -721,6 +761,31 @@ describe('ListBuilderPage', () => {
         )
       })
     })
+
+    /*
+     * test-engineer, #871 AC4: the sort's key and direction now have an input
+     * each, so a save's detail on either is shown there and only there, not
+     * also in the unplaced list.
+     */
+    it.each([
+      ['key', 'defaultSort.0.key', 'sort-key', 'the opening sort names no column of this list'],
+      ['direction', 'defaultSort.0.dir', 'sort-dir', 'a sort direction is `asc` or `desc`'],
+    ])(
+      'places a save’s refusal of the opening sort’s %s under its input, once',
+      async (_, path, testId, message) => {
+        current = definition({ defaultSort: [{ key: 'title', dir: 'asc' }] })
+        saveReply = refusal([path, 'defaultSort', 'INVALID', message])
+        const wrapper = await render()
+
+        await save(wrapper)
+
+        const block = wrapper.get(`[data-testid="${testId}"]`).element.parentElement
+
+        expect(block?.textContent).toContain(message)
+        expect(list(wrapper).exists()).toBe(false)
+        expect(shown(wrapper, message)).toBe(1)
+      },
+    )
 
     // test-engineer: a column's and a filter's label refused at one index,
     // so a slot reading the other collection's path is seen.

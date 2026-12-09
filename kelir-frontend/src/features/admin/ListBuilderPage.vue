@@ -163,7 +163,7 @@ const sortableColumns = computed(() =>
 )
 
 /**
- * The message under one of the three inputs a render check also names: the
+ * The message under one of the inputs a render check also names: the
  * save's refusal first, then the render check's.
  */
 function detailFor(path: string): string | undefined {
@@ -187,6 +187,8 @@ const placed = computed(() => [
   'title',
   'pageSize',
   'defaultSort',
+  'defaultSort.0.key',
+  'defaultSort.0.dir',
   ...columns.value.flatMap((_, at) => [`columns.${at}.columnKey`, `columns.${at}.label`]),
   ...filters.value.flatMap((_, at) => [`filters.${at}.filterKey`, `filters.${at}.label`]),
 ])
@@ -667,8 +669,13 @@ onMounted(() => {
           <!-- Only columns this definition marks sortable, because that is what
                `plan_sort` resolves against. -->
           <p class="text-xs text-muted-foreground">One of this list's own sortable columns.</p>
+          <!-- The bare path is the entry count; `plan_sort` names the key's
+               own path when the key is the half it refuses (#871). -->
           <p v-if="detailFor('defaultSort')" class="text-xs text-destructive">
             {{ detailFor('defaultSort') }}
+          </p>
+          <p v-if="detailFor('defaultSort.0.key')" class="text-xs text-destructive">
+            {{ detailFor('defaultSort.0.key') }}
           </p>
         </div>
 
@@ -681,6 +688,9 @@ onMounted(() => {
             :disabled="!canUpdate || sortKey === ''"
             data-testid="sort-dir"
           />
+          <p v-if="detailFor('defaultSort.0.dir')" class="text-xs text-destructive">
+            {{ detailFor('defaultSort.0.dir') }}
+          </p>
         </div>
       </div>
     </template>

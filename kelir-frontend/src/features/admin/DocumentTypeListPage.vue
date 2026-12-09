@@ -78,7 +78,19 @@ const isConfirmOpen = ref(false)
 const isDeleting = ref(false)
 const deleteError = ref('')
 
+/**
+ * Counts the *Edit* reads sent, so only the latest one's answer is used (#814).
+ *
+ * **The last click wins, whatever order the reads return in.** Two quick clicks
+ * send two reads; without this, whichever landed last became `editing` while
+ * the dialog, already open on the other, kept the other's fields — and saved
+ * them to this one's id. *New* advances it too, so a read still in flight
+ * cannot turn the create dialog into an edit or show its error over it.
+ */
+let editRequest = 0
+
 function startCreating(): void {
+  editRequest += 1
   editing.value = null
   editingError.value = ''
   isFormOpen.value = true
@@ -86,12 +98,22 @@ function startCreating(): void {
 
 async function startEditing(row: DocumentTypeSummary): Promise<void> {
   editingError.value = ''
+  editRequest += 1
+  const request = editRequest
 
   try {
-    editing.value = await getDocumentType(row.id)
+    const loaded = await getDocumentType(row.id)
+
+    if (request !== editRequest) {
+      return
+    }
+
+    editing.value = loaded
     isFormOpen.value = true
   } catch (failure) {
-    editingError.value = toApiError(failure).message
+    if (request === editRequest) {
+      editingError.value = toApiError(failure).message
+    }
   }
 }
 

@@ -251,10 +251,19 @@ function fill(editing: DocumentType | null): void {
   }
 }
 
+/**
+ * Fills the fields when the dialog opens, and again when it is handed another
+ * type while open (#814).
+ *
+ * **The fields and the `PUT` must name the same type.** `save()` sends to
+ * `props.editing.id`, so a parent that swaps `editing` under an open dialog
+ * would otherwise send one type's fields to another's id. Keyed on the id, not
+ * the object, so the same type handed over again does not discard edits.
+ */
 watch(
-  () => props.open,
-  (open) => {
-    if (open) {
+  () => [props.open, props.editing?.id] as const,
+  ([open, id], previous) => {
+    if (open && (!previous || !previous[0] || previous[1] !== id)) {
       fill(props.editing)
     }
   },

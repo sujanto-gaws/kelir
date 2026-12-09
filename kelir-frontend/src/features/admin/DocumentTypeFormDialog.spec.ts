@@ -470,6 +470,59 @@ describe('DocumentTypeFormDialog choosers', () => {
     expect(optionsOf(wrapper, 'type-workflow')).not.toContain('Retired approval (r2, deprecated)')
   })
 
+  /**
+   * **Handed another type while open, the dialog shows that type** (#814): its
+   * `PUT` goes to `editing.id`, so fields left from the first would be written
+   * to the second.
+   */
+  it('refills from another type handed over while it is open, and saves to it', async () => {
+    replaceBackend(acceptingPut)
+    const wrapper = await open(boundType(wantedFlow.id))
+    await flushPromises()
+
+    await wrapper.setProps({
+      editing: { ...boundType(wantedFlow.id), id: 't-2', typeCode: 'ORD', name: 'Order' },
+    })
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="type-name"]').element as HTMLInputElement).value).toBe(
+      'Order',
+    )
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(backend.requests.find((request) => request.method === 'put')?.url).toBe(
+      '/document-types/t-2',
+    )
+    expect(putBody()?.name).toBe('Order')
+  })
+
+  /**
+   * test-engineer, #814 AC5's second half: the same type handed over again, as
+   * a fresh object with the same id (a re-read of the row), keeps what the
+   * user typed. Keyed on the object, or refilled on every change, the dialog
+   * would throw the edit away.
+   */
+  it('keeps unsaved edits when the same type is handed over again', async () => {
+    replaceBackend(acceptingPut)
+    const wrapper = await open(boundType(wantedFlow.id))
+    await flushPromises()
+
+    await wrapper.get('[data-testid="type-name"]').setValue('Renamed, not saved')
+    await wrapper.setProps({ editing: { ...boundType(wantedFlow.id) } })
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="type-name"]').element as HTMLInputElement).value).toBe(
+      'Renamed, not saved',
+    )
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(putBody()?.name).toBe('Renamed, not saved')
+  })
+
   it('shows the first of two bindings, in the order the server gave them', async () => {
     const wrapper = await open({
       ...boundType(retiredFlow.id),

@@ -100,6 +100,8 @@ describe('ListsPage create form: where a refusal is shown (#641)', () => {
   let backend: FakeBackendHandle
   /** What `POST /rad/lists` answers. */
   let createReply: FakeReply
+  /** What `GET /rad/lists` answers. */
+  let listReply: FakeReply
   let router: Router
 
   beforeEach(() => {
@@ -107,8 +109,9 @@ describe('ListsPage create form: where a refusal is shown (#641)', () => {
     window.localStorage.clear()
 
     createReply = { status: 201, body: itemBody(created) }
+    listReply = { status: 200, body: pageBody([]) }
     backend = installFakeBackend((request: RecordedRequest) =>
-      request.method === 'post' ? createReply : { status: 200, body: pageBody([]) },
+      request.method === 'post' ? createReply : listReply,
     )
 
     router = createRouter({
@@ -325,6 +328,122 @@ describe('ListsPage create form: where a refusal is shown (#641)', () => {
       filters: [],
     })
     expect(router.currentRoute.value.name).toBe('admin-list-builder')
+  })
+
+  /**
+   * **A navigation that fails after the list was created is said on the page**
+   * (#870). The dialog is closed by then, so a message written into it reached
+   * nobody; the list exists, and the page is where the person is left.
+   */
+  it('says on the page that the list exists when the builder cannot be opened', async () => {
+    router.beforeEach((to) => {
+      if (to.name === 'admin-list-builder') {
+        throw new Error('Failed to fetch dynamically imported module')
+      }
+    })
+    const wrapper = await render()
+
+    await create(wrapper)
+    await flushPromises()
+
+    expect(backend.requests.some((request) => request.method === 'post')).toBe(true)
+    expect(router.currentRoute.value.name).toBe('admin-lists')
+    expect(wrapper.find('[data-testid="list-create-dialog"]').exists()).toBe(false)
+
+    const alert = wrapper.find('[data-testid="list-open-error"]')
+
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('purchase_requisitions')
+    expect(alert.text()).toContain('Failed to fetch dynamically imported module')
+  })
+
+  /*
+   * test-engineer, #870's criteria beyond the builder's test: the whole
+   * message (AC2), the re-read table (AC3), the clearing (AC5), the quiet
+   * success (AC6), and a re-read that itself fails (closing-read question b).
+   */
+  describe('when the builder cannot be opened after a create (#870)', () => {
+    const NAVIGATION_FAILURE = 'Failed to fetch dynamically imported module'
+
+    function builderFails(): void {
+      router.beforeEach((to) => {
+        if (to.name === 'admin-list-builder') {
+          throw new Error(NAVIGATION_FAILURE)
+        }
+      })
+    }
+
+    function pageMessage(wrapper: VueWrapper) {
+      return wrapper.find('[data-testid="list-open-error"]')
+    }
+
+    it('says the list exists and where to open it from', async () => {
+      builderFails()
+      const wrapper = await render()
+
+      await create(wrapper)
+
+      const text = pageMessage(wrapper).text()
+
+      expect(text).toContain('purchase_requisitions was created')
+      expect(text).toContain(NAVIGATION_FAILURE)
+      expect(text).toContain('Open it from the table below.')
+    })
+
+    it('re-reads the table, so the created list is in it', async () => {
+      builderFails()
+      const wrapper = await render()
+
+      expect(wrapper.find('[data-testid="list-purchase_requisitions"]').exists()).toBe(false)
+
+      listReply = { status: 200, body: pageBody([created]) }
+      await create(wrapper)
+
+      expect(wrapper.find('[data-testid="list-purchase_requisitions"]').exists()).toBe(true)
+    })
+
+    it('clears the page message when another create starts', async () => {
+      builderFails()
+      const wrapper = await render()
+
+      await create(wrapper)
+      expect(pageMessage(wrapper).exists()).toBe(true)
+
+      createReply = refusal(KEY_TOO_LONG)
+      await wrapper.get('[data-testid="new-list"]').trigger('click')
+      await create(wrapper)
+
+      expect(pageMessage(wrapper).exists()).toBe(false)
+      // The refusal still reports through the dialog (AC4).
+      expect(blockOf(wrapper, 'list-key')).toContain(KEY_TOO_LONG[3])
+    })
+
+    it('shows no page message when the builder opens', async () => {
+      const wrapper = await render()
+
+      await create(wrapper)
+
+      expect(router.currentRoute.value.name).toBe('admin-list-builder')
+      expect(pageMessage(wrapper).exists()).toBe(false)
+    })
+
+    // Closing-read question (b): the re-read inside the `catch` failing too.
+    // Vitest fails a run on an unhandled rejection, so this passing is the
+    // proof that create() does not let one escape.
+    it('says both failures when the re-read of the table fails as well', async () => {
+      builderFails()
+      const wrapper = await render()
+
+      listReply = { status: 500, body: errorBody('INTERNAL_ERROR', 'The lists could not be read') }
+      await create(wrapper)
+      await flushPromises()
+
+      expect(pageMessage(wrapper).text()).toContain('purchase_requisitions was created')
+      expect(wrapper.get('[data-testid="lists-error"]').text()).toContain(
+        'The lists could not be read',
+      )
+      expect(router.currentRoute.value.name).toBe('admin-lists')
+    })
   })
 
   // test-engineer, #641 AC10. The case above clears through the second

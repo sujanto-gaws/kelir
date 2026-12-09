@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import DocumentTypeListPage from './DocumentTypeListPage.vue'
+import { apiClient } from '@/api/client'
 import {
   errorBody,
   installFakeBackend,
@@ -301,6 +302,175 @@ describe('DocumentTypeListPage', () => {
     expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(true)
   })
 
+  // -- Two Edit clicks before the first read returns (#814) ----------------
+
+  /**
+   * **The dialog's fields and its `PUT` must name the same type.** The dialog
+   * stays mounted and is reopened per type, so a second *Edit* whose read lands
+   * while the first one's dialog is open used to change `editing` without the
+   * fields following it: A's fields went to B's id.
+   *
+   * Each read is held until the test lets it go, in the order the test names,
+   * so both orders a slow network can produce are covered.
+   */
+  describe('two Edit clicks before the first read returns (#814)', () => {
+    const FIRST = summary({
+      id: '0199a1a0-0000-7000-8000-0000000000a1',
+      typeCode: 'FIRST_TYPE',
+      name: 'First type',
+    })
+    const SECOND = summary({
+      id: '0199a1a0-0000-7000-8000-0000000000b2',
+      typeCode: 'SECOND_TYPE',
+      name: 'Second type',
+    })
+
+    function full(row: ReturnType<typeof summary>) {
+      return {
+        ...row,
+        description: null,
+        listId: null,
+        defaultSecurityLevel: 'INTERNAL',
+        retentionPolicyId: null,
+        targetEntityType: null,
+        workflows: [],
+      }
+    }
+
+    /** Releases the held read of one type, by its id. */
+    let release: Map<string, () => void>
+    /** The ids whose read, once released, is refused rather than answered. */
+    let failing: Set<string>
+
+    beforeEach(() => {
+      rows = [FIRST, SECOND]
+      release = new Map()
+      failing = new Set()
+
+      const inner = apiClient.defaults.adapter as (config: unknown) => Promise<unknown>
+
+      // Held in front of the fake backend, which answers at once: only a
+      // detail read waits, and only until the test releases it.
+      apiClient.defaults.adapter = (config) => {
+        const match = /\/document-types\/([^/]+)$/.exec(config.url ?? '')
+
+        if (config.method === 'get' && match) {
+          const id = match[1] as string
+          const row = id === FIRST.id ? FIRST : SECOND
+
+          return new Promise((resolve) => {
+            release.set(id, () => {
+              detail = failing.has(id)
+                ? { status: 403, body: errorBody('FORBIDDEN', `Cannot read ${row.name}`, []) }
+                : { status: 200, body: { success: true, data: full(row) } }
+              resolve(inner(config))
+            })
+          }) as never
+        }
+
+        return inner(config) as never
+      }
+    })
+
+    async function settle(): Promise<void> {
+      for (let round = 0; round < 5; round += 1) {
+        await flushPromises()
+      }
+    }
+
+    async function editBothThenRelease(order: string[]): Promise<VueWrapper> {
+      const wrapper = await render()
+
+      await wrapper.get('[data-testid="edit-FIRST_TYPE"]').trigger('click')
+      await wrapper.get('[data-testid="edit-SECOND_TYPE"]').trigger('click')
+      await settle()
+
+      for (const id of order) {
+        release.get(id)?.()
+        await settle()
+      }
+
+      return wrapper
+    }
+
+    async function putUrlAfterSaving(wrapper: VueWrapper): Promise<string | undefined> {
+      await wrapper.get('form').trigger('submit')
+      await settle()
+
+      return backend.requests.find((request) => request.method === 'put')?.url
+    }
+
+    function shownName(wrapper: VueWrapper): string {
+      return (wrapper.get('[data-testid="type-name"]').element as HTMLInputElement).value
+    }
+
+    it('shows and saves the type clicked last when its read lands last', async () => {
+      const wrapper = await editBothThenRelease([FIRST.id, SECOND.id])
+
+      expect(shownName(wrapper)).toBe('Second type')
+      expect(await putUrlAfterSaving(wrapper)).toBe(`/document-types/${SECOND.id}`)
+    })
+
+    it('shows and saves the type clicked last when its read lands first', async () => {
+      const wrapper = await editBothThenRelease([SECOND.id, FIRST.id])
+
+      expect(shownName(wrapper)).toBe('Second type')
+      expect(await putUrlAfterSaving(wrapper)).toBe(`/document-types/${SECOND.id}`)
+    })
+
+    // test-engineer, #814 AC4: the error path's guard. A superseded read that
+    // fails after the latest one opened the dialog says nothing.
+    it('shows no error for a superseded read that fails after the latest one lands', async () => {
+      failing.add(FIRST.id)
+      const wrapper = await editBothThenRelease([SECOND.id, FIRST.id])
+
+      expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(false)
+      expect(shownName(wrapper)).toBe('Second type')
+    })
+
+    // test-engineer, #814 AC4: the latest read's failure is the one shown, and
+    // the superseded read that succeeds does not open the dialog instead.
+    it('shows the latest read’s failure and opens nothing for the superseded one', async () => {
+      failing.add(SECOND.id)
+      const wrapper = await editBothThenRelease([SECOND.id, FIRST.id])
+
+      expect(wrapper.get('[data-testid="editing-error"]').text()).toContain(
+        'Cannot read Second type',
+      )
+      expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(false)
+    })
+
+    it('keeps the create dialog a create when an Edit read lands after New', async () => {
+      const wrapper = await render()
+      await wrapper.get('[data-testid="edit-FIRST_TYPE"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="new-document-type"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="type-name"]').setValue('Brand new type')
+      release.get(FIRST.id)?.()
+      await settle()
+      expect(wrapper.get('[data-testid="document-type-dialog"]').attributes('aria-label')).toBe(
+        'New document type',
+      )
+      expect(shownName(wrapper)).toBe('Brand new type')
+    })
+
+    it('shows no error for an Edit read that fails after New', async () => {
+      failing.add(FIRST.id)
+      const wrapper = await render()
+      await wrapper.get('[data-testid="edit-FIRST_TYPE"]').trigger('click')
+      await settle()
+      await wrapper.get('[data-testid="new-document-type"]').trigger('click')
+      await settle()
+      release.get(FIRST.id)?.()
+      await settle()
+      expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="document-type-dialog"]').attributes('aria-label')).toBe(
+        'New document type',
+      )
+    })
+  })
+
   it('shows the refusal rather than opening a dialog it could not fill', async () => {
     detail = { status: 403, body: errorBody('FORBIDDEN', 'Forbidden', []) }
 
@@ -312,6 +482,28 @@ describe('DocumentTypeListPage', () => {
 
     expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(false)
+  })
+
+  // test-engineer, #814 AC6 (kept behaviour): a failed Edit's message does
+  // not outlive the next Edit, which clears it as it starts.
+  it('clears the last Edit’s refusal when another Edit is clicked', async () => {
+    const answered = detail
+
+    detail = { status: 403, body: errorBody('FORBIDDEN', 'Forbidden', []) }
+    const wrapper = await render()
+
+    await wrapper.get('[data-testid="edit-PURCHASE_REQUISITION"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(true)
+
+    detail = answered
+    await wrapper.get('[data-testid="edit-PURCHASE_REQUISITION"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(true)
   })
 
   it('says the list is empty rather than showing nothing', async () => {

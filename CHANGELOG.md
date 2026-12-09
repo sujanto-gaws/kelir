@@ -30,6 +30,31 @@ a major version (release process §1).
   `two restart` keeps instance 2's log and leaves two backends, so
   `two errors` can run next. `load/README.md` says so.
 
+- **Two quick *Edit* clicks on document types no longer save one type's fields
+  to the other** ([#814](https://github.com/sujanto-gaws/kelir/issues/814),
+  FR-RAD-008). The dialog stays mounted between types and filled its fields
+  only when it opened, so a second *Edit* whose read landed while the first
+  type's dialog was open changed the target of the `PUT` and not the fields
+  shown. The list page now uses only the latest *Edit*'s read, whatever order
+  the reads return in, and drops any read still in flight when *New document
+  type* is clicked, so the create dialog stays empty and a create; the dialog
+  fills again whenever it is handed another type while open.
+
+- **A list builder that fails to open after a list is created says so on the
+  page** ([#870](https://github.com/sujanto-gaws/kelir/issues/870),
+  FR-RAD-003). The navigation's failure was written into the create dialog,
+  which had already closed, so nobody saw it. The Lists page now names the
+  list that was created, says why the builder did not open, and reloads the
+  table so the list can be opened from it.
+
+- **A render detail on the opening sort's key or direction is shown under its
+  input** ([#871](https://github.com/sujanto-gaws/kelir/issues/871),
+  FR-RAD-004). `render::plan` names `defaultSort.0.key` or `defaultSort.0.dir`
+  when it refuses one half of the sort, and the List Builder showed only a
+  detail on `defaultSort` itself, so these were in the render panel alone. The
+  key's detail is now under *Opens sorted by* and the direction's under
+  *Direction*.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening
