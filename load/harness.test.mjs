@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { portOf, refusals } from './guard.mjs'
+import { backgroundLoad, k6UserArgs, machineCapture } from './host.mjs'
 import {
   describe,
   nearestRank,
@@ -221,4 +222,126 @@ test('a pool sample keeps its numbers, and the sessions a comma would split', ()
   assert.equal(sample.local, 1)
   assert.equal(sample.sessions[0].query, 'SELECT a, b')
   assert.equal(parsePoolSample('not a sample'), null)
+})
+
+// The release run's findings on 2026-12-08 (#1086, #1089).
+
+test('on Linux k6 runs as whoever owns the run directory, elsewhere as its image says (#1086)', () => {
+  assert.deepEqual(k6UserArgs({ platform: 'linux', uid: 1000, gid: 1001 }), ['--user', '1000:1001'])
+  assert.deepEqual(k6UserArgs({ platform: 'win32' }), [])
+  assert.deepEqual(k6UserArgs({ platform: 'darwin', uid: 501, gid: 20 }), [])
+})
+
+test('a run k6 wrote nothing for is void and names the file, and does not throw (#1086)', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'kelir-load-'))
+
+  try {
+    writeFileSync(join(directory, 'run.json'), JSON.stringify({ ...logRun, exitCodes: [{ name: 'k6', code: 255 }] }))
+    writeFileSync(join(directory, 'backend.log'), PASSING_CONTROL.join('\n'))
+
+    const summary = summarize(directory)
+
+    assert.equal(summary.void, true)
+    assert.ok(summary.voidReasons.includes('k6 wrote no k6-console.log, and k6\'s own output says why'), summary.voidReasons.join('\n'))
+    assert.ok(summary.voidReasons.includes('k6 wrote no k6-summary.json, and k6\'s own output says why'))
+    assert.ok(summary.voidReasons.includes('k6 exited 255'))
+  } finally {
+    rmSync(directory, { recursive: true })
+  }
+})
+
+const LSCPU = `Architecture:                            x86_64
+CPU(s):                                  4
+On-line CPU(s) list:                     0-3
+Model name:                              Intel(R) Core(TM) i7-6500U CPU @ 2.50GHz
+Thread(s) per core:                      2
+`
+
+/** Readers that answer as this Linux host does, and record what was asked. */
+function linuxHost(overrides = {}) {
+  const asked = []
+  const files = {
+    '/proc/meminfo': 'MemTotal:       16314276 kB\nMemFree:         1234567 kB\n',
+    '/etc/os-release': 'NAME="Ubuntu"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n',
+    '/proc/sys/kernel/osrelease': '7.0.0-43-generic\n',
+    '/proc/loadavg': '0.52 0.61 0.70 1/812 4242\n',
+    '/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor': 'powersave\n',
+    '/sys/class/power_supply/AC/online': '1\n',
+    ...overrides.files,
+  }
+  const commands = {
+    lscpu: LSCPU,
+    'vmstat 1 5': 'procs ---memory--- \n r  b   swpd   free\n 1  0      0 812345\n',
+    'ps -eo pid,comm,pcpu,cputime --sort=-pcpu': '  PID COMMAND %CPU TIME\n  42 node 12.5 00:01:02\n',
+    ...overrides.commands,
+  }
+
+  return {
+    asked,
+    read: {
+      powershell: (command) => (asked.push(`powershell ${command}`), 'from Windows'),
+      docker: (...args) => (asked.push(`docker ${args[0]}`), `docker ${args[0]}`),
+      file: (path) => (asked.push(path), files[path]),
+      dir: (path) => (asked.push(path), path === '/sys/class/power_supply' ? ['AC', 'BAT0'] : undefined),
+      command: (command, args = []) => {
+        const line = [command, ...args].join(' ')
+
+        asked.push(line)
+
+        return commands[line]
+      },
+    },
+  }
+}
+
+test('the machine is read on Linux from /proc, lscpu and os-release (#1089)', () => {
+  const { read, asked } = linuxHost()
+  const machine = machineCapture({ platform: 'linux', read, k6Image: 'k6@sha256:x' })
+
+  assert.equal(machine.readFrom, 'Linux: /proc, /sys, lscpu and /etc/os-release')
+  assert.equal(machine.cpu, 'Intel(R) Core(TM) i7-6500U CPU @ 2.50GHz')
+  assert.equal(machine.logicalCores, '4')
+  assert.equal(machine.ramBytes, String(16314276 * 1024))
+  assert.equal(machine.osBuild, 'Ubuntu 24.04.3 LTS, kernel 7.0.0-43-generic')
+  assert.equal(machine.loadAverage, '0.52 0.61 0.70')
+  assert.equal(machine.cpuGovernor, 'powersave')
+  assert.equal(machine.powerLine, 'AC online')
+  assert.equal(machine.dockerEngine, 'docker version')
+  assert.equal(machine.k6, 'k6@sha256:x')
+  assert.deepEqual(machine.unread, [])
+  assert.ok(!asked.some((question) => question.startsWith('powershell')))
+})
+
+test('a Linux reading that comes back empty is named, not left undefined (#1089)', () => {
+  const { read } = linuxHost({ files: { '/proc/meminfo': undefined }, commands: { lscpu: undefined } })
+  const machine = machineCapture({ platform: 'linux', read })
+
+  assert.equal(machine.cpu, null)
+  assert.equal(machine.ramBytes, null)
+  assert.deepEqual(machine.unread, ['cpu', 'logicalCores', 'ramBytes'])
+})
+
+test('on neither Windows nor Linux the host is read for nothing, and says so (#1089)', () => {
+  const { read, asked } = linuxHost()
+  const machine = machineCapture({ platform: 'darwin', read })
+
+  assert.equal(machine.readFrom, 'nothing: the host is darwin, and only Windows and Linux are read')
+  assert.equal(machine.cpu, null)
+  assert.ok(machine.unread.includes('cpu'))
+  assert.ok(!asked.some((question) => question.startsWith('powershell') || question.startsWith('/')))
+  assert.match(backgroundLoad({ platform: 'darwin', read }), /Host: read nothing: the host is darwin/)
+})
+
+test('the background load is read on Linux with vmstat and ps, and a missing one is named (#1089)', () => {
+  const { read } = linuxHost()
+  const text = backgroundLoad({ platform: 'linux', read })
+
+  assert.match(text, /^docker stats/)
+  assert.match(text, /Host: vmstat 1 5, then the busiest processes\n/)
+  assert.match(text, / 1 {2}0 {6}0 812345/)
+  assert.match(text, /42 node 12\.5/)
+
+  const bare = linuxHost({ commands: { 'vmstat 1 5': undefined } })
+
+  assert.match(backgroundLoad({ platform: 'linux', read: bare.read }), /vmstat: read nothing/)
 })

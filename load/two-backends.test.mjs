@@ -12,11 +12,16 @@ import {
   countOf,
   failoverFailures,
   isEven,
+  lastClaimAt,
   levelCount,
   lockWaitMs,
+  mailOnceFailures,
+  oneBackendWhile,
+  recreateDatabase,
   restartFailures,
   restartGap,
   splitFailures,
+  startPair,
 } from './two-backends.mjs'
 
 test('each bootstrap line reads as its own outcome, and "created" is not the deferred one', () => {
@@ -185,4 +190,115 @@ test('a restart fails past 5 s, on a backend never down, and on more than one ba
   assert.match(fails({ gap: { wentDown: true, readyAt: null, caddyAt: null, gapMs: null } }), /^the backend never reported ready/)
   assert.match(fails({ backends: 2 }), /2 backends were running/)
   assert.match(fails({ inUse: false }), /not serving/)
+})
+
+// The release run's findings on 2026-12-08 (#1087, #1088, #1090, #1091).
+
+test('race provisions the serving role again on each database it makes (#1087)', () => {
+  const calls = []
+
+  recreateDatabase({ config: { database: 'kelir_load_ab12cd34' }, compose: (...args) => calls.push(args.join(' ')) })
+
+  const created = calls.findIndex((call) => call.includes('CREATE DATABASE "kelir_load_ab12cd34"'))
+  const provisioned = calls.findIndex((call) => call.includes('/docker-entrypoint-initdb.d/serving-role.sh'))
+
+  assert.ok(created >= 0, calls.join('\n'))
+  assert.ok(provisioned > created, `the serving role is not provisioned after CREATE DATABASE:\n${calls.join('\n')}`)
+  assert.match(calls[provisioned], /POSTGRES_DB=kelir_load_ab12cd34/)
+})
+
+test('the serving-role script runs again on a cluster whose role already exists (#1087)', () => {
+  const script = readFileSync(new URL('./seed/serving-role.sh', import.meta.url), 'utf8')
+
+  // A role is the cluster's and outlives a dropped database: a bare CREATE ROLE
+  // stops the second run under ON_ERROR_STOP before any grant is made.
+  assert.doesNotMatch(script, /^CREATE ROLE/m)
+  assert.match(script, /WHERE NOT EXISTS \(SELECT FROM pg_roles WHERE rolname = 'kelir_app'\)/)
+  assert.match(script, /\\gexec/)
+})
+
+/** The sender's claim as the backend has it now, logged as sqlx logs it at trace. */
+function claimLogged(at) {
+  const source = readFileSync(new URL('../kelir-backend/src/modules/notification/repository.rs', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('pub async fn claim_deliveries'))
+  const statement = body.slice(body.indexOf('r#"') + 3, body.indexOf('"#'))
+
+  return `${at} ${at} TRACE sqlx::query: summary="WITH claimed AS ( …" db.statement=${JSON.stringify(`\n\n${statement}\n`)} rows_affected=0`
+}
+
+test('the mail-once check reads the claim the sender makes now (#1088)', () => {
+  const log = [
+    claimLogged('2026-12-08T10:00:00.250000000Z'),
+    '2026-12-08T10:00:01.000000000Z 2026-12-08T10:00:01Z  INFO kelir: listening',
+    claimLogged('2026-12-08T10:00:05.250000000Z'),
+  ].join('\n')
+
+  assert.equal(lastClaimAt(log), Date.parse('2026-12-08T10:00:05.250Z'))
+  assert.equal(lastClaimAt('2026-12-08T10:00:01.000000000Z INFO kelir: listening'), null)
+})
+
+test('mail once fails on a second mail, and on a control that does not read 2 (#1088)', () => {
+  const once = (count) => ({ notifications: count, mails: count })
+  const result = (rest = {}) => ({
+    startedTogether: once(64),
+    heldOnTheRelay: once(3),
+    afterOneRestarted: [once(4), once(4), once(4), once(4)],
+    control: { notifications: 1, mailsBefore: 1, mails: 2 },
+    ...rest,
+  })
+
+  assert.deepEqual(mailOnceFailures(result()), [])
+  assert.match(mailOnceFailures(result({ heldOnTheRelay: { notifications: 3, mails: 4 } })).join('\n'), /held on the relay: 4 mails for 3 notifications/)
+  assert.match(mailOnceFailures(result({ afterOneRestarted: [once(4), { notifications: 4, mails: 5 }] })).join('\n'), /round 2: 5 mails/)
+  assert.match(mailOnceFailures(result({ control: { notifications: 1, mailsBefore: 1, mails: 1 } })).join('\n'), /put back to PENDING read 1 mails, not 2/)
+  assert.match(mailOnceFailures(result({ control: undefined })).join('\n'), /no control/)
+})
+
+test('restart keeps instance 2\'s log, and leaves two backends even when it fails (#1090)', async () => {
+  const steps = []
+  const ops = {
+    keepLog: (n) => steps.push(`keep log ${n}`),
+    scale: (count) => steps.push(`scale ${count}`),
+    bothListening: async () => steps.push('both listening'),
+  }
+
+  await oneBackendWhile(ops, async () => steps.push('restart'))
+  assert.deepEqual(steps, ['keep log 2', 'scale 1', 'restart', 'scale 2', 'both listening'])
+
+  steps.length = 0
+  await assert.rejects(
+    oneBackendWhile(ops, async () => {
+      throw new Error('Caddy never answered')
+    }),
+    /Caddy never answered/,
+  )
+  assert.deepEqual(steps, ['keep log 2', 'scale 1', 'scale 2', 'both listening'])
+})
+
+test('race reads RestartCount once both are ready and settled, and keeps the ERROR lines (#1091)', async () => {
+  const steps = []
+  let exited = false
+  const container = (n) => ({
+    State: { StartedAt: `2026-12-08T10:00:0${n}.000000000Z` },
+    RestartCount: n === 2 && exited ? 1 : 0,
+  })
+  const failure = '2026-12-08T10:00:03.000000000Z 2026-12-08T10:00:03Z ERROR kelir: migration failed'
+  const io = {
+    start: async () => steps.push('start'),
+    inspect: () => (steps.push('inspect'), [container(1), container(2)]),
+    // Instance 2 exits while the pair starts, and its policy starts it again.
+    listening: async () => ((exited = true), steps.push('listening')),
+    ready: async () => (steps.push('ready'), true),
+    settle: async () => steps.push('settle'),
+    logs: () => ['2026-12-08T10:00:04.000000000Z 2026-12-08T10:00:04Z  INFO kelir: listening', `${failure}\nlistening`],
+  }
+  const reading = await startPair({ psql: () => '1\n', config: { project: 'p' } }, 'empty', io)
+
+  assert.deepEqual(reading.restarts, [0, 1])
+  assert.ok(steps.lastIndexOf('inspect') > steps.indexOf('settle'), steps.join(', '))
+  assert.ok(steps.indexOf('settle') > steps.indexOf('ready'), steps.join(', '))
+  assert.equal(reading.ready, true)
+  assert.deepEqual(reading.errors, [0, 1])
+  assert.deepEqual(reading.errorLines, [[], [failure]])
+  assert.equal(reading.startGapMs, 1_000)
 })

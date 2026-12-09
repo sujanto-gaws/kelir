@@ -25,6 +25,8 @@ npx playwright install chromium
 
 **Run it on an otherwise idle machine.** Stop your own builds first. The runner names what else was running (`background-before.tsv`, `background-mid.tsv`, `background-after.tsv`), and does not stop anything.
 
+**It reads the machine on Windows and on Linux** (`host.mjs`, #1089). On Windows `machine.json` and the background files come from CIM, `powercfg`, `typeperf` and `wsl`; on Linux from `/proc`, `/sys`, `lscpu`, `/etc/os-release`, `vmstat 1 5` and `ps`. On any other host they say they read nothing. A reading that came back empty is `null` and named in `machine.json`'s `unread`. On Linux k6 runs as the invoking user, `--user <uid>:<gid>`, so it can write the run's directory: its image's own user, uid 12345, cannot (#1086).
+
 ## Running it
 
 ```bash
@@ -82,7 +84,7 @@ node run.mjs two split ../deploy/staging/Caddyfile even  # the split through tha
 git show 7a1cd53:deploy/staging/Caddyfile > /tmp/Caddyfile.before-854
 node run.mjs two split /tmp/Caddyfile.before-854 one-sided  # its control: the file before #854
 node run.mjs two failover ../deploy/staging/Caddyfile  # one of two stopped under traffic, then started
-node run.mjs two restart ../deploy/staging/Caddyfile   # scales to one backend: Caddy back within 5 s of it
+node run.mjs two restart ../deploy/staging/Caddyfile   # one backend: Caddy back within 5 s of it; two again after
 node run.mjs two errors      # a real ERROR on each instance: the control on every zero
 node run.mjs down
 ```
@@ -96,11 +98,13 @@ node run.mjs down
 - **clamd and mailpit are paused for 12 seconds**, in this project, to hold both workers on the same row.
 - **The shipped Caddyfile spreads since #854** ([#854](https://github.com/sujanto-gaws/kelir/issues/854)): a `dynamic a` upstream on `backend` in round robin. Before it, `reverse_proxy backend:8080` landed each new upstream connection where the name resolved, and the split stuck to Caddy's pool, so serial traffic stayed on one instance and smoke reached both only by chance. `spread`, which derived a balanced file from that one, is retired: `split` reads the file as it ships.
 - **`split` reads the file it is given, unchanged**, and is what CI's `Caddy spreads two backends` job runs (#854). It recreates Caddy cold on that file, sends 300 requests through it one at a time and 300 ten at a time, runs smoke, and puts the shipped file back. `even` fails unless each instance served within 5 % of half of each 300, 135 to 165, and smoke exited 0; `two-backends.mjs`'s `EVEN_TOLERANCE` says why 5 %. `one-sided` is the control: it fails unless the serial 300 all landed on one instance, as they did every time #854 read them through a file that does not balance. Both fail on a count that does not add up to what was sent.
-- **`failover` and `restart` are #854's other two claims**, run by the same job. `failover` stops the second backend under three callers through the file, starts it after 4 s, and fails on any answer but 200, on Caddy's admin API never counting a failed dial, which would mean no retry was exercised, or on the started one serving nothing through Caddy within 14 s of its own readiness, the 10 s refresh plus the 2 s `fail_duration` plus 2 s. `restart` scales the stack to one backend, as shipped, stops it for 3 s and starts it while `/health/ready` is polled through Caddy and inside the backend (a bare `docker restart` is back in under 300 ms, between two probes); it fails when Caddy's first 200 for good comes more than 5 s after the backend's own. Its control is the file before #854.
-- **The roles are the release's** (ADR-0051, #984). `kelir_load` owns the schema and migrates; the backend serves as `kelir_app`, which `seed/serving-role.sh` makes on the volume's first start. `race` makes the database again each round without that script's default privileges.
+- **`failover` and `restart` are #854's other two claims**, run by the same job. `failover` stops the second backend under three callers through the file, starts it after 4 s, and fails on any answer but 200, on Caddy's admin API never counting a failed dial, which would mean no retry was exercised, or on the started one serving nothing through Caddy within 14 s of its own readiness, the 10 s refresh plus the 2 s `fail_duration` plus 2 s. `restart` keeps instance 2's log as `backend-2-*.log`, scales the stack to one backend, as shipped, stops it for 3 s and starts it while `/health/ready` is polled through Caddy and inside the backend (a bare `docker restart` is back in under 300 ms, between two probes); it fails when Caddy's first 200 for good comes more than 5 s after the backend's own. Its control is the file before #854. Pass or fail, it scales back to two backends after, so `errors` can run next (#1090); the started instance 2 has a new log, so read the kept one for its count before.
+- **The roles are the release's** (ADR-0051, #984). `kelir_load` owns the schema and migrates; the backend serves as `kelir_app`, which `seed/serving-role.sh` makes on the volume's first start. Default privileges are kept per database, so `race` runs the script again on each database it makes (#1087); the role is the cluster's, and the script makes it only when it is missing.
+- **`race` reads each start once both backends answer `/health/ready` and 5 s more have passed** (#1091). A manual `docker start` sets `RestartCount` to 0, and a backend that exits as it starts is counted only once its policy starts it again, so the count read sooner said 0 when it was not. Each start keeps its `ERROR` lines beside the count, and the last line totals the restarts and `ERROR` lines.
+- **`cross`'s mail count reads the sender's claim as it is since #853** (#1088), and has a control: a notification put back to `PENDING` has to be mailed twice. It fails on any notification mailed other than once.
 - **`errors` makes a user of its own with a stored hash that is not a PHC string.** A sign-in logs ERROR at `password.rs:34` and answers 401. It leaves one ERROR per sign-in in each log, so run it after anything that reads "0 ERROR".
 
-It writes `stack-verified.json`, `race.json`, `traffic-*.json`, `cross-*.json`, `split-*.json`, `split-*-smoke-*.log`, `errors-*.json` and `e2e-*.log` to the run's directory. The two backends share one kernel, so their clocks cannot differ here, and `token` says nothing about skew.
+It writes `stack-verified.json`, `race.json`, `backend-2-*.log`, `traffic-*.json`, `cross-*.json`, `split-*.json`, `split-*-smoke-*.log`, `errors-*.json` and `e2e-*.log` to the run's directory. The two backends share one kernel, so their clocks cannot differ here, and `token` says nothing about skew.
 
 ## The restore drill
 
@@ -132,7 +136,7 @@ It takes the refusals in `guard.mjs`, and `KELIR_DRILL_PROJECT`, `KELIR_DRILL_DA
 
 `measure` prints `summary.json` and exits 1 when the measurement is void.
 
-- **`void` and `voidReasons`.** A void run is not a number. It is void on any 401, 403, 429 or 5xx in the window from either generator; fewer than 50 users, or a Chromium user, signing in during the ramp; fewer than 1,000 scenario samples or anything but 30 Chromium samples of a view; two Chromium samples under 5 seconds apart, or the Chromium session leaving the window; a run of 12 minutes or more; either generator exiting non-zero; or **an empty `backend.log` or a failed control**, below.
+- **`void` and `voidReasons`.** A void run is not a number. It is void on any 401, 403, 429 or 5xx in the window from either generator; fewer than 50 users, or a Chromium user, signing in during the ramp; fewer than 1,000 scenario samples or anything but 30 Chromium samples of a view; two Chromium samples under 5 seconds apart, or the Chromium session leaving the window; a run of 12 minutes or more; either generator exiting non-zero; k6 writing no `k6-console.log` or `k6-summary.json`, named, with `k6-output.log` saying why; or **an empty `backend.log` or a failed control**, below.
 - **`verdicts`.** A view meets its target when its **scenario P95 and its Chromium P95 are both at or under it**. Only `target` gives one. `saturation` and `tabs` say so and give none.
 - **`scenario`.** k6's reading of each view. `n`, `p50`, `p95` and `max` are milliseconds, and `meanBytes` is uncompressed response bytes.
 - **`chromium`.** The Chromium session's reading. `warm` leaves out the view's cold sample, `cold` is the first open of each view in a fresh context, and `apiBytesPerOpen` is what crossed the wire, headers included. `settled` is from the first request sent to the last response finished, with no render, so it can read below the view's time. `warmAssets` is what opening the view again fetched.
@@ -190,8 +194,9 @@ The numbers carry these, and any record of them should too.
 |---|---|
 | `run.mjs` | The runner: the stack, the machine capture, the measurement, the logs |
 | `guard.mjs` | The refusals |
+| `host.mjs` | The machine capture and background load, on Windows and Linux, and the user k6 runs as |
 | `report.mjs` | Reads the raw samples: nearest-rank P95, voids, verdicts, log and pool counts |
-| `harness.test.mjs` | Tests of the arithmetic, the refusals and the log's control: `node --test` |
+| `harness.test.mjs` | Tests of the arithmetic, the refusals, the log's control and the host's readings: `node --test` |
 | `compose.overlay.yml` | What a run adds to `docker-compose.staging.yml`, and why |
 | `compose.two-backends.yml` | What #780 adds over that, and why |
 | `two-backends.mjs` | #780's steps: the cold starts, the counts, the cross-instance checks |

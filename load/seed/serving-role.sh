@@ -5,12 +5,15 @@
 # and CI's `Provision the serving role`, with this database's owner and name.
 #
 # `race` drops and makes the database again, and default privileges are kept
-# per database, so a race round does not have them.
+# per database, so it runs this again on each one it makes (#1087), with
+# POSTGRES_DB set to that database. The role is the cluster's and outlives a
+# dropped database, so it is made only when it is missing.
 set -eo pipefail
 
 psql -X -q -v ON_ERROR_STOP=1 --username "${POSTGRES_USER}" --dbname "${POSTGRES_DB}" \
   -v app_password="${KELIR_DB_APP_PASSWORD}" -v owner="${POSTGRES_USER}" -v database="${POSTGRES_DB}" <<'SQL'
-CREATE ROLE kelir_app WITH LOGIN PASSWORD :'app_password';
+SELECT format('CREATE ROLE kelir_app WITH LOGIN PASSWORD %L', :'app_password')
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'kelir_app') \gexec
 GRANT CONNECT ON DATABASE :"database" TO kelir_app;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO kelir_app;

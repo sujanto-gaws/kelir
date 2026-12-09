@@ -1229,7 +1229,8 @@ jobs:
 
       # #854 (c), the shipped shape: one backend restarted under the readiness
       # probe, Caddy's 200 within 5 s of the backend's own. These scale to one
-      # backend, so they come last; the control is the bare upstream before #854.
+      # backend and back to two (#1090), and come last; the control is the bare
+      # upstream before #854.
       - name: The control, one backend restarted behind the bare upstream
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         working-directory: load
