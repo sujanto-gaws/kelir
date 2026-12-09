@@ -862,6 +862,95 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     })
   })
 
+  /**
+   * **#830 AC5 and AC8, through the page: refused, edited, saved.** The panel's
+   * cases edit layouts with no children; here a refused panel holding fields
+   * and a refused heading are edited in the page and saved, and the save body
+   * differs from what was loaded at the two expressions alone (test-engineer
+   * campaign, B13).
+   */
+  it('saves a refused layout’s conditional and a refused display’s calculate, edited, children kept (#830)', async () => {
+    const computedPath = { var: { cat: ['quan', 'tity'] } }
+    const loaded = definition([
+      numberField('quantity'),
+      {
+        id: 'section',
+        role: 'layout',
+        type: 'panel',
+        title: 'S',
+        grid: { columns: 2, gap: 'md' },
+        conditional: { action: 'hide', logic: { '>': [computedPath, 1] } },
+        components: [numberField('first'), numberField('second'), numberField('third')],
+      },
+      {
+        id: 'banner',
+        role: 'display',
+        type: 'heading',
+        content: 'B',
+        calculate: { '+': [computedPath, 1] },
+      },
+    ])
+    const refusal = (path: string, message: string) => ({
+      path,
+      rule: 'expressionPath',
+      code: 'EXPRESSION_PATH_COMPUTED',
+      message,
+    })
+
+    current = form(loaded)
+    publishResponse = {
+      status: 422,
+      body: errorBody('VALIDATION_ERROR', 'Validation failed', [
+        refusal('definition.components.1.conditional.logic', 'the layout’s conditional'),
+        refusal('definition.components.2.calculate', 'the display’s calculate'),
+      ]),
+    }
+
+    const wrapper = await render()
+
+    await wrapper.find('[data-testid="publish-form"]').trigger('click')
+    await settle()
+
+    await select(wrapper, 'section')
+    expect(wrapper.find('[data-testid="conditional-error-section"]').text()).toBe(
+      'the layout’s conditional',
+    )
+    await wrapper
+      .find('[aria-label="Conditional logic, operand 1"] textarea')
+      .setValue('{"var": "quantity"}')
+    await settle()
+
+    await select(wrapper, 'banner')
+    expect(wrapper.find('[data-testid="calculate-error-banner"]').text()).toBe(
+      'the display’s calculate',
+    )
+    await wrapper
+      .find('[aria-label="Calculate, operand 1"] textarea')
+      .setValue('{"var": "quantity"}')
+    await settle()
+
+    const sent = await saved(wrapper)
+
+    expect(changedPaths(loaded, sent)).toEqual([
+      'components.1.conditional.logic.>.0.var',
+      'components.2.calculate.+.0.var',
+    ])
+    expect(idsOf(sent.components)).toEqual([
+      'quantity',
+      'section',
+      'first',
+      'second',
+      'third',
+      'banner',
+    ])
+    expect(node(sent, 'section').conditional).toEqual({
+      action: 'hide',
+      logic: { '>': [{ var: 'quantity' }, 1] },
+    })
+    expect(node(sent, 'banner').calculate).toEqual({ '+': [{ var: 'quantity' }, 1] })
+    expect(jfssViolations(sent)).toEqual([])
+  })
+
   // --- The purchase requisition, through the page (test-engineer campaign, 2026-10-15) ---
   //
   // The repository's real form (`features/rad/__fixtures__`, which the backend

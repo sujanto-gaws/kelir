@@ -151,4 +151,27 @@ describe('the form builder’s boundaries', () => {
     expect(outside('FormCanvasList')).toEqual([])
     expect(outside('FormCanvasNode')).toEqual([])
   })
+
+  // #952 AC1: the save-time registry check (#950) refuses `cat` in a
+  // `calculate`, so a fixture building one is a form the server would refuse.
+  // Reverting any of the four fixtures #952 moved reddens this, and no other
+  // case (test-engineer campaign, B13).
+  it('builds no fixture with `cat` in a calculate (#952)', () => {
+    const fixtures = {
+      ...Object.fromEntries(Object.entries(sources).filter(([path]) => path.endsWith('.spec.ts'))),
+      ...import.meta.glob<string>('/src/**/*.json', {
+        query: '?raw',
+        import: 'default',
+        eager: true,
+      }),
+    }
+    const catInCalculate = /["']?calculate["']?\s*:\s*\{\s*["']?cat["']?\s*:/
+
+    expect(Object.keys(fixtures).length).toBeGreaterThan(100)
+    expect(
+      Object.entries(fixtures)
+        .filter(([, text]) => catInCalculate.test(text))
+        .map(([path]) => path),
+    ).toEqual([])
+  })
 })

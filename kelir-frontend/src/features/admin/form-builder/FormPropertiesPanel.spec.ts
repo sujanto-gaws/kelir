@@ -1235,7 +1235,7 @@ describe('FormPropertiesPanel', () => {
         expect(latest()).toEqual({ ...heading, calculate: { var: 'unit_price' } })
       })
 
-      it('offers a divider no calculate, which draws no text, unless one was loaded', () => {
+      it('offers a divider no calculate, which draws no text, unless one was loaded', async () => {
         const bare = harness({ id: 'n', role: 'display', type: 'divider' } as JfssComponent)
 
         expect(bare.wrapper.find('[data-testid="calculate-n"]').exists()).toBe(false)
@@ -1252,7 +1252,115 @@ describe('FormPropertiesPanel', () => {
         expect(builderIn(loaded.wrapper, 'calculate-n').props('modelValue')).toEqual({
           var: 'quantity',
         })
+
+        // test-engineer campaign, B13: and removed, which nothing asserted.
+        await byLabel(loaded.wrapper, 'Clear Calculate').trigger('click')
+
+        expect(loaded.latest()).toEqual({ id: 'n', role: 'display', type: 'divider' })
+        expect(loaded.wrapper.find('[data-testid="calculate-n"]').exists()).toBe(false)
       })
+
+      // test-engineer campaign, B13: every case above edits a layout with no
+      // children, so a write that dropped, emptied or reordered them survived.
+      it.each([
+        [
+          'panel',
+          {
+            title: 'P',
+            components: [
+              { id: 'c1', role: 'display', type: 'heading', content: 'One' },
+              { id: 'c2', role: 'display', type: 'paragraph', content: 'Two' },
+              { id: 'c3', role: 'display', type: 'divider' },
+            ],
+          },
+        ],
+        [
+          'columns',
+          {
+            columns: [
+              {
+                width: 6,
+                components: [{ id: 'c1', role: 'display', type: 'heading', content: 'L' }],
+              },
+              {
+                width: 6,
+                components: [
+                  { id: 'c2', role: 'display', type: 'paragraph', content: 'R1' },
+                  { id: 'c3', role: 'display', type: 'paragraph', content: 'R2' },
+                ],
+              },
+            ],
+          },
+        ],
+        [
+          'tabs',
+          {
+            tabs: [
+              {
+                title: 'A',
+                components: [{ id: 'c1', role: 'display', type: 'heading', content: 'A' }],
+              },
+              {
+                title: 'B',
+                components: [
+                  { id: 'c2', role: 'display', type: 'paragraph', content: 'B1' },
+                  { id: 'c3', role: 'display', type: 'paragraph', content: 'B2' },
+                ],
+              },
+            ],
+          },
+        ],
+      ])(
+        'keeps a %s’s children and their order through every conditional edit (#830 AC5)',
+        async (type, body) => {
+          const layout = { id: 'n', role: 'layout', type, ...body } as unknown as JfssComponent
+          const { wrapper, latest, count } = harness(layout)
+
+          await byLabel(wrapper, 'Conditional logic: kind').setValue('var')
+          await byLabel(wrapper, 'Conditional logic: variable').setValue('quantity')
+
+          expect(latest()).toEqual({
+            ...layout,
+            conditional: { action: 'show', logic: { var: 'quantity' } },
+          })
+
+          await wrapper.find('[data-testid="conditional-action-n"]').setValue('hide')
+
+          expect(latest()).toEqual({
+            ...layout,
+            conditional: { action: 'hide', logic: { var: 'quantity' } },
+          })
+
+          await byLabel(wrapper, 'Clear Conditional logic').trigger('click')
+
+          expect(latest()).toEqual(layout)
+          expect(count()).toBe(3)
+        },
+      )
+
+      // test-engineer campaign, B13: a detail on the layout's `conditional`
+      // itself, or on its `action`, stands at the same field. With the
+      // `conditional` lookup dropped, only `conditional.logic` was asserted.
+      it.each(['conditional', 'conditional.action'])(
+        'shows a layout’s refusal at %s at its conditional field',
+        (property) => {
+          const panel = {
+            id: 'n',
+            role: 'layout',
+            type: 'panel',
+            title: 'P',
+            conditional: { action: 'show', logic: { var: 'quantity' } },
+            components: [],
+          } as JfssComponent
+          const { wrapper } = harness(panel, {
+            details: [refusal(property, 'not a conditional the server accepts')],
+          })
+
+          expect(wrapper.find('[data-testid="conditional-error-n"]').text()).toBe(
+            'not a conditional the server accepts',
+          )
+        },
+      )
     })
 
     it('keeps the last complete value while an operand is unfinished, and says so (AC7)', async () => {
