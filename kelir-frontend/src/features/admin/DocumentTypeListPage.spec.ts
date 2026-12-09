@@ -339,10 +339,13 @@ describe('DocumentTypeListPage', () => {
 
     /** Releases the held read of one type, by its id. */
     let release: Map<string, () => void>
+    /** The ids whose read, once released, is refused rather than answered. */
+    let failing: Set<string>
 
     beforeEach(() => {
       rows = [FIRST, SECOND]
       release = new Map()
+      failing = new Set()
 
       const inner = apiClient.defaults.adapter as (config: unknown) => Promise<unknown>
 
@@ -357,7 +360,9 @@ describe('DocumentTypeListPage', () => {
 
           return new Promise((resolve) => {
             release.set(id, () => {
-              detail = { status: 200, body: { success: true, data: full(row) } }
+              detail = failing.has(id)
+                ? { status: 403, body: errorBody('FORBIDDEN', `Cannot read ${row.name}`, []) }
+                : { status: 200, body: { success: true, data: full(row) } }
               resolve(inner(config))
             })
           }) as never
@@ -412,6 +417,28 @@ describe('DocumentTypeListPage', () => {
       expect(shownName(wrapper)).toBe('Second type')
       expect(await putUrlAfterSaving(wrapper)).toBe(`/document-types/${SECOND.id}`)
     })
+
+    // test-engineer, #814 AC4: the error path's guard. A superseded read that
+    // fails after the latest one opened the dialog says nothing.
+    it('shows no error for a superseded read that fails after the latest one lands', async () => {
+      failing.add(FIRST.id)
+      const wrapper = await editBothThenRelease([SECOND.id, FIRST.id])
+
+      expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(false)
+      expect(shownName(wrapper)).toBe('Second type')
+    })
+
+    // test-engineer, #814 AC4: the latest read's failure is the one shown, and
+    // the superseded read that succeeds does not open the dialog instead.
+    it('shows the latest read’s failure and opens nothing for the superseded one', async () => {
+      failing.add(SECOND.id)
+      const wrapper = await editBothThenRelease([SECOND.id, FIRST.id])
+
+      expect(wrapper.get('[data-testid="editing-error"]').text()).toContain(
+        'Cannot read Second type',
+      )
+      expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(false)
+    })
   })
 
   it('shows the refusal rather than opening a dialog it could not fill', async () => {
@@ -425,6 +452,28 @@ describe('DocumentTypeListPage', () => {
 
     expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(false)
+  })
+
+  // test-engineer, #814 AC6 (kept behaviour): a failed Edit's message does
+  // not outlive the next Edit, which clears it as it starts.
+  it('clears the last Edit’s refusal when another Edit is clicked', async () => {
+    const answered = detail
+
+    detail = { status: 403, body: errorBody('FORBIDDEN', 'Forbidden', []) }
+    const wrapper = await render()
+
+    await wrapper.get('[data-testid="edit-PURCHASE_REQUISITION"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(true)
+
+    detail = answered
+    await wrapper.get('[data-testid="edit-PURCHASE_REQUISITION"]').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="editing-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(true)
   })
 
   it('says the list is empty rather than showing nothing', async () => {

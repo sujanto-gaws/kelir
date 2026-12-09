@@ -762,6 +762,31 @@ describe('ListBuilderPage', () => {
       })
     })
 
+    /*
+     * test-engineer, #871 AC4: the sort's key and direction now have an input
+     * each, so a save's detail on either is shown there and only there, not
+     * also in the unplaced list.
+     */
+    it.each([
+      ['key', 'defaultSort.0.key', 'sort-key', 'the opening sort names no column of this list'],
+      ['direction', 'defaultSort.0.dir', 'sort-dir', 'a sort direction is `asc` or `desc`'],
+    ])(
+      'places a save’s refusal of the opening sort’s %s under its input, once',
+      async (_, path, testId, message) => {
+        current = definition({ defaultSort: [{ key: 'title', dir: 'asc' }] })
+        saveReply = refusal([path, 'defaultSort', 'INVALID', message])
+        const wrapper = await render()
+
+        await save(wrapper)
+
+        const block = wrapper.get(`[data-testid="${testId}"]`).element.parentElement
+
+        expect(block?.textContent).toContain(message)
+        expect(list(wrapper).exists()).toBe(false)
+        expect(shown(wrapper, message)).toBe(1)
+      },
+    )
+
     // test-engineer: a column's and a filter's label refused at one index,
     // so a slot reading the other collection's path is seen.
     it('places a column’s and a filter’s label refusal at one index, each in its own row', async () => {
