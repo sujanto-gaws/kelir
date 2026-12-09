@@ -457,12 +457,7 @@ test('a command that exits non-zero reads as nothing (#1089 criterion 5)', () =>
   assert.equal(liveReaders.command(process.execPath, ['-e', 'process.stdout.write("whole")']), 'whole')
 })
 
-// Defects within #1089's criteria the fix leaves: red against the fix, held as
-// `todo` so the suite reads green until the builder fixes them.
-
-test('a Docker reading that comes back empty is null and named in unread (#1089 criterion 3)', {
-  todo: 'B20 gate 6 defect: dockerEngine and dockerHost/wsl2Vm are outside `unread`, so JSON drops them',
-}, () => {
+test('a Docker reading that comes back empty is null and named in unread (#1089 criterion 3)', () => {
   const { read } = linuxHost()
   const machine = machineCapture({ platform: 'linux', read: { ...read, docker: () => undefined } })
   const kept = JSON.parse(JSON.stringify(machine))
@@ -472,9 +467,7 @@ test('a Docker reading that comes back empty is null and named in unread (#1089 
   assert.ok(machine.unread.includes('dockerEngine') && machine.unread.includes('dockerHost'), machine.unread.join(', '))
 })
 
-test('a missing docker is written as read nothing in the background load (#1089 criterion 5)', {
-  todo: 'B20 gate 6 defect: docker stats that read nothing is written as the text "undefined"',
-}, () => {
+test('a missing docker is written as read nothing in the background load (#1089 criterion 5)', () => {
   const { read } = linuxHost()
   const text = backgroundLoad({ platform: 'linux', read: { ...read, docker: () => undefined } })
 

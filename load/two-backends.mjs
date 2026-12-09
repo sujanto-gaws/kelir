@@ -310,15 +310,16 @@ async function race(ctx, [rounds = '12']) {
   await start('migrated')
   await start('migrated')
   writeFileSync(join(ctx.stack().runDirectory, 'race.json'), JSON.stringify(results, null, 2))
-  console.log(
-    JSON.stringify({
-      starts: results.length,
-      notReady: results.filter(({ ready }) => !ready).length,
-      restarts: INSTANCES.map((n) => results.reduce((sum, { restarts }) => sum + restarts[n - 1], 0)),
-      errorLines: INSTANCES.map((n) => results.reduce((sum, { errors }) => sum + errors[n - 1], 0)),
-    }),
-  )
+  console.log(JSON.stringify(raceSummary(results)))
 }
+
+/** The race's last line: its starts, those not ready, and each instance's restart and `ERROR` totals (#1091). */
+export const raceSummary = (results) => ({
+  starts: results.length,
+  notReady: results.filter(({ ready }) => !ready).length,
+  restarts: INSTANCES.map((n) => results.reduce((sum, { restarts }) => sum + restarts[n - 1], 0)),
+  errorLines: INSTANCES.map((n) => results.reduce((sum, { errors }) => sum + errors[n - 1], 0)),
+})
 
 // ---------------------------------------------------------------------------
 // Who served what
@@ -875,6 +876,18 @@ export function lastClaimAt(log) {
   return line === undefined ? null : Date.parse(line.split(' ')[0])
 }
 
+/**
+ * How far apart two senders' polls are, in ms within the 5 s poll, from each
+ * one's last claim; null when either never claimed (#1088).
+ */
+export function pollGapMs([a, b]) {
+  if (a === null || b === null) {
+    return null
+  }
+
+  return Math.min(Math.abs(a - b) % 5000, 5000 - (Math.abs(a - b) % 5000))
+}
+
 /** Why mail once fails: a notification mailed other than once, or a control that did not read 2. */
 export function mailOnceFailures({ startedTogether, heldOnTheRelay, afterOneRestarted, control }) {
   const measured = [
@@ -895,21 +908,20 @@ export function mailOnceFailures({ startedTogether, heldOnTheRelay, afterOneRest
   return failures
 }
 
+/** Mail once's record: its readings, why it fails, and `pass` only when nothing does (#1088). */
+export function mailOnceRecord(readings) {
+  const failures = mailOnceFailures(readings)
+
+  return { pass: failures.length === 0, ...readings, failures }
+}
+
 /** One row, two senders: started together, held on the relay, and after one restarted. */
 async function mailOnce(ctx) {
   const mailpit = `${ctx.config.project}-mailpit-1`
   const mails = (tag) =>
     JSON.parse(docker(['exec', mailpit, 'wget', '-qO-', `http://127.0.0.1:8025/api/v1/search?query=${tag}&limit=1`]).stdout)
       .messages_count
-  const pollGapMs = () => {
-    const [a, b] = logs(ctx).map(lastClaimAt)
-
-    if (a === null || b === null) {
-      return null
-    }
-
-    return Math.min(Math.abs(a - b) % 5000, 5000 - (Math.abs(a - b) % 5000))
-  }
+  const pollGap = () => pollGapMs(logs(ctx).map(lastClaimAt))
   const queue = (tag, count) =>
     sql(ctx, `INSERT INTO notifications (id, tenant_id, recipient_user_id, notification_type, title,
                 body, channel, status)
@@ -924,7 +936,7 @@ async function mailOnce(ctx) {
   }
   const measure = async (count, hold = false) => {
     const tag = `row4x${hex(4)}`
-    const pollGapBeforeMs = pollGapMs()
+    const pollGapBeforeMs = pollGap()
 
     if (hold) {
       docker(['pause', mailpit])
@@ -945,7 +957,7 @@ async function mailOnce(ctx) {
       attemptsLogged: Number(sql(ctx, `SELECT count(*) FROM notification_logs l JOIN notifications n
         ON n.id = l.notification_id WHERE n.body = '${tag}'`)),
       pollGapBeforeMs,
-      pollGapAfterMs: pollGapMs(),
+      pollGapAfterMs: pollGap(),
     }
   }
 
@@ -973,16 +985,12 @@ async function mailOnce(ctx) {
   sql(ctx, `UPDATE notifications SET status = 'PENDING', sent_at = NULL, lease_expires_at = NULL WHERE body = '${tag}'`)
   await delivered(tag)
 
-  const result = {
+  return mailOnceRecord({
     startedTogether,
     heldOnTheRelay,
     afterOneRestarted,
     control: { notifications: 1, mailsBefore, mails: mails(tag) },
-  }
-
-  result.failures = mailOnceFailures(result)
-
-  return { pass: result.failures.length === 0, ...result }
+  })
 }
 
 async function cross(ctx) {
@@ -1461,6 +1469,9 @@ export async function oneBackendWhile(ops, body) {
   }
 }
 
+/** The name instance `n`'s log is kept under in the run directory (#1090). */
+export const keptLogName = (n, at) => `backend-${n}-${at}.log`
+
 /**
  * #854 (c): the shipped shape, one backend, stopped for 3 s and started while
  * `deploy.sh`'s probe polls `/health/ready` through Caddy on `file`, and inside it.
@@ -1472,7 +1483,7 @@ async function restart(ctx, [file]) {
 
   await oneBackendWhile(
     {
-      keepLog: (n) => writeFileSync(join(ctx.stack().runDirectory, `backend-${n}-${Date.now()}.log`), logOf(name(ctx, n))),
+      keepLog: (n) => writeFileSync(join(ctx.stack().runDirectory, keptLogName(n, Date.now())), logOf(name(ctx, n))),
       scale,
       bothListening: () => bothListening(ctx),
     },

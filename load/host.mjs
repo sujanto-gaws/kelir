@@ -100,8 +100,16 @@ const unreadHost = (platform) => ({
 
 /** What the machine is, as `machine.json` keeps it (AC5). */
 export function machineCapture({ platform = process.platform, read = liveReaders, k6Image } = {}) {
-  const host =
-    platform === 'win32' ? windowsHost(read) : platform === 'linux' ? linuxHost(read) : unreadHost(platform)
+  const host = {
+    ...(platform === 'win32' ? windowsHost(read) : platform === 'linux' ? linuxHost(read) : unreadHost(platform)),
+    dockerEngine: read.docker('version', '--format', '{{.Server.Version}}'),
+    // Named for Docker Desktop's VM on Windows; on Linux it is the host's own engine.
+    [platform === 'win32' ? 'wsl2Vm' : 'dockerHost']: read.docker(
+      'info',
+      '--format',
+      '{{.NCPU}} cpus, {{.MemTotal}} bytes, kernel {{.KernelVersion}}, {{.OperatingSystem}}',
+    ),
+  }
   const unread = Object.keys(host).filter((key) => host[key] === undefined)
 
   for (const key of unread) {
@@ -112,13 +120,6 @@ export function machineCapture({ platform = process.platform, read = liveReaders
     capturedAt: new Date().toISOString(),
     ...host,
     unread,
-    dockerEngine: read.docker('version', '--format', '{{.Server.Version}}'),
-    // Named for Docker Desktop's VM on Windows; on Linux it is the host's own engine.
-    [platform === 'win32' ? 'wsl2Vm' : 'dockerHost']: read.docker(
-      'info',
-      '--format',
-      '{{.NCPU}} cpus, {{.MemTotal}} bytes, kernel {{.KernelVersion}}, {{.OperatingSystem}}',
-    ),
     node: process.version,
     k6: k6Image,
     generators:
@@ -130,7 +131,9 @@ export function machineCapture({ platform = process.platform, read = liveReaders
 
 /** Background load, in Docker and on the host, as the text a `background-*.tsv` keeps (AC5). */
 export function backgroundLoad({ platform = process.platform, read = liveReaders } = {}) {
-  const stats = read.docker('stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}')
+  const stats =
+    read.docker('stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}') ??
+    'docker stats: read nothing'
 
   if (platform === 'win32') {
     const host = read.powershell(

@@ -12,11 +12,15 @@ import {
   countOf,
   failoverFailures,
   isEven,
+  keptLogName,
   lastClaimAt,
   levelCount,
   lockWaitMs,
   mailOnceFailures,
+  mailOnceRecord,
   oneBackendWhile,
+  pollGapMs,
+  raceSummary,
   recreateDatabase,
   restartFailures,
   restartGap,
@@ -431,4 +435,59 @@ test('startGapMs is the first StartedAt\'s, not the restarted one\'s (#1091 crit
 
   assert.deepEqual(reading.restarts, [0, 1])
   assert.equal(reading.startGapMs, 1_000)
+})
+
+test('the poll gap is read when both instances have claimed, and is null when either has not (#1088 criterion 6)', () => {
+  const at = (time) => Date.parse(`2026-12-08T10:00:${time}Z`)
+
+  assert.equal(pollGapMs([at('00.250'), at('01.450')]), 1_200)
+  assert.equal(pollGapMs([at('04.900'), at('00.100')]), 200)
+  assert.equal(pollGapMs([at('00.000'), at('05.000')]), 0)
+  assert.equal(pollGapMs([null, at('01.450')]), null)
+  assert.equal(pollGapMs([at('00.250'), null]), null)
+  assert.equal(pollGapMs([null, null]), null)
+})
+
+test('mail once passes only when nothing fails, and keeps why (#1088 criterion 7)', () => {
+  const once = (count) => ({ notifications: count, mails: count })
+  const readings = (rest = {}) => ({
+    startedTogether: once(64),
+    heldOnTheRelay: once(3),
+    afterOneRestarted: [once(4), once(4), once(4), once(4)],
+    control: { notifications: 1, mailsBefore: 1, mails: 2 },
+    ...rest,
+  })
+  const passing = mailOnceRecord(readings())
+
+  assert.equal(passing.pass, true)
+  assert.deepEqual(passing.failures, [])
+  assert.deepEqual(passing.control, { notifications: 1, mailsBefore: 1, mails: 2 })
+
+  for (const failing of [
+    readings({ startedTogether: { notifications: 64, mails: 65 } }),
+    readings({ afterOneRestarted: [once(4), { notifications: 4, mails: 3 }] }),
+    readings({ control: { notifications: 1, mailsBefore: 1, mails: 1 } }),
+    readings({ control: undefined }),
+  ]) {
+    const record = mailOnceRecord(failing)
+
+    assert.equal(record.pass, false, JSON.stringify(failing))
+    assert.deepEqual(record.failures, mailOnceFailures(failing))
+    assert.ok(record.failures.length > 0 && record.failures.every((text) => typeof text === 'string'))
+  }
+})
+
+test('restart keeps instance 2\'s log as backend-2-<ts>.log (#1090 criterion 1)', () => {
+  assert.equal(keptLogName(2, 1_765_188_000_000), 'backend-2-1765188000000.log')
+  assert.equal(keptLogName(1, 7), 'backend-1-7.log')
+})
+
+test('race\'s last line counts the rounds not ready, and totals restarts and ERROR lines per instance (#1091 criterion 4)', () => {
+  const round = (ready, restarts, errors) => ({ ready, restarts, errors })
+
+  assert.deepEqual(
+    raceSummary([round(true, [0, 1], [0, 2]), round(false, [1, 0], [3, 0]), round(true, [0, 2], [0, 1]), round(false, [0, 0], [0, 0])]),
+    { starts: 4, notReady: 2, restarts: [1, 3], errorLines: [3, 3] },
+  )
+  assert.deepEqual(raceSummary([round(true, [0, 0], [0, 0])]), { starts: 1, notReady: 0, restarts: [0, 0], errorLines: [0, 0] })
 })
