@@ -11,7 +11,8 @@ import { withProperty } from './propertyEdits'
  * A layout node's properties (JFSS §4.3): a panel's or fieldset's `title`,
  * which is optional and goes when cleared, and
  * nothing for columns and tabs, whose slots are added, removed and titled on
- * the canvas. Kept as loaded and not offered: `grid` and `conditional`.
+ * the canvas. Its `conditional` is offered by `ExpressionProperties`, beside
+ * this body (#830). Kept as loaded and not offered: `grid`.
  */
 const props = defineProps<{
   component: JfssLayoutComponent

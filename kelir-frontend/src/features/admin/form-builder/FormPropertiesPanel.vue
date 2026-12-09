@@ -37,8 +37,8 @@ import ValidationRulesSection from './ValidationRulesSection.vue'
  * |---|---|
  * | the data types but `datagrid` | `DataFieldProperties`, then expressions and rules |
  * | `datagrid` | `DataGridProperties`, then `conditional` and rules |
- * | `panel`, `fieldset`, `columns`, `tabs` | `LayoutProperties` |
- * | `heading`, `paragraph`, `divider`, `alert` | `DisplayProperties`, then `conditional` |
+ * | `panel`, `fieldset`, `columns`, `tabs` | `LayoutProperties`, then `conditional` |
+ * | `heading`, `paragraph`, `divider`, `alert` | `DisplayProperties`, then `calculate` (not on a divider) and `conditional` |
  * | `button` | `ButtonProperties` |
  *
  * **It never rewrites what it does not show** (AC4). Every edit spreads the

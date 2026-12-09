@@ -639,7 +639,7 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
         type: 'heading',
         content: 'Total',
         variant: 'h2',
-        calculate: { cat: ['Order ', { var: 'code' }] },
+        calculate: { '+': [{ var: 'qty' }, 1] },
       },
       {
         id: 'button_1',
@@ -760,10 +760,11 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
   })
 
   /**
-   * **#822 AC9: a publish refuses an expression the panel may not offer.** The
-   * backend reads a `calculate` and a `conditional.logic` on every role, so its
-   * detail can name a layout, which offers no `conditional`, or a display's
-   * `calculate`, which is not offered either. Neither has a field to stand at.
+   * **#822 AC9: a publish refuses an expression on any role.** The backend
+   * reads a `calculate` and a `conditional.logic` on every role, so its detail
+   * can name a layout's `conditional` or a display's `calculate`. Until #830
+   * the panel offered neither, so neither had a field to stand at; now each is
+   * offered, and its refusal stands at its field as well.
    *
    * **The card is what shows it**: every node's card lists what the server said
    * about it, selected or not, so the refusal is on screen without the author
@@ -838,7 +839,11 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     expect(wrapper.find('[data-testid="editor-errors-section"]').text()).toBe(
       'the layout’s conditional',
     )
-    expect(wrapper.find('[data-testid="conditional-section"]').exists()).toBe(false)
+    // #830: the expression the refusal names is shown, and stands at its field.
+    expect(wrapper.find('[data-testid="conditional-error-section"]').text()).toBe(
+      'the layout’s conditional',
+    )
+    expect(builderIn(wrapper, 'conditional-section').props('modelValue')).toEqual(LOGIC)
 
     await select(wrapper, 'intro')
     expect(wrapper.find('[data-testid="conditional-error-intro"]').text()).toBe(
@@ -849,7 +854,12 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     expect(wrapper.find('[data-testid="editor-errors-banner"]').text()).toBe(
       'the display’s calculate',
     )
-    expect(wrapper.find('[data-testid="calculate-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="calculate-error-banner"]').text()).toBe(
+      'the display’s calculate',
+    )
+    expect(builderIn(wrapper, 'calculate-banner').props('modelValue')).toEqual({
+      var: 'quantity',
+    })
   })
 
   // --- The purchase requisition, through the page (test-engineer campaign, 2026-10-15) ---
@@ -1028,9 +1038,10 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     await select(wrapper, 'justification-field')
     expect(paths('conditional-justification-field')).toEqual(TOP_LEVEL)
 
-    // A display node is offered a `conditional` and no `calculate`.
+    // A display node is offered a `conditional` and, since #830, a `calculate`,
+    // which reads every top-level key: a display has no key of its own.
     await select(wrapper, 'total-echo')
-    expect(wrapper.find('[data-testid="calculate-total-echo"]').exists()).toBe(false)
+    expect(paths('calculate-total-echo')).toEqual(TOP_LEVEL)
     expect(paths('conditional-total-echo')).toEqual(TOP_LEVEL)
   })
 

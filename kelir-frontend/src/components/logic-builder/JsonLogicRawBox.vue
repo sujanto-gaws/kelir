@@ -14,6 +14,12 @@ import { Textarea } from '@/components/ui/textarea'
  * **A value that parses is emitted as parsed** — never re-indented, re-sorted
  * or normalised — and the text the user typed stays exactly as they typed it.
  *
+ * **A number JSON cannot hold does not parse** (#861). `JSON.parse` reads
+ * `1e400` as `Infinity`, which `JSON.stringify` writes as `null`, so a rule
+ * typed with one would be saved meaning something else. A value holding a
+ * non-finite number at any depth is treated as text that does not parse, as
+ * `JsonLogicNode`'s number input already treats it.
+ *
  * The text is the box's own from the moment it mounts. Its holder remounts it
  * (by `key`) when the value changes from outside, so there is no watcher here
  * that could overwrite what somebody is in the middle of typing.
@@ -55,6 +61,33 @@ function display(value: unknown): string | undefined {
   }
 }
 
+/**
+ * Whether every number in a parsed value is finite, at any depth. The walk
+ * keeps its own stack, not the call stack, so text nested deeper than a
+ * recursive walk could follow is still read whole.
+ */
+function holdsOnlyFiniteNumbers(value: unknown): boolean {
+  const pending: unknown[] = [value]
+
+  while (pending.length > 0) {
+    const next = pending.pop()
+
+    if (typeof next === 'number') {
+      if (!Number.isFinite(next)) {
+        return false
+      }
+    } else if (next !== null && typeof next === 'object') {
+      // One at a time: spreading a long array into `push` can pass more
+      // arguments than a call may take.
+      for (const item of Array.isArray(next) ? next : Object.values(next)) {
+        pending.push(item)
+      }
+    }
+  }
+
+  return true
+}
+
 const shown = display(props.modelValue)
 const unshowable = shown === undefined
 const text = ref(shown ?? '')
@@ -74,6 +107,10 @@ function onInput(next: string): void {
 
   try {
     const value: unknown = JSON.parse(trimmed)
+
+    if (!holdsOnlyFiniteNumbers(value)) {
+      throw new RangeError('a number JSON cannot hold')
+    }
 
     invalid.value = false
     emit('parsed', value)

@@ -55,6 +55,29 @@ a major version (release process §1).
   key's detail is now under *Opens sorted by* and the direction's under
   *Direction*.
 
+- **A layout's `conditional` and a display's `calculate` are edited in the
+  form builder** ([#830](https://github.com/sujanto-gaws/kelir/issues/830)).
+  This fixes the `v1.0.0` known limitation *A refused layout `conditional`
+  cannot be edited in the form builder*. Since
+  [#822](https://github.com/sujanto-gaws/kelir/issues/822) a publish can
+  refuse either, and the properties panel showed the refusal with no
+  expression to read or change: both were kept as loaded, so the way out was
+  the API. A panel, fieldset, columns or tabs now has *Conditional*, and a
+  heading, paragraph or alert *Calculate*, built visually as a field's are and
+  held to the same tiers; a refusal stands under the expression it names. A
+  divider draws no text and is offered no calculation, but one it was loaded
+  with is shown, so it can be removed. A button's `conditional` is still kept
+  as loaded.
+- **A number too large for JSON is no longer saved as `null` from the logic
+  builder's raw JSON box**
+  ([#861](https://github.com/sujanto-gaws/kelir/issues/861)). `JSON.parse`
+  reads `1e400` as `Infinity`, which `JSON.stringify` writes as `null`, so a
+  condition typed as `{"!": 1e400}` was stored as `{"!": null}`, which is true
+  where the rule meant false. The box now treats a value holding a non-finite
+  number, at any depth, as text that does not parse: it is marked invalid and
+  the expression keeps its last valid value, as the visual number input
+  already did.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening

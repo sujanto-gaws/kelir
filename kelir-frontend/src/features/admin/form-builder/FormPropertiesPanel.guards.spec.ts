@@ -283,7 +283,7 @@ describe('a text-bearing display with no text (JFSS §4.4)', () => {
       id: 'd',
       role: 'display',
       type: 'heading',
-      calculate: { cat: ['Order ', { var: 'quantity' }] },
+      calculate: { '+': [{ var: 'quantity' }, 1] },
     })
 
     expect(calculated.wrapper.find('[data-testid="content-missing-d"]').exists()).toBe(false)

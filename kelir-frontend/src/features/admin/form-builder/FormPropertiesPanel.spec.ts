@@ -6,7 +6,7 @@ import JsonLogicBuilder from '@/components/logic-builder/JsonLogicBuilder.vue'
 import type { LogicVariable } from '@/components/logic-builder/logicTree'
 import { jfssViolations } from '@/lib/testing/jfss-meta-schema'
 import type { ValidationDetail } from '@/types/api'
-import type { JfssAdvancedRule, JfssComponent } from '@/types/jfss'
+import type { JfssAdvancedRule, JfssComponent, JfssDisplayComponent } from '@/types/jfss'
 
 import { offeredEntries } from './builderRegistry'
 import FormPropertiesPanel from './FormPropertiesPanel.vue'
@@ -352,12 +352,9 @@ describe('FormPropertiesPanel', () => {
 
       const edits = await editEverything(node)
 
-      // Columns and tabs have nothing to edit; every other type has something.
-      if (type === 'columns' || type === 'tabs') {
-        expect(edits).toBe(0)
-      } else {
-        expect(edits).toBeGreaterThan(0)
-      }
+      // Every type has something to edit: columns and tabs, whose slots are
+      // edited on the canvas, have their `conditional` since #830.
+      expect(edits).toBeGreaterThan(0)
     },
   )
 
@@ -403,8 +400,11 @@ describe('FormPropertiesPanel', () => {
   const EXPRESSIONS: Record<string, { calculate: boolean; conditional: boolean }> = {
     data: { calculate: true, conditional: true },
     datagrid: { calculate: false, conditional: true },
-    layout: { calculate: false, conditional: false },
-    display: { calculate: false, conditional: true },
+    // #830: a layout's `conditional` and a display's `calculate` are offered;
+    // a divider, which draws no text, is offered no `calculate`.
+    layout: { calculate: false, conditional: true },
+    display: { calculate: true, conditional: true },
+    divider: { calculate: false, conditional: true },
     action: { calculate: false, conditional: false },
   }
 
@@ -426,7 +426,8 @@ describe('FormPropertiesPanel', () => {
       expect(wrapper.find('[data-testid="editor-node_1"]').exists(), entry.type).toBe(true)
       expect(offered, entry.type).toEqual(BODIES[entry.type])
 
-      const where = EXPRESSIONS[entry.type === 'datagrid' ? 'datagrid' : entry.role]
+      const where =
+        EXPRESSIONS[entry.type === 'datagrid' || entry.type === 'divider' ? entry.type : entry.role]
 
       expect(wrapper.find('[data-testid="calculate-node_1"]').exists(), entry.type).toBe(
         where.calculate,
@@ -1122,6 +1123,138 @@ describe('FormPropertiesPanel', () => {
       )
     })
 
+    // #830: a publish refuses a layout's `conditional.logic` and a display's
+    // `calculate` (#822), and the author must be able to read the expression it
+    // names and change it, not only its message.
+    describe('a layout’s conditional and a display’s calculate (#830)', () => {
+      const refusal = (property: string, message: string): ValidationDetail => ({
+        path: `definition.components.0.${property}`,
+        rule: 'expressionPath',
+        code: 'EXPRESSION_PATH_COMPUTED',
+        message,
+      })
+
+      it.each([
+        ['panel', { title: 'P', components: [] }],
+        ['fieldset', { title: 'F', components: [] }],
+        ['columns', { columns: [{ components: [] }] }],
+        ['tabs', { tabs: [{ title: 'T', components: [] }] }],
+      ])('offers a %s its conditional, in the conditional tier', (type, body) => {
+        const { wrapper } = harness({ id: 'n', role: 'layout', type, ...body } as JfssComponent)
+
+        expect(builderIn(wrapper, 'conditional-n').props('tier')).toBe('conditional')
+        expect(paths(builderIn(wrapper, 'conditional-n').props('variables'))).toEqual(paths(SCOPE))
+        // A layout has no value to calculate: the meta-schema refuses one.
+        expect(wrapper.find('[data-testid="calculate-n"]').exists()).toBe(false)
+      })
+
+      it('shows a refused layout condition, and it can be edited', async () => {
+        const computed = { var: { cat: ['quan', 'tity'] } }
+        const panel = {
+          id: 'n',
+          role: 'layout',
+          type: 'panel',
+          title: 'P',
+          conditional: { action: 'hide', logic: { '==': [computed, 1] } },
+          components: [],
+        } as JfssComponent
+        const message = 'this expression works out the path it reads'
+        const { wrapper, latest, count } = harness(panel, {
+          details: [refusal('conditional.logic', message)],
+        })
+
+        expect(count()).toBe(0)
+        expect(wrapper.find('[data-testid="conditional-error-n"]').text()).toBe(message)
+        expect(builderIn(wrapper, 'conditional-n').props('modelValue')).toEqual(
+          panel.conditional?.logic,
+        )
+        // The computed path is the operand the refusal is about, shown as written.
+        const operand = byLabel(wrapper, 'Conditional logic, operand 1')
+
+        expect(operand.text()).toContain('Advanced')
+        expect(JSON.parse((operand.get('textarea').element as HTMLTextAreaElement).value)).toEqual(
+          computed,
+        )
+
+        await operand.get('textarea').setValue('{"var": "quantity"}')
+
+        expect(latest()).toEqual({
+          ...panel,
+          conditional: { action: 'hide', logic: { '==': [{ var: 'quantity' }, 1] } },
+        })
+
+        await wrapper.find('[data-testid="conditional-action-n"]').setValue('show')
+
+        expect(latest()).toMatchObject({ conditional: { action: 'show' } })
+        expect(violations(latest())).toEqual([])
+
+        await byLabel(wrapper, 'Clear Conditional logic').trigger('click')
+
+        expect(latest()).toEqual({
+          id: 'n',
+          role: 'layout',
+          type: 'panel',
+          title: 'P',
+          components: [],
+        })
+      })
+
+      it('round-trips a display’s calculate, and shows its refusal there', async () => {
+        const heading = {
+          id: 'n',
+          role: 'display',
+          type: 'heading',
+          variant: 'h2',
+          calculate: { '+': [{ var: 'quantity' }, 1] },
+        } as JfssDisplayComponent
+        const message = 'the display’s calculate'
+        const { wrapper, latest, count } = harness(heading, {
+          details: [refusal('calculate', message)],
+        })
+
+        expect(count()).toBe(0)
+        expect(builderIn(wrapper, 'calculate-n').props('tier')).toBe('calculate')
+        expect(builderIn(wrapper, 'calculate-n').props('modelValue')).toEqual(heading.calculate)
+        expect(wrapper.find('[data-testid="calculate-error-n"]').text()).toBe(message)
+        expect(wrapper.find('[data-testid="content-missing-n"]').exists()).toBe(false)
+
+        await byLabel(wrapper, 'Calculate, operand 2: number').setValue('5')
+
+        expect(latest()).toEqual({ ...heading, calculate: { '+': [{ var: 'quantity' }, 5] } })
+        expect(violations(latest())).toEqual([])
+
+        await byLabel(wrapper, 'Clear Calculate').trigger('click')
+
+        // Left with neither text nor a calculation, the heading says so (JFSS §4.4).
+        expect(latest()).toEqual({ id: 'n', role: 'display', type: 'heading', variant: 'h2' })
+        expect(wrapper.find('[data-testid="content-missing-n"]').exists()).toBe(true)
+
+        await byLabel(wrapper, 'Calculate: kind').setValue('var')
+        await byLabel(wrapper, 'Calculate: variable').setValue('unit_price')
+
+        expect(latest()).toEqual({ ...heading, calculate: { var: 'unit_price' } })
+      })
+
+      it('offers a divider no calculate, which draws no text, unless one was loaded', () => {
+        const bare = harness({ id: 'n', role: 'display', type: 'divider' } as JfssComponent)
+
+        expect(bare.wrapper.find('[data-testid="calculate-n"]').exists()).toBe(false)
+        bare.wrapper.unmount()
+
+        // One stored by hand or by the API is shown, so it can be read and removed.
+        const loaded = harness({
+          id: 'n',
+          role: 'display',
+          type: 'divider',
+          calculate: { var: 'quantity' },
+        } as JfssComponent)
+
+        expect(builderIn(loaded.wrapper, 'calculate-n').props('modelValue')).toEqual({
+          var: 'quantity',
+        })
+      })
+    })
+
     it('keeps the last complete value while an operand is unfinished, and says so (AC7)', async () => {
       const calculate = { '+': [{ var: 'quantity' }, 1] }
       const { wrapper, latest, count } = harness(textField({ calculate }))
@@ -1253,20 +1386,22 @@ describe('FormPropertiesPanel', () => {
   // #822 AC9: a publish reads a `calculate` and a `conditional.logic` on every
   // role, and the panel offers neither on every role. What it does not offer has
   // no field to stand at, so the message is in the panel's list, and only there.
+  // Since #830 a layout's `conditional` and a display's `calculate` are offered,
+  // so their message stands at the field too; a button's `conditional` is not.
   it.each([
     [
       'a panel’s conditional',
       { id: 'n', role: 'layout', type: 'panel', title: 'P', components: [] },
       'conditional.logic',
       'conditional-error-n',
-      false,
+      true,
     ],
     [
       'a columns’ conditional',
       { id: 'n', role: 'layout', type: 'columns', columns: [{ components: [] }] },
       'conditional.logic',
       'conditional-error-n',
-      false,
+      true,
     ],
     [
       'a heading’s conditional',
@@ -1280,7 +1415,7 @@ describe('FormPropertiesPanel', () => {
       { id: 'n', role: 'display', type: 'heading', content: 'H' },
       'calculate',
       'calculate-error-n',
-      false,
+      true,
     ],
     [
       'a button’s conditional',

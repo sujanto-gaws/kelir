@@ -400,6 +400,76 @@ describe('JsonLogicBuilder', () => {
       expect(lastEmitted(wrapper)).toEqual({ and: [{ var: 'type' }, { in: ['c', ['a', 'b']] }] })
     })
 
+    // #861: `JSON.parse('1e400')` is `Infinity`, which `JSON.stringify` writes
+    // as `null`, so a rule typed with it was saved meaning something else
+    // (`{"!": null}` is true; `!` of a large number is false). A number JSON
+    // cannot hold, at any depth, is text that does not parse.
+    describe('a number JSON cannot hold is not parsed (#861)', () => {
+      const operand = 'Expression, operand 1'
+
+      it('as an operand', async () => {
+        const wrapper = mountBuilder({ '!': { var: 'a' } })
+
+        await byLabel(wrapper, `${operand}: kind`).setValue('json')
+
+        const box = byLabel(wrapper, operand).get('textarea')
+
+        await box.setValue('2')
+        expect(JSON.stringify(lastEmitted(wrapper))).toBe('{"!":2}')
+
+        const count = emitted(wrapper).length
+
+        for (const text of ['1e400', '-1e400']) {
+          await box.setValue(text)
+
+          expect(emitted(wrapper)).toHaveLength(count)
+          expect(isValid(wrapper)).toBe(false)
+          expect(box.attributes('aria-invalid')).toBe('true')
+          expect(byLabel(wrapper, operand).text()).toContain('Not valid JSON yet.')
+          expect((box.element as HTMLTextAreaElement).value).toBe(text)
+        }
+
+        await box.setValue('1e300')
+
+        expect(lastEmitted(wrapper)).toEqual({ '!': 1e300 })
+        expect(isValid(wrapper)).toBe(true)
+      })
+
+      it('as a nested array element', async () => {
+        const wrapper = mountBuilder({ '!': { min: [1, 2] } })
+        const box = byLabel(wrapper, operand).get('textarea')
+
+        for (const text of ['[1, 1e400]', '[1, [2, {"max": [3, -1e400]}]]']) {
+          await box.setValue(text)
+
+          expect(emitted(wrapper)).toEqual([])
+          expect(isValid(wrapper)).toBe(false)
+          expect(box.attributes('aria-invalid')).toBe('true')
+        }
+
+        await box.setValue('[1, [2, {"max": [3, -1e300]}]]')
+
+        expect(lastEmitted(wrapper)).toEqual({ '!': [[1, [2, { max: [3, -1e300] }]]] })
+      })
+
+      it('at the root', async () => {
+        const wrapper = mountBuilder({ min: [1, 2] })
+        const box = wrapper.get('textarea')
+
+        for (const text of ['1e400', '{"max": [1e400, 2]}']) {
+          await box.setValue(text)
+
+          expect(emitted(wrapper)).toEqual([])
+          expect(isValid(wrapper)).toBe(false)
+          expect(box.attributes('aria-invalid')).toBe('true')
+        }
+
+        await box.setValue('{"max": [1e308, 2]}')
+
+        expect(lastEmitted(wrapper)).toEqual({ max: [1e308, 2] })
+      })
+    })
+
     it('switches between JSON and the visual view without emitting', async () => {
       const wrapper = mountBuilder({ '===': [{ var: 'type' }, 'invoice'] })
 
