@@ -6,13 +6,13 @@
 // must never read as a log with nothing in it, so all three are held here.
 
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { portOf, refusals } from './guard.mjs'
-import { backgroundLoad, k6UserArgs, machineCapture } from './host.mjs'
+import { backgroundLoad, k6UserArgs, liveReaders, machineCapture } from './host.mjs'
 import {
   describe,
   nearestRank,
@@ -344,4 +344,140 @@ test('the background load is read on Linux with vmstat and ps, and a missing one
   const bare = linuxHost({ commands: { 'vmstat 1 5': undefined } })
 
   assert.match(backgroundLoad({ platform: 'linux', read: bare.read }), /vmstat: read nothing/)
+})
+
+// test-engineer's B20 campaign (plan 23 §4 gate 6): mutations the fix's own
+// tests let through, each seen red against the mutation and green against the fix.
+
+test('k6 runs as its image says where the user cannot be read (#1086 criterion 3)', () => {
+  const { getuid, getgid } = process
+
+  // A default parameter takes `undefined` as "not given", so the reader itself is removed.
+  process.getuid = undefined
+  process.getgid = undefined
+
+  try {
+    assert.deepEqual(k6UserArgs({ platform: 'linux' }), [])
+  } finally {
+    process.getuid = getuid
+    process.getgid = getgid
+  }
+})
+
+test('run.mjs passes the k6 user to k6\'s docker run, and records a void run VOID (#1086 criteria 1, 7)', () => {
+  // `run.mjs` runs on import, so its wiring is read from its text.
+  const source = readFileSync(new URL('./run.mjs', import.meta.url), 'utf8')
+  const k6Run = source.slice(source.indexOf("`${config.project}-k6`"), source.indexOf('K6_IMAGE,', source.indexOf("`${config.project}-k6`")))
+
+  assert.match(k6Run, /\.\.\.k6UserArgs\(\)/)
+  assert.match(source, /`\$\{directory\}\\t\$\{summary\.void \? 'VOID' : 'valid'\}\\n`/)
+})
+
+test('a run missing only one k6 output is void for that file alone (#1086 criterion 5)', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'kelir-load-'))
+
+  try {
+    writeFileSync(join(directory, 'run.json'), JSON.stringify(logRun))
+    writeFileSync(join(directory, 'backend.log'), PASSING_CONTROL.join('\n'))
+    writeFileSync(join(directory, 'k6-console.log'), '')
+
+    const reasons = summarize(directory).voidReasons.filter((reason) => reason.startsWith('k6 wrote no'))
+
+    assert.deepEqual(reasons, ['k6 wrote no k6-summary.json, and k6\'s own output says why'])
+  } finally {
+    rmSync(directory, { recursive: true })
+  }
+})
+
+/** Readers that answer as a Windows host with Docker Desktop does, and record what was asked. */
+function windowsReaders() {
+  const asked = []
+
+  return {
+    asked,
+    read: {
+      powershell: (command) => (asked.push(`powershell ${command}`), `ps:${command}`),
+      docker: (...args) => (asked.push(`docker ${args.join(' ')}`), `docker ${args[0]}`),
+      file: (path) => (asked.push(path), 'from a file'),
+      dir: (path) => (asked.push(path), ['AC']),
+      command: (command) => (asked.push(command), 'from a command'),
+    },
+  }
+}
+
+test('on Windows the machine keeps the keys and sources it had before #1089 (#1089 criterion 2)', () => {
+  const { read, asked } = windowsReaders()
+  const machine = machineCapture({ platform: 'win32', read, k6Image: 'k6@sha256:x' })
+
+  assert.equal(machine.cpu, 'ps:(Get-CimInstance Win32_Processor).Name')
+  assert.equal(machine.logicalCores, 'ps:(Get-CimInstance Win32_Processor).NumberOfLogicalProcessors')
+  assert.equal(machine.ramBytes, 'ps:(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory')
+  assert.equal(machine.osBuild, 'ps:$o = Get-CimInstance Win32_OperatingSystem; "$($o.Caption) $($o.Version)"')
+  assert.equal(machine.powerPlan, 'ps:powercfg /getactivescheme')
+  assert.match(machine.powerLine, /PowerLineStatus$/)
+  assert.equal(machine.dockerDesktop, 'docker version')
+  assert.match(machine.wslConfig, /\.wslconfig/)
+  assert.equal(machine.wslVersion, 'ps:wsl --version')
+  assert.equal(machine.wsl2Vm, 'docker info')
+  assert.equal(machine.dockerHost, undefined)
+  assert.deepEqual(machine.unread, [])
+
+  for (const key of ['capturedAt', 'cpu', 'logicalCores', 'ramBytes', 'osBuild', 'powerPlan', 'powerLine',
+    'dockerDesktop', 'dockerEngine', 'wsl2Vm', 'wslConfig', 'wslVersion', 'node', 'k6', 'generators']) {
+    assert.ok(key in machine, `Windows lost ${key}`)
+  }
+
+  assert.ok(!asked.some((question) => question.startsWith('/') || question === 'lscpu'), asked.join('\n'))
+})
+
+test('on Linux the Docker host is dockerHost, and there is no wsl2Vm (#1089 criterion 6)', () => {
+  const { read } = linuxHost()
+  const machine = machineCapture({ platform: 'linux', read })
+
+  assert.equal(machine.dockerHost, 'docker info')
+  assert.ok(!('wsl2Vm' in machine))
+})
+
+test('a mains supply that reads 0 is offline (#1089 criterion 1)', () => {
+  const { read } = linuxHost({ files: { '/sys/class/power_supply/AC/online': '0\n' } })
+
+  assert.equal(machineCapture({ platform: 'linux', read }).powerLine, 'AC offline')
+})
+
+test('a missing ps is written as read nothing, not thrown (#1089 criterion 5)', () => {
+  const { read } = linuxHost({ commands: { 'ps -eo pid,comm,pcpu,cputime --sort=-pcpu': undefined } })
+
+  assert.match(backgroundLoad({ platform: 'linux', read }), /ps: read nothing/)
+})
+
+test('a command that exits non-zero reads as nothing (#1089 criterion 5)', () => {
+  const failing = liveReaders.command(process.execPath, ['-e', 'process.stdout.write("half"); process.exit(3)'])
+
+  assert.equal(failing, undefined)
+  assert.equal(liveReaders.command(process.execPath, ['-e', 'process.stdout.write("whole")']), 'whole')
+})
+
+// Defects within #1089's criteria the fix leaves: red against the fix, held as
+// `todo` so the suite reads green until the builder fixes them.
+
+test('a Docker reading that comes back empty is null and named in unread (#1089 criterion 3)', {
+  todo: 'B20 gate 6 defect: dockerEngine and dockerHost/wsl2Vm are outside `unread`, so JSON drops them',
+}, () => {
+  const { read } = linuxHost()
+  const machine = machineCapture({ platform: 'linux', read: { ...read, docker: () => undefined } })
+  const kept = JSON.parse(JSON.stringify(machine))
+
+  assert.equal(kept.dockerEngine, null)
+  assert.equal(kept.dockerHost, null)
+  assert.ok(machine.unread.includes('dockerEngine') && machine.unread.includes('dockerHost'), machine.unread.join(', '))
+})
+
+test('a missing docker is written as read nothing in the background load (#1089 criterion 5)', {
+  todo: 'B20 gate 6 defect: docker stats that read nothing is written as the text "undefined"',
+}, () => {
+  const { read } = linuxHost()
+  const text = backgroundLoad({ platform: 'linux', read: { ...read, docker: () => undefined } })
+
+  assert.doesNotMatch(text, /undefined/)
+  assert.match(text, /docker stats: read nothing/)
 })

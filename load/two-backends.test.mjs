@@ -302,3 +302,133 @@ test('race reads RestartCount once both are ready and settled, and keeps the ERR
   assert.deepEqual(reading.errorLines, [[], [failure]])
   assert.equal(reading.startGapMs, 1_000)
 })
+
+// test-engineer's B20 campaign (plan 23 §4 gate 6): mutations the fix's own
+// tests let through, each seen red against the mutation and green against the fix.
+
+test('the serving role is made by the statement \\gexec runs, its password a literal (#1087 criterion 3)', () => {
+  const script = readFileSync(new URL('./seed/serving-role.sh', import.meta.url), 'utf8')
+
+  // `\gexec` in a comment, or `;` in its place, prints the CREATE ROLE and runs
+  // nothing, so the first start makes no role; `%s` or `%I` breaks the password.
+  assert.match(
+    script,
+    /^SELECT format\('CREATE ROLE kelir_app WITH LOGIN PASSWORD %L', :'app_password'\)\nWHERE NOT EXISTS \(SELECT FROM pg_roles WHERE rolname = 'kelir_app'\) \\gexec$/m,
+  )
+})
+
+/** A statement of `notification/repository.rs`, logged as sqlx logs it at trace. */
+function statementLogged(at, fn) {
+  const source = readFileSync(new URL('../kelir-backend/src/modules/notification/repository.rs', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf(`pub async fn ${fn}`))
+  const statement = body.slice(body.indexOf('r#"') + 3, body.indexOf('"#'))
+
+  return `${at} ${at} TRACE sqlx::query: db.statement=${JSON.stringify(`\n\n${statement}\n`)} rows_affected=1`
+}
+
+test('the claim is told from the sender\'s other statements on notifications (#1088 criterion 1)', () => {
+  const log = [
+    statementLogged('2026-12-08T10:00:00.250000000Z', 'claim_deliveries'),
+    statementLogged('2026-12-08T10:00:00.900000000Z', 'mark_delivered'),
+    statementLogged('2026-12-08T10:00:01.100000000Z', 'mark_all_read'),
+    statementLogged('2026-12-08T10:00:01.200000000Z', 'mark_read'),
+  ].join('\n')
+
+  assert.equal(lastClaimAt(log), Date.parse('2026-12-08T10:00:00.250Z'))
+})
+
+test('mail once fails on fewer mails than notifications, in every measured group (#1088 criterion 4)', () => {
+  const once = (count) => ({ notifications: count, mails: count })
+  const result = (rest = {}) => ({
+    startedTogether: once(64),
+    heldOnTheRelay: once(3),
+    afterOneRestarted: [once(4), once(4)],
+    control: { notifications: 1, mailsBefore: 1, mails: 2 },
+    ...rest,
+  })
+
+  assert.match(mailOnceFailures(result({ startedTogether: { notifications: 64, mails: 65 } })).join('\n'), /started together: 65 mails for 64 notifications/)
+  assert.match(mailOnceFailures(result({ startedTogether: { notifications: 64, mails: 63 } })).join('\n'), /started together: 63 mails/)
+  assert.match(mailOnceFailures(result({ afterOneRestarted: [once(4), { notifications: 4, mails: 0 }] })).join('\n'), /round 2: 0 mails/)
+  assert.equal(mailOnceFailures(result({ heldOnTheRelay: { notifications: 3, mails: 2 } })).length, 1)
+})
+
+test('a control that reads other than 2 fails, 3 as much as 1 (#1088 criterion 5)', () => {
+  const failures = mailOnceFailures({
+    startedTogether: { notifications: 1, mails: 1 },
+    heldOnTheRelay: { notifications: 1, mails: 1 },
+    afterOneRestarted: [],
+    control: { notifications: 1, mailsBefore: 1, mails: 3 },
+  })
+
+  assert.match(failures.join('\n'), /read 3 mails, not 2/)
+})
+
+test('restart returns the check\'s own result, and only after both listen (#1090 criteria 2, 3)', async () => {
+  const steps = []
+  let listen
+  const ops = {
+    keepLog: () => steps.push('keep log'),
+    scale: (count) => steps.push(`scale ${count}`),
+    bothListening: () => new Promise((done) => (listen = done)).then(() => steps.push('both listening')),
+  }
+  const restarted = oneBackendWhile(ops, async () => ({ pass: false, gapMs: 6_200 })).then((result) => {
+    steps.push('returned')
+
+    return result
+  })
+
+  await new Promise((done) => setImmediate(done))
+  assert.ok(!steps.includes('returned'), `restart returned before both listened: ${steps.join(', ')}`)
+  listen()
+  assert.deepEqual(await restarted, { pass: false, gapMs: 6_200 })
+  assert.deepEqual(steps.slice(-2), ['both listening', 'returned'])
+})
+
+/** A pair whose instance 2 exits as it starts and is started again: a new StartedAt, RestartCount 1. */
+function crashingPair({ ready = true } = {}) {
+  const steps = []
+  let exited = false
+  const container = (n) => ({
+    State: { StartedAt: n === 2 && exited ? '2026-12-08T10:00:09.000000000Z' : `2026-12-08T10:00:0${n}.000000000Z` },
+    RestartCount: n === 2 && exited ? 1 : 0,
+  })
+  const io = {
+    start: async () => steps.push('start'),
+    inspect: () => (steps.push('inspect'), [container(1), container(2)]),
+    listening: async (_, since) => ((exited = true), steps.push(`listening since ${since}`)),
+    ready: async () => (steps.push('ready'), ready),
+    settle: async () => steps.push('settle'),
+    logs: (_, since) => (steps.push(`logs since ${since}`), ['', '']),
+  }
+
+  return { steps, io }
+}
+
+const pairCtx = { psql: () => '1\n', config: { project: 'p' } }
+
+test('race reads the logs only after ready and settle, from the first start (#1091 criteria 1, 5)', async () => {
+  const { steps, io } = crashingPair()
+
+  await startPair(pairCtx, 'empty', io)
+
+  const logsAt = steps.findIndex((step) => step.startsWith('logs'))
+
+  assert.ok(logsAt > steps.indexOf('settle') && steps.indexOf('settle') > steps.indexOf('ready'), steps.join(', '))
+  assert.equal(steps[logsAt], 'logs since 2026-12-08T10:00:01.000000000Z')
+  assert.ok(steps.includes('listening since 2026-12-08T10:00:01.000000000Z'), steps.join(', '))
+})
+
+test('a round whose pair is not ready says so (#1091 criterion 4)', async () => {
+  const { io } = crashingPair({ ready: false })
+
+  assert.equal((await startPair(pairCtx, 'empty', io)).ready, false)
+})
+
+test('startGapMs is the first StartedAt\'s, not the restarted one\'s (#1091 criterion 6)', async () => {
+  const { io } = crashingPair()
+  const reading = await startPair(pairCtx, 'empty', io)
+
+  assert.deepEqual(reading.restarts, [0, 1])
+  assert.equal(reading.startGapMs, 1_000)
+})
