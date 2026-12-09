@@ -31,6 +31,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
 import { portOf, refusals } from './guard.mjs'
+import { backgroundLoad as hostBackgroundLoad, k6UserArgs, machineCapture } from './host.mjs'
 import { summarize } from './report.mjs'
 import { checkDataset, seedDataset } from './seed/seed.mjs'
 import { twoBackends } from './two-backends.mjs'
@@ -305,56 +306,9 @@ async function up() {
   console.log(`Seeded and counted: ${seeded.checked} counts match, ${seeded.detailIds} detail ids.`)
 }
 
-function machineCapture() {
-  // `wsl.exe` writes UTF-16, which reads as text with a NUL in every other place.
-  const powershell = (command) =>
-    spawnSync('powershell.exe', ['-NoProfile', '-Command', command], { encoding: 'utf8' })
-      .stdout?.replace(/\0/g, '')
-      .trim()
-  const docker = (...args) => spawnSync('docker', args, { encoding: 'utf8' }).stdout?.trim()
-  const vm = docker('info', '--format', '{{.NCPU}} cpus, {{.MemTotal}} bytes, kernel {{.KernelVersion}}, {{.OperatingSystem}}')
-
-  return {
-    capturedAt: new Date().toISOString(),
-    cpu: powershell('(Get-CimInstance Win32_Processor).Name'),
-    logicalCores: powershell('(Get-CimInstance Win32_Processor).NumberOfLogicalProcessors'),
-    ramBytes: powershell('(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory'),
-    osBuild: powershell('$o = Get-CimInstance Win32_OperatingSystem; "$($o.Caption) $($o.Version)"'),
-    powerPlan: powershell('powercfg /getactivescheme'),
-    powerLine: powershell(
-      'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus',
-    ),
-    dockerDesktop: docker('version', '--format', '{{.Server.Platform.Name}}'),
-    dockerEngine: docker('version', '--format', '{{.Server.Version}}'),
-    wsl2Vm: vm,
-    wslConfig: powershell('Get-Content "$env:USERPROFILE\\.wslconfig" -ErrorAction SilentlyContinue'),
-    wslVersion: powershell('wsl --version'),
-    node: process.version,
-    k6: K6_IMAGE,
-    generators: 'k6 in the Docker VM and Chromium on the host, both on this machine',
-  }
-}
-
 /** Background load, in the VM and on the host, named in the record (AC5). */
 function backgroundLoad(file) {
-  const stats = spawnSync(
-    'docker',
-    ['stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'],
-    { encoding: 'utf8' },
-  ).stdout
-  const host = spawnSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-Command',
-      `typeperf '\\Processor(_Total)\\% Processor Time' -sc 5 | Select-String '^"\\d';
-       Get-Process | Sort-Object CPU -Descending | Select-Object -First 8 Name,
-         @{n='cpuSeconds';e={[int]$_.CPU}} | Format-Table -AutoSize -HideTableHeaders`,
-    ],
-    { encoding: 'utf8' },
-  ).stdout
-
-  writeFileSync(file, `${stats}\nHost: five seconds of CPU, then the busiest processes\n${host}`)
+  writeFileSync(file, hostBackgroundLoad())
 }
 
 /** How far the Docker VM's clock is from this host's, in milliseconds. */
@@ -577,7 +531,7 @@ async function measure(mode) {
   const directory = join(state.runDirectory, `${mode}-${Date.now()}`)
 
   mkdirSync(directory, { recursive: true })
-  writeFileSync(join(directory, 'machine.json'), JSON.stringify(machineCapture(), null, 2))
+  writeFileSync(join(directory, 'machine.json'), JSON.stringify(machineCapture({ k6Image: K6_IMAGE }), null, 2))
   backgroundLoad(join(directory, 'background-before.tsv'))
 
   const offset = clockOffsetMs()
@@ -611,6 +565,7 @@ async function measure(mode) {
       '--rm',
       '--name',
       `${config.project}-k6`,
+      ...k6UserArgs(),
       '--network',
       `${config.project}_default`,
       '-v',

@@ -292,9 +292,15 @@ function perRequest(directory) {
   )
 }
 
+/** The k6 outputs a run directory lacks: k6 that could not write `/out` leaves none (#1086). */
+const K6_OUTPUTS = ['k6-console.log', 'k6-summary.json']
+
 export function summarize(directory) {
   const run = JSON.parse(readFileSync(join(directory, 'run.json'), 'utf8'))
-  const k6 = parseConsole(readFileSync(join(directory, 'k6-console.log'), 'utf8'))
+  const k6Missing = K6_OUTPUTS.filter((file) => !existsSync(join(directory, file)))
+  const k6 = parseConsole(
+    k6Missing.includes('k6-console.log') ? '' : readFileSync(join(directory, 'k6-console.log'), 'utf8'),
+  )
   const chromiumPath = join(directory, 'chromium.json')
   const chromium = existsSync(chromiumPath)
     ? JSON.parse(readFileSync(chromiumPath, 'utf8'))
@@ -325,7 +331,7 @@ export function summarize(directory) {
     detail: chromiumReading(chromium, 'detail'),
   }
 
-  const reasons = []
+  const reasons = k6Missing.map((file) => `k6 wrote no ${file}, and k6's own output says why`)
   const refusedInWindow = k6.refused.filter(({ at }) => at >= generatorStart && at < generatorEnd)
   const voiding = refusedInWindow.filter(({ status }) => VOIDING(status))
   const browserRefused = (chromium.refused ?? []).filter(

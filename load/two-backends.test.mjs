@@ -12,11 +12,20 @@ import {
   countOf,
   failoverFailures,
   isEven,
+  keptLogName,
+  lastClaimAt,
   levelCount,
   lockWaitMs,
+  mailOnceFailures,
+  mailOnceRecord,
+  oneBackendWhile,
+  pollGapMs,
+  raceSummary,
+  recreateDatabase,
   restartFailures,
   restartGap,
   splitFailures,
+  startPair,
 } from './two-backends.mjs'
 
 test('each bootstrap line reads as its own outcome, and "created" is not the deferred one', () => {
@@ -185,4 +194,300 @@ test('a restart fails past 5 s, on a backend never down, and on more than one ba
   assert.match(fails({ gap: { wentDown: true, readyAt: null, caddyAt: null, gapMs: null } }), /^the backend never reported ready/)
   assert.match(fails({ backends: 2 }), /2 backends were running/)
   assert.match(fails({ inUse: false }), /not serving/)
+})
+
+// The release run's findings on 2026-12-08 (#1087, #1088, #1090, #1091).
+
+test('race provisions the serving role again on each database it makes (#1087)', () => {
+  const calls = []
+
+  recreateDatabase({ config: { database: 'kelir_load_ab12cd34' }, compose: (...args) => calls.push(args.join(' ')) })
+
+  const created = calls.findIndex((call) => call.includes('CREATE DATABASE "kelir_load_ab12cd34"'))
+  const provisioned = calls.findIndex((call) => call.includes('/docker-entrypoint-initdb.d/serving-role.sh'))
+
+  assert.ok(created >= 0, calls.join('\n'))
+  assert.ok(provisioned > created, `the serving role is not provisioned after CREATE DATABASE:\n${calls.join('\n')}`)
+  assert.match(calls[provisioned], /POSTGRES_DB=kelir_load_ab12cd34/)
+})
+
+test('the serving-role script runs again on a cluster whose role already exists (#1087)', () => {
+  const script = readFileSync(new URL('./seed/serving-role.sh', import.meta.url), 'utf8')
+
+  // A role is the cluster's and outlives a dropped database: a bare CREATE ROLE
+  // stops the second run under ON_ERROR_STOP before any grant is made.
+  assert.doesNotMatch(script, /^CREATE ROLE/m)
+  assert.match(script, /WHERE NOT EXISTS \(SELECT FROM pg_roles WHERE rolname = 'kelir_app'\)/)
+  assert.match(script, /\\gexec/)
+})
+
+/** The sender's claim as the backend has it now, logged as sqlx logs it at trace. */
+function claimLogged(at) {
+  const source = readFileSync(new URL('../kelir-backend/src/modules/notification/repository.rs', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('pub async fn claim_deliveries'))
+  const statement = body.slice(body.indexOf('r#"') + 3, body.indexOf('"#'))
+
+  return `${at} ${at} TRACE sqlx::query: summary="WITH claimed AS ( …" db.statement=${JSON.stringify(`\n\n${statement}\n`)} rows_affected=0`
+}
+
+test('the mail-once check reads the claim the sender makes now (#1088)', () => {
+  const log = [
+    claimLogged('2026-12-08T10:00:00.250000000Z'),
+    '2026-12-08T10:00:01.000000000Z 2026-12-08T10:00:01Z  INFO kelir: listening',
+    claimLogged('2026-12-08T10:00:05.250000000Z'),
+  ].join('\n')
+
+  assert.equal(lastClaimAt(log), Date.parse('2026-12-08T10:00:05.250Z'))
+  assert.equal(lastClaimAt('2026-12-08T10:00:01.000000000Z INFO kelir: listening'), null)
+})
+
+test('mail once fails on a second mail, and on a control that does not read 2 (#1088)', () => {
+  const once = (count) => ({ notifications: count, mails: count })
+  const result = (rest = {}) => ({
+    startedTogether: once(64),
+    heldOnTheRelay: once(3),
+    afterOneRestarted: [once(4), once(4), once(4), once(4)],
+    control: { notifications: 1, mailsBefore: 1, mails: 2 },
+    ...rest,
+  })
+
+  assert.deepEqual(mailOnceFailures(result()), [])
+  assert.match(mailOnceFailures(result({ heldOnTheRelay: { notifications: 3, mails: 4 } })).join('\n'), /held on the relay: 4 mails for 3 notifications/)
+  assert.match(mailOnceFailures(result({ afterOneRestarted: [once(4), { notifications: 4, mails: 5 }] })).join('\n'), /round 2: 5 mails/)
+  assert.match(mailOnceFailures(result({ control: { notifications: 1, mailsBefore: 1, mails: 1 } })).join('\n'), /put back to PENDING read 1 mails, not 2/)
+  assert.match(mailOnceFailures(result({ control: undefined })).join('\n'), /no control/)
+})
+
+test('restart keeps instance 2\'s log, and leaves two backends even when it fails (#1090)', async () => {
+  const steps = []
+  const ops = {
+    keepLog: (n) => steps.push(`keep log ${n}`),
+    scale: (count) => steps.push(`scale ${count}`),
+    bothListening: async () => steps.push('both listening'),
+  }
+
+  await oneBackendWhile(ops, async () => steps.push('restart'))
+  assert.deepEqual(steps, ['keep log 2', 'scale 1', 'restart', 'scale 2', 'both listening'])
+
+  steps.length = 0
+  await assert.rejects(
+    oneBackendWhile(ops, async () => {
+      throw new Error('Caddy never answered')
+    }),
+    /Caddy never answered/,
+  )
+  assert.deepEqual(steps, ['keep log 2', 'scale 1', 'scale 2', 'both listening'])
+})
+
+test('race reads RestartCount once both are ready and settled, and keeps the ERROR lines (#1091)', async () => {
+  const steps = []
+  let exited = false
+  const container = (n) => ({
+    State: { StartedAt: `2026-12-08T10:00:0${n}.000000000Z` },
+    RestartCount: n === 2 && exited ? 1 : 0,
+  })
+  const failure = '2026-12-08T10:00:03.000000000Z 2026-12-08T10:00:03Z ERROR kelir: migration failed'
+  const io = {
+    start: async () => steps.push('start'),
+    inspect: () => (steps.push('inspect'), [container(1), container(2)]),
+    // Instance 2 exits while the pair starts, and its policy starts it again.
+    listening: async () => ((exited = true), steps.push('listening')),
+    ready: async () => (steps.push('ready'), true),
+    settle: async () => steps.push('settle'),
+    logs: () => ['2026-12-08T10:00:04.000000000Z 2026-12-08T10:00:04Z  INFO kelir: listening', `${failure}\nlistening`],
+  }
+  const reading = await startPair({ psql: () => '1\n', config: { project: 'p' } }, 'empty', io)
+
+  assert.deepEqual(reading.restarts, [0, 1])
+  assert.ok(steps.lastIndexOf('inspect') > steps.indexOf('settle'), steps.join(', '))
+  assert.ok(steps.indexOf('settle') > steps.indexOf('ready'), steps.join(', '))
+  assert.equal(reading.ready, true)
+  assert.deepEqual(reading.errors, [0, 1])
+  assert.deepEqual(reading.errorLines, [[], [failure]])
+  assert.equal(reading.startGapMs, 1_000)
+})
+
+// test-engineer's B20 campaign (plan 23 §4 gate 6): mutations the fix's own
+// tests let through, each seen red against the mutation and green against the fix.
+
+test('the serving role is made by the statement \\gexec runs, its password a literal (#1087 criterion 3)', () => {
+  const script = readFileSync(new URL('./seed/serving-role.sh', import.meta.url), 'utf8')
+
+  // `\gexec` in a comment, or `;` in its place, prints the CREATE ROLE and runs
+  // nothing, so the first start makes no role; `%s` or `%I` breaks the password.
+  assert.match(
+    script,
+    /^SELECT format\('CREATE ROLE kelir_app WITH LOGIN PASSWORD %L', :'app_password'\)\nWHERE NOT EXISTS \(SELECT FROM pg_roles WHERE rolname = 'kelir_app'\) \\gexec$/m,
+  )
+})
+
+/** A statement of `notification/repository.rs`, logged as sqlx logs it at trace. */
+function statementLogged(at, fn) {
+  const source = readFileSync(new URL('../kelir-backend/src/modules/notification/repository.rs', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf(`pub async fn ${fn}`))
+  const statement = body.slice(body.indexOf('r#"') + 3, body.indexOf('"#'))
+
+  return `${at} ${at} TRACE sqlx::query: db.statement=${JSON.stringify(`\n\n${statement}\n`)} rows_affected=1`
+}
+
+test('the claim is told from the sender\'s other statements on notifications (#1088 criterion 1)', () => {
+  const log = [
+    statementLogged('2026-12-08T10:00:00.250000000Z', 'claim_deliveries'),
+    statementLogged('2026-12-08T10:00:00.900000000Z', 'mark_delivered'),
+    statementLogged('2026-12-08T10:00:01.100000000Z', 'mark_all_read'),
+    statementLogged('2026-12-08T10:00:01.200000000Z', 'mark_read'),
+  ].join('\n')
+
+  assert.equal(lastClaimAt(log), Date.parse('2026-12-08T10:00:00.250Z'))
+})
+
+test('mail once fails on fewer mails than notifications, in every measured group (#1088 criterion 4)', () => {
+  const once = (count) => ({ notifications: count, mails: count })
+  const result = (rest = {}) => ({
+    startedTogether: once(64),
+    heldOnTheRelay: once(3),
+    afterOneRestarted: [once(4), once(4)],
+    control: { notifications: 1, mailsBefore: 1, mails: 2 },
+    ...rest,
+  })
+
+  assert.match(mailOnceFailures(result({ startedTogether: { notifications: 64, mails: 65 } })).join('\n'), /started together: 65 mails for 64 notifications/)
+  assert.match(mailOnceFailures(result({ startedTogether: { notifications: 64, mails: 63 } })).join('\n'), /started together: 63 mails/)
+  assert.match(mailOnceFailures(result({ afterOneRestarted: [once(4), { notifications: 4, mails: 0 }] })).join('\n'), /round 2: 0 mails/)
+  assert.equal(mailOnceFailures(result({ heldOnTheRelay: { notifications: 3, mails: 2 } })).length, 1)
+})
+
+test('a control that reads other than 2 fails, 3 as much as 1 (#1088 criterion 5)', () => {
+  const failures = mailOnceFailures({
+    startedTogether: { notifications: 1, mails: 1 },
+    heldOnTheRelay: { notifications: 1, mails: 1 },
+    afterOneRestarted: [],
+    control: { notifications: 1, mailsBefore: 1, mails: 3 },
+  })
+
+  assert.match(failures.join('\n'), /read 3 mails, not 2/)
+})
+
+test('restart returns the check\'s own result, and only after both listen (#1090 criteria 2, 3)', async () => {
+  const steps = []
+  let listen
+  const ops = {
+    keepLog: () => steps.push('keep log'),
+    scale: (count) => steps.push(`scale ${count}`),
+    bothListening: () => new Promise((done) => (listen = done)).then(() => steps.push('both listening')),
+  }
+  const restarted = oneBackendWhile(ops, async () => ({ pass: false, gapMs: 6_200 })).then((result) => {
+    steps.push('returned')
+
+    return result
+  })
+
+  await new Promise((done) => setImmediate(done))
+  assert.ok(!steps.includes('returned'), `restart returned before both listened: ${steps.join(', ')}`)
+  listen()
+  assert.deepEqual(await restarted, { pass: false, gapMs: 6_200 })
+  assert.deepEqual(steps.slice(-2), ['both listening', 'returned'])
+})
+
+/** A pair whose instance 2 exits as it starts and is started again: a new StartedAt, RestartCount 1. */
+function crashingPair({ ready = true } = {}) {
+  const steps = []
+  let exited = false
+  const container = (n) => ({
+    State: { StartedAt: n === 2 && exited ? '2026-12-08T10:00:09.000000000Z' : `2026-12-08T10:00:0${n}.000000000Z` },
+    RestartCount: n === 2 && exited ? 1 : 0,
+  })
+  const io = {
+    start: async () => steps.push('start'),
+    inspect: () => (steps.push('inspect'), [container(1), container(2)]),
+    listening: async (_, since) => ((exited = true), steps.push(`listening since ${since}`)),
+    ready: async () => (steps.push('ready'), ready),
+    settle: async () => steps.push('settle'),
+    logs: (_, since) => (steps.push(`logs since ${since}`), ['', '']),
+  }
+
+  return { steps, io }
+}
+
+const pairCtx = { psql: () => '1\n', config: { project: 'p' } }
+
+test('race reads the logs only after ready and settle, from the first start (#1091 criteria 1, 5)', async () => {
+  const { steps, io } = crashingPair()
+
+  await startPair(pairCtx, 'empty', io)
+
+  const logsAt = steps.findIndex((step) => step.startsWith('logs'))
+
+  assert.ok(logsAt > steps.indexOf('settle') && steps.indexOf('settle') > steps.indexOf('ready'), steps.join(', '))
+  assert.equal(steps[logsAt], 'logs since 2026-12-08T10:00:01.000000000Z')
+  assert.ok(steps.includes('listening since 2026-12-08T10:00:01.000000000Z'), steps.join(', '))
+})
+
+test('a round whose pair is not ready says so (#1091 criterion 4)', async () => {
+  const { io } = crashingPair({ ready: false })
+
+  assert.equal((await startPair(pairCtx, 'empty', io)).ready, false)
+})
+
+test('startGapMs is the first StartedAt\'s, not the restarted one\'s (#1091 criterion 6)', async () => {
+  const { io } = crashingPair()
+  const reading = await startPair(pairCtx, 'empty', io)
+
+  assert.deepEqual(reading.restarts, [0, 1])
+  assert.equal(reading.startGapMs, 1_000)
+})
+
+test('the poll gap is read when both instances have claimed, and is null when either has not (#1088 criterion 6)', () => {
+  const at = (time) => Date.parse(`2026-12-08T10:00:${time}Z`)
+
+  assert.equal(pollGapMs([at('00.250'), at('01.450')]), 1_200)
+  assert.equal(pollGapMs([at('04.900'), at('00.100')]), 200)
+  assert.equal(pollGapMs([at('00.000'), at('05.000')]), 0)
+  assert.equal(pollGapMs([null, at('01.450')]), null)
+  assert.equal(pollGapMs([at('00.250'), null]), null)
+  assert.equal(pollGapMs([null, null]), null)
+})
+
+test('mail once passes only when nothing fails, and keeps why (#1088 criterion 7)', () => {
+  const once = (count) => ({ notifications: count, mails: count })
+  const readings = (rest = {}) => ({
+    startedTogether: once(64),
+    heldOnTheRelay: once(3),
+    afterOneRestarted: [once(4), once(4), once(4), once(4)],
+    control: { notifications: 1, mailsBefore: 1, mails: 2 },
+    ...rest,
+  })
+  const passing = mailOnceRecord(readings())
+
+  assert.equal(passing.pass, true)
+  assert.deepEqual(passing.failures, [])
+  assert.deepEqual(passing.control, { notifications: 1, mailsBefore: 1, mails: 2 })
+
+  for (const failing of [
+    readings({ startedTogether: { notifications: 64, mails: 65 } }),
+    readings({ afterOneRestarted: [once(4), { notifications: 4, mails: 3 }] }),
+    readings({ control: { notifications: 1, mailsBefore: 1, mails: 1 } }),
+    readings({ control: undefined }),
+  ]) {
+    const record = mailOnceRecord(failing)
+
+    assert.equal(record.pass, false, JSON.stringify(failing))
+    assert.deepEqual(record.failures, mailOnceFailures(failing))
+    assert.ok(record.failures.length > 0 && record.failures.every((text) => typeof text === 'string'))
+  }
+})
+
+test('restart keeps instance 2\'s log as backend-2-<ts>.log (#1090 criterion 1)', () => {
+  assert.equal(keptLogName(2, 1_765_188_000_000), 'backend-2-1765188000000.log')
+  assert.equal(keptLogName(1, 7), 'backend-1-7.log')
+})
+
+test('race\'s last line counts the rounds not ready, and totals restarts and ERROR lines per instance (#1091 criterion 4)', () => {
+  const round = (ready, restarts, errors) => ({ ready, restarts, errors })
+
+  assert.deepEqual(
+    raceSummary([round(true, [0, 1], [0, 2]), round(false, [1, 0], [3, 0]), round(true, [0, 2], [0, 1]), round(false, [0, 0], [0, 0])]),
+    { starts: 4, notReady: 2, restarts: [1, 3], errorLines: [3, 3] },
+  )
+  assert.deepEqual(raceSummary([round(true, [0, 0], [0, 0])]), { starts: 1, notReady: 0, restarts: [0, 0], errorLines: [0, 0] })
 })

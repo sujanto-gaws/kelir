@@ -210,31 +210,61 @@ const linesAt = (log, level) => log.split('\n').filter((line) => new RegExp(`Z\\
 
 export const levelCount = (log, level) => linesAt(log, level).length
 
-/** From a stopped pair to both listening, read from their own logs and the tables. */
-async function startPair(ctx, kind) {
-  await Promise.all(
-    INSTANCES.map(
-      (n) => new Promise((done) => spawn('docker', ['start', name(ctx, n)]).on('close', done)),
+/**
+ * How long the pair is watched after both are ready, before `RestartCount` is
+ * read (#1091). A manual `docker start` sets it to 0, and a backend that exits
+ * as it starts is counted only when its policy starts it again: read at once,
+ * as `race` did before, it said `[0,0]` in rounds where a backend had exited.
+ */
+export const PAIR_SETTLE_MS = 5_000
+
+/** What `startPair` does to the pair, live; a test passes its own. */
+const livePair = {
+  start: (ctx) =>
+    Promise.all(
+      INSTANCES.map((n) => new Promise((done) => spawn('docker', ['start', name(ctx, n)]).on('close', done))),
     ),
-  )
+  inspect: (ctx) => INSTANCES.map((n) => JSON.parse(docker(['inspect', '-f', '{{json .}}', name(ctx, n)]).stdout)),
+  listening: (ctx, since) => bothListening(ctx, since),
+  ready: (ctx) =>
+    within(120, async () =>
+      (await Promise.all(INSTANCES.map((n) => readyInside(name(ctx, n))))).every((status) => status === 200),
+    ),
+  settle: () => pause(PAIR_SETTLE_MS),
+  logs: (ctx, since) => logs(ctx, since),
+}
 
-  const pair = INSTANCES.map((n) => JSON.parse(docker(['inspect', '-f', '{{json .}}', name(ctx, n)]).stdout))
-  const [first, second] = pair.map((container) => container.State.StartedAt).sort()
+/**
+ * From a stopped pair to both listening and ready, read from their own logs and
+ * the tables. The restarts and the logs are read once both are ready and have
+ * settled (#1091), and the `ERROR` lines are kept beside their count.
+ */
+export async function startPair(ctx, kind, io = livePair) {
+  await io.start(ctx)
 
-  await bothListening(ctx, first)
+  const [first, second] = io.inspect(ctx).map((container) => container.State.StartedAt).sort()
 
-  const texts = logs(ctx, first)
+  await io.listening(ctx, first)
+
+  const ready = await io.ready(ctx)
+
+  await io.settle()
+
+  const pair = io.inspect(ctx)
+  const texts = io.logs(ctx, first)
   const count = (statement) => Number(sql(ctx, `SELECT count(*) FROM ${statement}`))
 
   return {
     kind,
     startGapMs: Date.parse(second) - Date.parse(first),
+    ready,
     restarts: pair.map((container) => container.RestartCount),
     logBytes: texts.map((text) => text.length),
     bootstrap: texts.map(bootstrapOf),
     migrationLockWaitMs: texts.map(lockWaitMs),
     listening: texts.map((text) => countOf(text, 'listening')),
     errors: texts.map((text) => levelCount(text, 'ERROR')),
+    errorLines: texts.map((text) => linesAt(text, 'ERROR')),
     warnings: texts.map((text) => levelCount(text, 'WARN')),
     administrators: count(`users WHERE username = 'admin'`),
     createdAudited: count(`audit_events WHERE event_type = 'User.Created'`),
@@ -243,17 +273,29 @@ async function startPair(ctx, kind) {
   }
 }
 
-/** `n` cold starts, each on an empty database, then two on a migrated one. */
-async function race(ctx, [rounds = '12']) {
+/**
+ * The race's database, dropped and made again, empty, and its serving role's
+ * grants made again on it (#1087). Default privileges are kept per database,
+ * so without them both backends loop on `permission denied for table tenants`.
+ */
+export function recreateDatabase(ctx) {
   const server = ['exec', '-T', 'postgres', 'psql', '-U', 'kelir_load', '-d', 'postgres', '-qc']
   const database = ctx.config.database
+
+  ctx.compose(...server, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
+  ctx.compose(...server, `CREATE DATABASE "${database}" OWNER kelir_load`)
+  ctx.compose('exec', '-T', '-e', `POSTGRES_DB=${database}`, 'postgres',
+    'bash', '/docker-entrypoint-initdb.d/serving-role.sh')
+}
+
+/** `n` cold starts, each on an empty database, then two on a migrated one. */
+async function race(ctx, [rounds = '12']) {
   const results = []
   const start = async (kind) => {
     ctx.compose('stop', '-t', '1', 'backend')
 
     if (kind === 'empty') {
-      ctx.compose(...server, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`)
-      ctx.compose(...server, `CREATE DATABASE "${database}" OWNER kelir_load`)
+      recreateDatabase(ctx)
     }
 
     results.push(await startPair(ctx, kind))
@@ -268,7 +310,16 @@ async function race(ctx, [rounds = '12']) {
   await start('migrated')
   await start('migrated')
   writeFileSync(join(ctx.stack().runDirectory, 'race.json'), JSON.stringify(results, null, 2))
+  console.log(JSON.stringify(raceSummary(results)))
 }
+
+/** The race's last line: its starts, those not ready, and each instance's restart and `ERROR` totals (#1091). */
+export const raceSummary = (results) => ({
+  starts: results.length,
+  notReady: results.filter(({ ready }) => !ready).length,
+  restarts: INSTANCES.map((n) => results.reduce((sum, { restarts }) => sum + restarts[n - 1], 0)),
+  errorLines: INSTANCES.map((n) => results.reduce((sum, { errors }) => sum + errors[n - 1], 0)),
+})
 
 // ---------------------------------------------------------------------------
 // Who served what
@@ -810,42 +861,95 @@ async function lockout(ctx) {
 // What AC4 says of the notification sender, measured
 // ---------------------------------------------------------------------------
 
+/**
+ * Text only the sender's claim carries (`notification::repository::claim_deliveries`),
+ * as sqlx logs it at `trace`: the statement on one line, its newlines escaped.
+ * Before #853 the claim was a plain read, `SELECT n.id, n.tenant_id`, and that
+ * text is gone (#1088). `two-backends.test.mjs` reads it from the source.
+ */
+export const CLAIM_TEXT = 'UPDATE notifications n'
+
+/** When an instance's log last shows its sender claiming, in ms; null when it never does. */
+export function lastClaimAt(log) {
+  const line = log.split('\n').findLast((text) => text.includes(CLAIM_TEXT))
+
+  return line === undefined ? null : Date.parse(line.split(' ')[0])
+}
+
+/**
+ * How far apart two senders' polls are, in ms within the 5 s poll, from each
+ * one's last claim; null when either never claimed (#1088).
+ */
+export function pollGapMs([a, b]) {
+  if (a === null || b === null) {
+    return null
+  }
+
+  return Math.min(Math.abs(a - b) % 5000, 5000 - (Math.abs(a - b) % 5000))
+}
+
+/** Why mail once fails: a notification mailed other than once, or a control that did not read 2. */
+export function mailOnceFailures({ startedTogether, heldOnTheRelay, afterOneRestarted, control }) {
+  const measured = [
+    ['started together', startedTogether],
+    ['held on the relay', heldOnTheRelay],
+    ...afterOneRestarted.map((reading, index) => [`after one restarted, round ${index + 1}`, reading]),
+  ]
+  const failures = measured
+    .filter(([, { notifications, mails }]) => mails !== notifications)
+    .map(([label, { notifications, mails }]) => `${label}: ${mails} mails for ${notifications} notifications`)
+
+  if (!control) {
+    failures.push('no control was read, so a count of one proves nothing')
+  } else if (control.mails !== 2) {
+    failures.push(`the control: a notification put back to PENDING read ${control.mails} mails, not 2`)
+  }
+
+  return failures
+}
+
+/** Mail once's record: its readings, why it fails, and `pass` only when nothing does (#1088). */
+export function mailOnceRecord(readings) {
+  const failures = mailOnceFailures(readings)
+
+  return { pass: failures.length === 0, ...readings, failures }
+}
+
 /** One row, two senders: started together, held on the relay, and after one restarted. */
 async function mailOnce(ctx) {
   const mailpit = `${ctx.config.project}-mailpit-1`
   const mails = (tag) =>
     JSON.parse(docker(['exec', mailpit, 'wget', '-qO-', `http://127.0.0.1:8025/api/v1/search?query=${tag}&limit=1`]).stdout)
       .messages_count
-  const pollGapMs = () => {
-    const [a, b] = logs(ctx).map((log) =>
-      Date.parse(log.split('\n').findLast((line) => line.includes('SELECT n.id, n.tenant_id')).split(' ')[0]),
-    )
-
-    return Math.min(Math.abs(a - b) % 5000, 5000 - (Math.abs(a - b) % 5000))
-  }
-  const measure = async (count, hold = false) => {
-    const tag = `row4x${hex(4)}`
-    const pollGapBeforeMs = pollGapMs()
-
-    if (hold) {
-      docker(['pause', mailpit])
-    }
-
+  const pollGap = () => pollGapMs(logs(ctx).map(lastClaimAt))
+  const queue = (tag, count) =>
     sql(ctx, `INSERT INTO notifications (id, tenant_id, recipient_user_id, notification_type, title,
                 body, channel, status)
               SELECT gen_random_uuid(), u.tenant_id, u.id, 'TASK_ASSIGNED', '${tag} ' || n, '${tag}',
                 'IN_APP', 'PENDING'
               FROM users u, generate_series(1, ${count}) AS n WHERE u.username = 'load-user-009'`)
+  const delivered = async (tag) => {
+    await until('delivery', () =>
+      sql(ctx, `SELECT count(*) FROM notifications WHERE body = '${tag}' AND status = 'PENDING'`) === '0',
+    )
+    await pause(6_000)
+  }
+  const measure = async (count, hold = false) => {
+    const tag = `row4x${hex(4)}`
+    const pollGapBeforeMs = pollGap()
+
+    if (hold) {
+      docker(['pause', mailpit])
+    }
+
+    queue(tag, count)
 
     if (hold) {
       await pause(12_000)
       docker(['unpause', mailpit])
     }
 
-    await until('delivery', () =>
-      sql(ctx, `SELECT count(*) FROM notifications WHERE body = '${tag}' AND status = 'PENDING'`) === '0',
-    )
-    await pause(6_000)
+    await delivered(tag)
 
     return {
       notifications: count,
@@ -853,7 +957,7 @@ async function mailOnce(ctx) {
       attemptsLogged: Number(sql(ctx, `SELECT count(*) FROM notification_logs l JOIN notifications n
         ON n.id = l.notification_id WHERE n.body = '${tag}'`)),
       pollGapBeforeMs,
-      pollGapAfterMs: pollGapMs(),
+      pollGapAfterMs: pollGap(),
     }
   }
 
@@ -869,7 +973,24 @@ async function mailOnce(ctx) {
     afterOneRestarted.push(await measure(4))
   }
 
-  return { startedTogether, heldOnTheRelay, afterOneRestarted }
+  // The control: one notification, mailed, put back to PENDING and mailed again,
+  // has to count 2, or a count of one is the count's blindness and not the claim.
+  const tag = `row4c${hex(4)}`
+
+  queue(tag, 1)
+  await delivered(tag)
+
+  const mailsBefore = mails(tag)
+
+  sql(ctx, `UPDATE notifications SET status = 'PENDING', sent_at = NULL, lease_expires_at = NULL WHERE body = '${tag}'`)
+  await delivered(tag)
+
+  return mailOnceRecord({
+    startedTogether,
+    heldOnTheRelay,
+    afterOneRestarted,
+    control: { notifications: 1, mailsBefore, mails: mails(tag) },
+  })
 }
 
 async function cross(ctx) {
@@ -1332,13 +1453,45 @@ export function restartFailures({ inUse, backends, gap }) {
 }
 
 /**
+ * `body` on one backend, as shipped, and two again after, whether it passed or
+ * failed (#1090). Scaling to one removes instance 2, and its log with it, so
+ * the log is kept first: its `ERROR` count since `two up` is evidence.
+ */
+export async function oneBackendWhile(ops, body) {
+  ops.keepLog(2)
+  ops.scale(1)
+
+  try {
+    return await body()
+  } finally {
+    ops.scale(2)
+    await ops.bothListening()
+  }
+}
+
+/** The name instance `n`'s log is kept under in the run directory (#1090). */
+export const keptLogName = (n, at) => `backend-${n}-${at}.log`
+
+/**
  * #854 (c): the shipped shape, one backend, stopped for 3 s and started while
- * `deploy.sh`'s probe polls `/health/ready` through Caddy on `file`, and inside it. The
- * second backend is removed first, and stays removed.
+ * `deploy.sh`'s probe polls `/health/ready` through Caddy on `file`, and inside it.
+ * The second backend is removed first, its log kept as `backend-2-*.log`, and
+ * it is started again after, so `errors` can run next.
  */
 async function restart(ctx, [file]) {
-  ctx.compose('up', '-d', '--no-deps', '--no-recreate', '--scale', 'backend=1', 'backend')
+  const scale = (count) => ctx.compose('up', '-d', '--no-deps', '--no-recreate', '--scale', `backend=${count}`, 'backend')
 
+  await oneBackendWhile(
+    {
+      keepLog: (n) => writeFileSync(join(ctx.stack().runDirectory, keptLogName(n, Date.now())), logOf(name(ctx, n))),
+      scale,
+      bothListening: () => bothListening(ctx),
+    },
+    () => restartOne(ctx, file),
+  )
+}
+
+async function restartOne(ctx, file) {
   const running = docker(['ps', '--format', '{{.Names}}', '--filter', `label=com.docker.compose.project=${ctx.config.project}`,
     '--filter', 'label=com.docker.compose.service=backend']).stdout.split(/\s+/).filter(Boolean)
   const only = running[0]

@@ -10,6 +10,26 @@ a major version (release process §1).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The load test's harness runs unaided on a Linux host, and `two`'s steps
+  read what they claim** ([#1086](https://github.com/sujanto-gaws/kelir/issues/1086),
+  [#1087](https://github.com/sujanto-gaws/kelir/issues/1087),
+  [#1088](https://github.com/sujanto-gaws/kelir/issues/1088),
+  [#1089](https://github.com/sujanto-gaws/kelir/issues/1089),
+  [#1090](https://github.com/sujanto-gaws/kelir/issues/1090),
+  [#1091](https://github.com/sujanto-gaws/kelir/issues/1091)). Test tooling
+  only; no product code moves. On Linux k6 runs as the invoking user, so it
+  can write the run's directory, and a run k6 wrote nothing for is void and
+  names the missing file instead of throwing. `machine.json` and the
+  background files read Linux as well as Windows, and say plainly when they
+  read nothing. `two race` grants the serving role again on each database it
+  makes, and reads each start's restarts once both backends are ready and
+  settled, with the `ERROR` lines beside them. `two cross`'s mail count reads
+  the sender's claim as it is since #853 and carries a control that reads 2.
+  `two restart` keeps instance 2's log and leaves two backends, so
+  `two errors` can run next. `load/README.md` says so.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening

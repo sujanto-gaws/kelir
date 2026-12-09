@@ -1171,7 +1171,7 @@ jobs:
 
       - name: The harness's own tests
         working-directory: load
-        run: node --test two-backends.test.mjs
+        run: node --test harness.test.mjs two-backends.test.mjs
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
@@ -1229,7 +1229,8 @@ jobs:
 
       # #854 (c), the shipped shape: one backend restarted under the readiness
       # probe, Caddy's 200 within 5 s of the backend's own. These scale to one
-      # backend, so they come last; the control is the bare upstream before #854.
+      # backend and back to two (#1090), and come last; the control is the bare
+      # upstream before #854.
       - name: The control, one backend restarted behind the bare upstream
         if: ${{ !cancelled() && steps.up.outcome == 'success' }}
         working-directory: load
