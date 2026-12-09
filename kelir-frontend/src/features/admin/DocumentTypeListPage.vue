@@ -84,14 +84,34 @@ function startCreating(): void {
   isFormOpen.value = true
 }
 
+/**
+ * Counts the *Edit* reads sent, so only the latest one's answer is used (#814).
+ *
+ * **The last click wins, whatever order the reads return in.** Two quick clicks
+ * send two reads; without this, whichever landed last became `editing` while
+ * the dialog, already open on the other, kept the other's fields — and saved
+ * them to this one's id.
+ */
+let editRequest = 0
+
 async function startEditing(row: DocumentTypeSummary): Promise<void> {
   editingError.value = ''
+  editRequest += 1
+  const request = editRequest
 
   try {
-    editing.value = await getDocumentType(row.id)
+    const loaded = await getDocumentType(row.id)
+
+    if (request !== editRequest) {
+      return
+    }
+
+    editing.value = loaded
     isFormOpen.value = true
   } catch (failure) {
-    editingError.value = toApiError(failure).message
+    if (request === editRequest) {
+      editingError.value = toApiError(failure).message
+    }
   }
 }
 

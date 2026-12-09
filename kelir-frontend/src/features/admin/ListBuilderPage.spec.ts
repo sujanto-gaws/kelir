@@ -169,7 +169,7 @@ describe('ListBuilderPage', () => {
   it('shows the key the server could not resolve, rather than an empty table', async () => {
     renderResponse = {
       status: 422,
-      body: errorBody('VALIDATION_FAILED', 'This list cannot be drawn', [
+      body: errorBody('VALIDATION_ERROR', 'This list cannot be drawn', [
         {
           path: 'columns.1.columnKey',
           rule: 'columnKey',
@@ -205,7 +205,7 @@ describe('ListBuilderPage', () => {
   it('reports a list nothing binds as its own state', async () => {
     renderResponse = {
       status: 422,
-      body: errorBody('VALIDATION_FAILED', 'This list has no rows to show', [
+      body: errorBody('VALIDATION_ERROR', 'This list has no rows to show', [
         {
           path: 'listId',
           rule: 'binding',
@@ -598,7 +598,7 @@ describe('ListBuilderPage', () => {
       beforeEach(() => {
         renderResponse = {
           status: 422,
-          body: errorBody('VALIDATION_FAILED', 'This list cannot be drawn', [
+          body: errorBody('VALIDATION_ERROR', 'This list cannot be drawn', [
             {
               path: 'columns.1.columnKey',
               rule: 'columnKey',
@@ -697,6 +697,46 @@ describe('ListBuilderPage', () => {
         const sortBlock = wrapper.get('[data-testid="sort-key"]').element.parentElement
 
         expect(sortBlock?.textContent).toContain(SORT_NOT_RENDERABLE)
+        expect(list(wrapper).exists()).toBe(false)
+      })
+
+      // #871: `plan_sort` names the half it refuses, `defaultSort.0.key` or
+      // `defaultSort.0.dir`, and the bare path only for the entry count.
+      it('shows a render detail on the opening sort’s key under the sort key', async () => {
+        const UNKNOWN_KEY = 'documents cannot be ordered by `entityId`'
+
+        current = definition({ defaultSort: [{ key: 'entityId', dir: 'asc' }] })
+        renderResponse = cannotBeDrawn(
+          'defaultSort.0.key',
+          'defaultSort',
+          'SORT_NOT_RENDERABLE',
+          UNKNOWN_KEY,
+        )
+        const wrapper = await render()
+
+        const sortBlock = wrapper.get('[data-testid="sort-key"]').element.parentElement
+
+        expect(sortBlock?.textContent).toContain(UNKNOWN_KEY)
+        expect(wrapper.get('[data-testid="render-broken"]').text()).toContain(UNKNOWN_KEY)
+        expect(list(wrapper).exists()).toBe(false)
+      })
+
+      it('shows a render detail on the opening sort’s direction under the direction', async () => {
+        const UNKNOWN_DIRECTION = 'a sort direction is `asc` or `desc`, not `sideways`'
+
+        current = definition({ defaultSort: [{ key: 'title', dir: 'sideways' }] })
+        renderResponse = cannotBeDrawn(
+          'defaultSort.0.dir',
+          'defaultSort',
+          'SORT_NOT_RENDERABLE',
+          UNKNOWN_DIRECTION,
+        )
+        const wrapper = await render()
+
+        const directionBlock = wrapper.get('[data-testid="sort-dir"]').element.parentElement
+
+        expect(directionBlock?.textContent).toContain(UNKNOWN_DIRECTION)
+        expect(wrapper.get('[data-testid="render-broken"]').text()).toContain(UNKNOWN_DIRECTION)
         expect(list(wrapper).exists()).toBe(false)
       })
 

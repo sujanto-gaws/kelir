@@ -80,12 +80,24 @@ function messageFor(path: string): string | undefined {
   return createFieldErrors.value[path]
 }
 
+/**
+ * Why the builder did not open for a list that was created (#870).
+ *
+ * **On the page, not in the dialog.** The dialog has closed by the time the
+ * navigation fails, so a message written into it reached nobody, and reopening
+ * it cleared the message. The list does exist, so this says so.
+ */
+const openError = ref('')
+
 async function create(): Promise<void> {
   isSaving.value = true
   resetCreate()
+  openError.value = ''
+
+  let created: ListSummary
 
   try {
-    const created = await createList({
+    created = await createList({
       listKey: listKey.value.trim(),
       title: title.value.trim(),
       // **One column, because a list with none is refused at render.**
@@ -96,13 +108,22 @@ async function create(): Promise<void> {
       columns: [{ columnKey: 'title', label: 'Title', isSortable: true }],
       filters: [],
     })
-
-    isCreateOpen.value = false
-    await router.push({ name: 'admin-list-builder', params: { id: created.id } })
   } catch (failure) {
     reportCreate(toApiError(failure))
+    return
   } finally {
     isSaving.value = false
+  }
+
+  isCreateOpen.value = false
+
+  // Outside the create's `try`: a failure here is not a refusal of the list,
+  // which is already stored, and its dialog is closed.
+  try {
+    await router.push({ name: 'admin-list-builder', params: { id: created.id } })
+  } catch (failure) {
+    openError.value = `${created.listKey} was created, but the list builder could not be opened (${toApiError(failure).message}). Open it from the table below.`
+    await lists.refresh()
   }
 }
 
@@ -155,6 +176,10 @@ onMounted(() => {
 
       <Button v-if="canCreate" data-testid="new-list" @click="startCreating">New list</Button>
     </div>
+
+    <Alert v-if="openError" variant="destructive" data-testid="list-open-error">
+      {{ openError }}
+    </Alert>
 
     <Alert v-if="lists.error.value" variant="destructive" data-testid="lists-error">
       {{ lists.error.value }}

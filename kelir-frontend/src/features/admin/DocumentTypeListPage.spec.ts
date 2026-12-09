@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import DocumentTypeListPage from './DocumentTypeListPage.vue'
+import { apiClient } from '@/api/client'
 import {
   errorBody,
   installFakeBackend,
@@ -299,6 +300,118 @@ describe('DocumentTypeListPage', () => {
       '/document-types/0199a1a0-0000-7000-8000-0000000000t1',
     )
     expect(wrapper.find('[data-testid="document-type-dialog"]').exists()).toBe(true)
+  })
+
+  // -- Two Edit clicks before the first read returns (#814) ----------------
+
+  /**
+   * **The dialog's fields and its `PUT` must name the same type.** The dialog
+   * stays mounted and is reopened per type, so a second *Edit* whose read lands
+   * while the first one's dialog is open used to change `editing` without the
+   * fields following it: A's fields went to B's id.
+   *
+   * Each read is held until the test lets it go, in the order the test names,
+   * so both orders a slow network can produce are covered.
+   */
+  describe('two Edit clicks before the first read returns (#814)', () => {
+    const FIRST = summary({
+      id: '0199a1a0-0000-7000-8000-0000000000a1',
+      typeCode: 'FIRST_TYPE',
+      name: 'First type',
+    })
+    const SECOND = summary({
+      id: '0199a1a0-0000-7000-8000-0000000000b2',
+      typeCode: 'SECOND_TYPE',
+      name: 'Second type',
+    })
+
+    function full(row: ReturnType<typeof summary>) {
+      return {
+        ...row,
+        description: null,
+        listId: null,
+        defaultSecurityLevel: 'INTERNAL',
+        retentionPolicyId: null,
+        targetEntityType: null,
+        workflows: [],
+      }
+    }
+
+    /** Releases the held read of one type, by its id. */
+    let release: Map<string, () => void>
+
+    beforeEach(() => {
+      rows = [FIRST, SECOND]
+      release = new Map()
+
+      const inner = apiClient.defaults.adapter as (config: unknown) => Promise<unknown>
+
+      // Held in front of the fake backend, which answers at once: only a
+      // detail read waits, and only until the test releases it.
+      apiClient.defaults.adapter = (config) => {
+        const match = /\/document-types\/([^/]+)$/.exec(config.url ?? '')
+
+        if (config.method === 'get' && match) {
+          const id = match[1] as string
+          const row = id === FIRST.id ? FIRST : SECOND
+
+          return new Promise((resolve) => {
+            release.set(id, () => {
+              detail = { status: 200, body: { success: true, data: full(row) } }
+              resolve(inner(config))
+            })
+          }) as never
+        }
+
+        return inner(config) as never
+      }
+    })
+
+    async function settle(): Promise<void> {
+      for (let round = 0; round < 5; round += 1) {
+        await flushPromises()
+      }
+    }
+
+    async function editBothThenRelease(order: string[]): Promise<VueWrapper> {
+      const wrapper = await render()
+
+      await wrapper.get('[data-testid="edit-FIRST_TYPE"]').trigger('click')
+      await wrapper.get('[data-testid="edit-SECOND_TYPE"]').trigger('click')
+      await settle()
+
+      for (const id of order) {
+        release.get(id)?.()
+        await settle()
+      }
+
+      return wrapper
+    }
+
+    async function putUrlAfterSaving(wrapper: VueWrapper): Promise<string | undefined> {
+      await wrapper.get('form').trigger('submit')
+      await settle()
+
+      return backend.requests.find((request) => request.method === 'put')?.url
+    }
+
+    function shownName(wrapper: VueWrapper): string {
+      return (wrapper.get('[data-testid="type-name"]').element as HTMLInputElement).value
+    }
+
+    it('shows and saves the type clicked last when its read lands last', async () => {
+      const wrapper = await editBothThenRelease([FIRST.id, SECOND.id])
+
+      expect(shownName(wrapper)).toBe('Second type')
+      expect(await putUrlAfterSaving(wrapper)).toBe(`/document-types/${SECOND.id}`)
+    })
+
+    it('shows and saves the type clicked last when its read lands first', async () => {
+      const wrapper = await editBothThenRelease([SECOND.id, FIRST.id])
+
+      expect(shownName(wrapper)).toBe('Second type')
+      expect(await putUrlAfterSaving(wrapper)).toBe(`/document-types/${SECOND.id}`)
+    })
   })
 
   it('shows the refusal rather than opening a dialog it could not fill', async () => {

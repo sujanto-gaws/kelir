@@ -470,6 +470,34 @@ describe('DocumentTypeFormDialog choosers', () => {
     expect(optionsOf(wrapper, 'type-workflow')).not.toContain('Retired approval (r2, deprecated)')
   })
 
+  /**
+   * **Handed another type while open, the dialog shows that type** (#814): its
+   * `PUT` goes to `editing.id`, so fields left from the first would be written
+   * to the second.
+   */
+  it('refills from another type handed over while it is open, and saves to it', async () => {
+    replaceBackend(acceptingPut)
+    const wrapper = await open(boundType(wantedFlow.id))
+    await flushPromises()
+
+    await wrapper.setProps({
+      editing: { ...boundType(wantedFlow.id), id: 't-2', typeCode: 'ORD', name: 'Order' },
+    })
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="type-name"]').element as HTMLInputElement).value).toBe(
+      'Order',
+    )
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(backend.requests.find((request) => request.method === 'put')?.url).toBe(
+      '/document-types/t-2',
+    )
+    expect(putBody()?.name).toBe('Order')
+  })
+
   it('shows the first of two bindings, in the order the server gave them', async () => {
     const wrapper = await open({
       ...boundType(retiredFlow.id),

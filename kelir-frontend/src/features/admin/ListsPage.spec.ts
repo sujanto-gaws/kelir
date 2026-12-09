@@ -327,6 +327,33 @@ describe('ListsPage create form: where a refusal is shown (#641)', () => {
     expect(router.currentRoute.value.name).toBe('admin-list-builder')
   })
 
+  /**
+   * **A navigation that fails after the list was created is said on the page**
+   * (#870). The dialog is closed by then, so a message written into it reached
+   * nobody; the list exists, and the page is where the person is left.
+   */
+  it('says on the page that the list exists when the builder cannot be opened', async () => {
+    router.beforeEach((to) => {
+      if (to.name === 'admin-list-builder') {
+        throw new Error('Failed to fetch dynamically imported module')
+      }
+    })
+    const wrapper = await render()
+
+    await create(wrapper)
+    await flushPromises()
+
+    expect(backend.requests.some((request) => request.method === 'post')).toBe(true)
+    expect(router.currentRoute.value.name).toBe('admin-lists')
+    expect(wrapper.find('[data-testid="list-create-dialog"]').exists()).toBe(false)
+
+    const alert = wrapper.find('[data-testid="list-open-error"]')
+
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('purchase_requisitions')
+    expect(alert.text()).toContain('Failed to fetch dynamically imported module')
+  })
+
   // test-engineer, #641 AC10. The case above clears through the second
   // refusal's own report; this holds the answer back, so it is Create itself
   // that clears. Without it the last refusal stays beside "Creating…" until
