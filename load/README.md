@@ -184,7 +184,7 @@ The numbers carry these, and any record of them should too.
 
 - **The database** is a container in the compose project, not PostgreSQL native on the host. It is one Docker bridge hop away in both cases, and shares the machine's cores in both. It runs on the image's default settings. It has no published port.
 - **Plain HTTP on HTTP/1.1.** Caddy serves `:80`, because a certificate cannot be issued for an address, so no TLS handshake is paid and Chromium's six-connection limit applies.
-- **k6 reaches Caddy on the compose network**, so the scenario's reading has no Docker Desktop port forward in it. Chromium's does, as it reaches the published port from Windows.
+- **k6 reaches Caddy on the compose network**, so the scenario's reading has no Docker Desktop port forward in it. Chromium's does on Docker Desktop, as it reaches the published port from Windows. On a Linux host Chromium reaches the published port through Docker's own NAT, with no VM forward.
 - **The attachments are rows, with no objects behind them.** No view downloads one.
 - **Everything shares one machine**: the stack, the database, k6 and Chromium. A deployment does not have the last two.
 
