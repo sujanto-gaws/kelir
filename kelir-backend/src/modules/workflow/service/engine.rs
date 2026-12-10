@@ -207,7 +207,7 @@ impl EvaluationContext {
 
     /// This context as an `AUTO` edge out of `state` reads it: `document.status`
     /// is `state`'s `mapsToDocumentStatus`, and the rest is unchanged ([#758],
-    /// the product owner's ruling of 2026-12-10).
+    /// the product owner's ruling of 2026-12-10, recorded on the issue).
     ///
     /// **Per hop**, so the second step of a chain reads the status of the state
     /// it leaves and not the first step's. The context a decision builds holds
@@ -1802,8 +1802,8 @@ async fn write_variables(
 /// The rows [`write_variables`] stores, as `(key, dataType, value)`.
 ///
 /// **A value its `dataType` cannot hold leaves the variable unset** ([#824],
-/// the product owner's ruling of 2026-12-10), as a `source` that cannot be
-/// evaluated does. An object into a `STRING`, or the `null` of a form field
+/// the product owner's ruling of 2026-12-10, recorded on the issue), as a
+/// `source` that cannot be evaluated does. An object into a `STRING`, or the `null` of a form field
 /// left empty into a `NUMBER`, refused the whole submit as
 /// `WRONG_VARIABLE_TYPE`, which is D-24's failure on somebody who did nothing
 /// wrong; no publish check can see a `null` coming. The variable is skipped,

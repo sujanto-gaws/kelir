@@ -805,7 +805,7 @@ async fn an_automatic_edge_is_chosen_by_its_condition() {
 // | `current_status` and `target_status` swapped | AC1, AC2: 422 |
 // | the target's status only when it `is_final`, its code otherwise | AC2: 422 |
 // | the call to `run_transition_guards` removed | ten: AC1, AC2 and AC3 on the hook log, and `a_guard_runs_and_the_execution_is_logged` with six more that read a guard's run or refusal |
-// | the swap above, with AC2's first state at `PENDING_APPROVAL` (a test mutation) | AC1 only. **AC2 stays green**: ~~a guard's `currentStatus` is the status the decision started from, so that fixture cannot tell the two fields apart, and AC2's first state is `IN_REVIEW` for it~~ a guard's `currentStatus` was then the status the decision started from, so that fixture could not tell the two fields apart. Since #758 it is the source state's, `STAMPING`'s `IN_REVIEW`, whatever the first state is (struck and restated 2026-12-10) |
+// | the swap above, with AC2's first state at `PENDING_APPROVAL` (a test mutation) | AC1 only, when it was run; ~~**AC2 stays green**~~ AC2 is red too since #758 (struck and restated 2026-12-10): ~~a guard's `currentStatus` is the status the decision started from, so that fixture cannot tell the two fields apart, and AC2's first state is `IN_REVIEW` for it~~ a guard's `currentStatus` was then the status the decision started from, so that fixture could not tell the two fields apart. Since #758 it is the source state's, `STAMPING`'s `IN_REVIEW`, whatever the first state is (struck and restated 2026-12-10) |
 //
 // # The independent campaign, 2026-10-21
 //
