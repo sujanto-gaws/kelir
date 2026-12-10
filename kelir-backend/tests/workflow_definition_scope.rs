@@ -167,6 +167,7 @@ async fn reviewer(app: &TestApp, username: &str) -> String {
             "workflow:task:execute",
             "workflow:instance:read",
             "document:read",
+            "reporting:dashboard:read",
         ],
     )
     .await;
@@ -336,4 +337,277 @@ async fn a_definition_in_another_tenant_is_not_executed() {
         state, "REVIEW",
         "the instance moved on rules belonging to another tenant"
     );
+}
+
+// ---------------------------------------------------------------------------
+// #918: a read joining another tenant's row withholds the row
+// ---------------------------------------------------------------------------
+
+/// What the foreign definition is renamed to, so a body carrying it is seen.
+const FOREIGN_NAME: &str = "Foreign tenant review";
+const FOREIGN_KEY: &str = "wf_foreign_tenant";
+
+/// A submitted document, its open task held by `scope-holder`, and its
+/// instance, on a definition of the caller's own tenant.
+struct Submitted {
+    app: TestApp,
+    token: String,
+    holder: String,
+    holder_id: Uuid,
+    workflow: Uuid,
+    document: Uuid,
+    instance: Uuid,
+    task: Uuid,
+}
+
+async fn submitted(key: &str, code: &str) -> Submitted {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let holder = reviewer(&app, "scope-holder").await;
+    let holder_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM users WHERE username = 'scope-holder'")
+            .fetch_one(&app.pool)
+            .await
+            .expect("read the holder");
+
+    let workflow = published_workflow(&app, &token, key).await;
+    let type_id = document_type(&app, &token, code, workflow).await;
+    let created = app
+        .post(
+            "/api/v1/documents",
+            Some(&token),
+            json!({ "documentTypeId": type_id, "title": "Two standing desks",
+                    "formData": { "amount": 250 } }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let document = id_of(&created.body["data"]);
+
+    let submission = format!("/api/v1/documents/{document}/submission");
+    let sent = app
+        .send(Method::POST, &submission, Some(&token), None)
+        .await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+
+    let (instance, task): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT workflow_instance_id, id FROM workflow_tasks WHERE document_id = $1",
+    )
+    .bind(document)
+    .fetch_one(&app.pool)
+    .await
+    .expect("read the open task");
+
+    Submitted {
+        app,
+        token,
+        holder,
+        holder_id,
+        workflow,
+        document,
+        instance,
+        task,
+    }
+}
+
+impl Submitted {
+    /// Points the instance at a copy of its definition in another tenant,
+    /// with a name, key and version of its own (`key` may be the caller's).
+    async fn pin_to_another_tenant(&self, key: &str) {
+        let other = fixtures::create_tenant(&self.app.pool, "SCOPE-OTHER", "Another").await;
+        let planted = planted_in_another_tenant(&self.app, self.workflow, other).await;
+
+        sqlx::query(
+            "UPDATE workflow_definitions SET name = $2, workflow_key = $3, version = 7 \
+             WHERE id = $1",
+        )
+        .bind(planted)
+        .bind(FOREIGN_NAME)
+        .bind(key)
+        .execute(&self.app.pool)
+        .await
+        .expect("rename the foreign definition");
+
+        sqlx::query("UPDATE workflow_instances SET workflow_definition_id = $1 WHERE id = $2")
+            .bind(planted)
+            .bind(self.instance)
+            .execute(&self.app.pool)
+            .await
+            .expect("pin the instance to the foreign definition");
+    }
+
+    /// The task ids of the holder's inbox under `scope`, and the dashboard's
+    /// `tasksWaiting`, each body having been checked for the foreign names.
+    async fn inbox(&self, scope: &str) -> (Vec<String>, Value) {
+        let listed = self.get(&format!("/api/v1/tasks?scope={scope}")).await;
+        let summary = self.get("/api/v1/dashboard/summary").await;
+        let ids = listed["data"].as_array().expect("a list").iter();
+
+        (
+            ids.map(|task| task["id"].as_str().unwrap_or_default().to_owned())
+                .collect(),
+            summary["data"]["tasksWaiting"].clone(),
+        )
+    }
+
+    async fn get(&self, uri: &str) -> Value {
+        let response = self.app.get(uri, Some(&self.holder)).await;
+        assert_eq!(response.status, StatusCode::OK, "{uri}: {}", response.body);
+        assert_names_nothing_foreign(&response.body);
+        response.body
+    }
+}
+
+fn assert_names_nothing_foreign(body: &Value) {
+    let raw = body.to_string();
+    assert!(
+        !raw.contains(FOREIGN_NAME),
+        "the foreign name was served: {raw}"
+    );
+    assert!(
+        !raw.contains(FOREIGN_KEY),
+        "the foreign key was served: {raw}"
+    );
+}
+
+fn assert_not_found(response: &common::TestResponse, resource: &str) {
+    assert_eq!(response.status, StatusCode::NOT_FOUND, "{}", response.body);
+    assert_eq!(response.body["error"]["code"], "NOT_FOUND");
+    assert_eq!(
+        response.body["error"]["message"],
+        format!("{resource} not found")
+    );
+    assert_names_nothing_foreign(&response.body);
+}
+
+/// **#918 AC1, AC2: the inbox withholds a task whose instance runs another
+/// tenant's definition**, under every scope, from the list, its `matching`
+/// count (the dashboard's `tasksWaiting`) and the detail, which answers 404
+/// `Task`. The task is first shown, so the absence is the predicate's.
+///
+/// **Seen red** on main: the list served the task under the foreign name,
+/// `tasksWaiting` was 1, and the detail answered 200.
+#[tokio::test]
+async fn a_task_on_another_tenants_definition_is_withheld_from_the_inbox() {
+    let s = submitted("wf_scope_inbox", "PR_SCOPE_INBOX").await;
+    let task = s.task.to_string();
+
+    assert_eq!(s.inbox("open").await, (vec![task.clone()], json!(1)));
+
+    s.pin_to_another_tenant(FOREIGN_KEY).await;
+
+    for scope in ["open", "all", "overdue"] {
+        assert_eq!(s.inbox(scope).await, (vec![], json!(0)), "{scope}");
+    }
+    let detail = s
+        .app
+        .get(&format!("/api/v1/tasks/{task}"), Some(&s.holder))
+        .await;
+    assert_not_found(&detail, "Task");
+
+    // Finished, the task is still withheld.
+    sqlx::query(
+        "UPDATE workflow_tasks SET status = 'COMPLETED', completed_at = now() WHERE id = $1",
+    )
+    .bind(s.task)
+    .execute(&s.app.pool)
+    .await
+    .expect("complete the task");
+    for scope in ["completed", "all"] {
+        assert_eq!(s.inbox(scope).await, (vec![], json!(0)), "{scope}");
+    }
+}
+
+/// **#918 AC3, AC4: an instance on another tenant's definition is not read**:
+/// `GET /workflow/instances/{id}` and `GET /documents/{id}/workflow` answer
+/// 404 `Workflow instance` and name nothing of it, here with the foreign
+/// definition sharing the caller's `workflowKey`. On the caller's own
+/// definition both serve its name, key and version.
+///
+/// **Seen red** on main: both answered 200 with the foreign name and 7.
+#[tokio::test]
+async fn an_instance_on_another_tenants_definition_is_not_read() {
+    let s = submitted("wf_scope_read", "PR_SCOPE_READ").await;
+    let reads = [
+        format!("/api/v1/workflow/instances/{}", s.instance),
+        format!("/api/v1/documents/{}/workflow", s.document),
+    ];
+
+    for uri in &reads {
+        let read = s.app.get(uri, Some(&s.token)).await;
+        assert_eq!(read.status, StatusCode::OK, "{uri}: {}", read.body);
+        let data = &read.body["data"];
+        let instance = if data["instance"].is_object() {
+            &data["instance"]
+        } else {
+            data
+        };
+        assert_eq!(instance["workflowName"], "Review", "{uri}");
+        assert_eq!(instance["workflowKey"], "wf_scope_read", "{uri}");
+        assert_eq!(instance["definitionVersion"], 1, "{uri}");
+    }
+
+    s.pin_to_another_tenant("wf_scope_read").await;
+
+    for uri in &reads {
+        let read = s.app.get(uri, Some(&s.token)).await;
+        assert_not_found(&read, "Workflow instance");
+        let raw = read.body.to_string();
+        assert!(
+            !raw.contains("wf_scope_read") && !raw.contains("definitionVersion"),
+            "{raw}"
+        );
+    }
+}
+
+/// **#918 AC5: a reassign under another tenant's definition answers 404
+/// `Workflow instance`**, where it answered 500 from the definition read.
+///
+/// **Seen red** on main: 500 `INTERNAL_ERROR`.
+#[tokio::test]
+async fn a_reassign_on_another_tenants_definition_answers_404() {
+    let s = submitted("wf_scope_reassign", "PR_SCOPE_REASSIGN").await;
+    s.pin_to_another_tenant(FOREIGN_KEY).await;
+
+    let reassigned = s
+        .app
+        .post(
+            &format!("/api/v1/workflow/tasks/{}/reassign", s.task),
+            Some(&s.token),
+            json!({ "userId": s.holder_id }),
+        )
+        .await;
+
+    assert_not_found(&reassigned, "Workflow instance");
+}
+
+/// **#918 AC7: the inbox's instance and document joins carry the tenant
+/// predicate.** A task of the caller's tenant whose document, and then whose
+/// instance, is another tenant's is withheld from the list and from
+/// `tasksWaiting`, and shown again once the row is back.
+///
+/// **Seen red** on main: the task was listed with either row moved away.
+#[tokio::test]
+async fn a_task_whose_document_or_instance_is_another_tenants_is_withheld() {
+    let s = submitted("wf_scope_rows", "PR_SCOPE_ROWS").await;
+    let other = fixtures::create_tenant(&s.app.pool, "SCOPE-ROWS", "Another").await;
+    let shown = (vec![s.task.to_string()], json!(1));
+
+    for (table, id) in [
+        ("documents", s.document),
+        ("workflow_instances", s.instance),
+    ] {
+        let moved = format!("UPDATE {table} SET tenant_id = $1 WHERE id = $2");
+        for (tenant, expected) in [
+            (other, (vec![], json!(0))),
+            (fixtures::SYSTEM_TENANT_ID, shown.clone()),
+        ] {
+            sqlx::query(&moved)
+                .bind(tenant)
+                .bind(id)
+                .execute(&s.app.pool)
+                .await
+                .expect("move the row");
+            assert_eq!(s.inbox("open").await, expected, "{table}");
+        }
+    }
 }

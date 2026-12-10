@@ -597,7 +597,13 @@ pub fn role_scope_errors(definition: &Value) -> Vec<ValidationDetail> {
 /// under `actor` (and an index after `actor.roles`), anything under
 /// `formData`, a key the definition declares under `variables`, and each bare
 /// root. A `source` reading `variables.*` at instance start reads an empty
-/// object, and a declared key is still accepted there.
+/// object, and a declared key is still accepted there. **A path past a
+/// declared key is built only into a value that may have keys** ([#823]): a
+/// `STRING`, `NUMBER`, `BOOLEAN` or `DATE` value has none, so
+/// `variables.amount.deeper` over a `NUMBER` always reads null and is refused
+/// ([`KEYLESS_DATA_TYPES`]). A path past a `JSON` variable's keys, and a
+/// declared key no `source` fills, are not refused: whether they hold a value
+/// is the document's to say, not the definition's (JWSS §6.4).
 ///
 /// **What is read is [`visit_paths`]'s**, the walk the form engine's
 /// dependency graph uses: each `var`, `missing` and `missing_some` path, a
@@ -626,12 +632,10 @@ pub fn role_scope_errors(definition: &Value) -> Vec<ValidationDetail> {
 ///
 /// [#706]: https://github.com/sujanto-gaws/kelir/issues/706
 /// [#789]: https://github.com/sujanto-gaws/kelir/issues/789
+/// [#823]: https://github.com/sujanto-gaws/kelir/issues/823
 pub fn condition_path_errors(definition: &Value) -> Vec<ValidationDetail> {
     let variables = array(definition, "variables");
-    let declared: BTreeSet<&str> = variables
-        .iter()
-        .filter_map(|variable| variable.get("key")?.as_str())
-        .collect();
+    let declared = declared_variables(variables);
 
     let conditions =
         transitions(definition)
@@ -675,7 +679,7 @@ pub fn condition_path_errors(definition: &Value) -> Vec<ValidationDetail> {
                 path.clone(),
                 "conditionPath",
                 CONDITION_PATH_NOT_BUILT,
-                not_built_message(read),
+                not_built_message(read, &declared),
             )
         }));
 
@@ -779,12 +783,58 @@ fn names_the_context(operand: &Value) -> bool {
         || var_path(operand).is_some_and(|path| path.is_empty() || GUARDED_ROOTS.contains(&path))
 }
 
+/// The `dataType`s whose value has no keys, as the meta-schema spells them
+/// ([#823]). A path past such a variable's key reads null on every document.
+/// Matched exactly: another spelling is the meta-schema's to refuse, and a
+/// variable with no `dataType` is treated as one that may have keys.
+///
+/// [#823]: https://github.com/sujanto-gaws/kelir/issues/823
+const KEYLESS_DATA_TYPES: &[&str] = &["STRING", "NUMBER", "BOOLEAN", "DATE"];
+
+/// Each declared variable key, with its `dataType` when that is one of
+/// [`KEYLESS_DATA_TYPES`], and `None` when its value may have keys.
+///
+/// **A key declared twice is keyless only if every declaration is**, and the
+/// first declaration's `dataType` is the one named. A path past it then reads
+/// null whichever declaration is stored; if one may hold an object, the path
+/// is given the benefit, as a key with no `dataType` is.
+fn declared_variables(variables: &[Value]) -> BTreeMap<&str, Option<&str>> {
+    let mut declared: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+
+    for variable in variables {
+        let Some(key) = variable.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        let keyless = variable
+            .get("dataType")
+            .and_then(Value::as_str)
+            .filter(|data_type| KEYLESS_DATA_TYPES.contains(data_type));
+
+        declared
+            .entry(key)
+            .and_modify(|held| *held = keyless.and(*held))
+            .or_insert(keyless);
+    }
+
+    declared
+}
+
+/// The key and keyless `dataType` of the declared variable `read` reads past.
+fn keyless_variable<'a>(
+    read: &'a str,
+    declared: &BTreeMap<&str, Option<&'a str>>,
+) -> Option<(&'a str, &'a str)> {
+    let (key, _) = read.strip_prefix("variables.")?.split_once('.')?;
+
+    Some((key, (*declared.get(key)?)?))
+}
+
 /// Whether the engine builds `path` in JWSS §6.1's context.
 ///
 /// An empty path is no path: `{"var": ""}` reads the whole context, which is
 /// built. Handed to an iterator it is another matter:
 /// [`hands_an_iterator_the_context`].
-fn is_built(path: &str, declared: &BTreeSet<&str>) -> bool {
+fn is_built(path: &str, declared: &BTreeMap<&str, Option<&str>>) -> bool {
     if path.is_empty() {
         return true;
     }
@@ -803,7 +853,11 @@ fn is_built(path: &str, declared: &BTreeSet<&str>) -> bool {
                     !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
                 })
         }
-        ("variables", Some(key)) => declared.contains(key.split('.').next().unwrap_or(key)),
+        // Past the key only into a value that may have keys (#823).
+        ("variables", Some(rest)) => match rest.split_once('.') {
+            None => declared.contains_key(rest),
+            Some((key, _)) => declared.get(key).is_some_and(Option::is_none),
+        },
         _ => false,
     }
 }
@@ -820,7 +874,7 @@ const COMPUTED_PATH_MESSAGE: &str = "A `var`, `missing` or `missing_some` in thi
 
 /// What a refusal of `read` says: the path, why it is refused, and what the
 /// engine builds.
-fn not_built_message(read: &str) -> String {
+fn not_built_message(read: &str, declared: &BTreeMap<&str, Option<&str>>) -> String {
     let built = DOCUMENT_FACTS
         .iter()
         .map(|key| format!("document.{key}"))
@@ -828,9 +882,14 @@ fn not_built_message(read: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let instead = if read == "document.amount" {
-        " The amount is not a document fact: read `formData.amount`."
+        " The amount is not a document fact: read `formData.amount`.".to_owned()
+    } else if let Some((key, data_type)) = keyless_variable(read, declared) {
+        format!(
+            " `variables.{key}` is a {data_type} variable, and a {data_type} variable has \
+             no keys: read `variables.{key}` itself (JWSS §6.4)."
+        )
     } else {
-        ""
+        String::new()
     };
 
     format!(
@@ -1538,10 +1597,13 @@ mod tests {
         }
     }
 
+    /// `variables.amount.deeper` left this list with #823: over a `NUMBER` it
+    /// reads null on every document, and is refused below.
     #[test]
     fn condition_path_errors_accepts_every_path_the_engine_builds() {
-        let variables =
-            serde_json::json!([{ "key": "amount", "source": { "var": "formData.amount" } }]);
+        let variables = serde_json::json!([
+            { "key": "amount", "dataType": "NUMBER", "source": { "var": "formData.amount" } }
+        ]);
 
         for path in [
             "document.status",
@@ -1557,7 +1619,6 @@ mod tests {
             "formData.amount",
             "formData.lines.0.qty",
             "variables.amount",
-            "variables.amount.deeper",
             "document",
             "actor",
             "variables",
@@ -2707,5 +2768,182 @@ mod tests {
     fn condition_path_errors_reads_nothing_from_a_definition_with_no_expressions() {
         assert!(condition_path_errors(&serde_json::json!({})).is_empty());
         assert!(condition_path_errors(&serde_json::json!({ "transitions": "x" })).is_empty());
+    }
+
+    // -- #823: a path past a variable whose value has no keys -----------------
+
+    /// A definition whose one condition is `condition`, over one variable
+    /// `amount` of `data_type` and `extra` variables after it.
+    fn over(data_type: &str, condition: Value, extra: &[Value]) -> Value {
+        let mut variables = vec![serde_json::json!({
+            "key": "amount", "dataType": data_type, "source": var("formData.amount")
+        })];
+        variables.extend_from_slice(extra);
+        reading(condition, Value::Array(variables))
+    }
+
+    /// AC1, AC2: for each keyless `dataType`, a path past the key is refused
+    /// at the expression that reads it, in every place a path is read, once per
+    /// expression, in the order read. Seen red: each was accepted.
+    #[test]
+    fn a_path_past_a_keyless_variable_is_refused_wherever_it_is_read() {
+        for data_type in ["STRING", "NUMBER", "BOOLEAN", "DATE"] {
+            for path in [
+                "variables.amount.deeper",
+                "variables.amount.0",
+                "variables.amount.",
+            ] {
+                assert_eq!(
+                    refused_reads(&over(data_type, var(path), &[])),
+                    [(CONDITION.to_owned(), path.to_owned())],
+                    "{data_type} {path}"
+                );
+            }
+
+            let deeper = "variables.amount.deeper";
+            let condition = serde_json::json!({ "or": [
+                var(deeper),
+                { "missing": ["variables.amount.a", deeper] },
+                { "missing_some": [1, ["variables.amount.b"]] },
+                { "var": ["formData.x", var("variables.amount.c")] },
+                { "reduce": [var("formData.lines"), var("accumulator"), var("variables.amount.d")] },
+                var("document.amount")
+            ] });
+            let source = serde_json::json!({
+                "key": "total", "dataType": "NUMBER", "source": var("variables.amount.e")
+            });
+
+            let refused = refused_reads(&over(data_type, condition, &[source]));
+            let expected = [
+                (CONDITION, deeper),
+                (CONDITION, "variables.amount.a"),
+                (CONDITION, "variables.amount.b"),
+                (CONDITION, "variables.amount.c"),
+                (CONDITION, "variables.amount.d"),
+                (CONDITION, "document.amount"),
+                ("definition.variables.1.source", "variables.amount.e"),
+            ]
+            .map(|(at, read)| (at.to_owned(), read.to_owned()));
+            assert_eq!(refused, expected, "{data_type}");
+        }
+    }
+
+    /// AC4: the message names the path, says the `dataType` has no keys, and
+    /// keeps the list of built paths.
+    #[test]
+    fn a_keyless_variables_refusal_says_it_has_no_keys() {
+        let details = condition_path_errors(&over("DATE", var("variables.amount.year"), &[]));
+
+        assert_eq!(details.len(), 1);
+        let message = &details[0].message;
+        for said in [
+            "`variables.amount.year`",
+            "a DATE variable has no keys",
+            "document.documentTypeKey",
+            "actor.departmentId",
+            "formData.<key>",
+        ] {
+            assert!(message.contains(said), "{said}: {message}");
+        }
+    }
+
+    /// AC5: each refused path, run through the evaluator over a value stored
+    /// and read back as its `dataType` is, reads null.
+    #[test]
+    fn a_path_past_a_keyless_variable_reads_null_in_the_evaluator() {
+        let evaluator = RuleEvaluator::new();
+
+        for (data_type, value) in [
+            ("STRING", serde_json::json!("abc")),
+            ("NUMBER", serde_json::json!(250)),
+            ("BOOLEAN", serde_json::json!(true)),
+            ("DATE", serde_json::json!("2026-12-10")),
+        ] {
+            let stored = write_variable("amount", &value, data_type).expect("it holds the value");
+            let mut facts = context(false);
+            facts["variables"]["amount"] = read_variable(&stored, data_type);
+
+            for path in [
+                "variables.amount.deeper",
+                "variables.amount.0",
+                "variables.amount.length",
+                "variables.amount.",
+            ] {
+                assert_eq!(
+                    evaluator.evaluate(&var(path), &facts),
+                    Ok(Value::Null),
+                    "{data_type} {path}"
+                );
+                assert!(!condition_path_errors(&over(data_type, var(path), &[])).is_empty());
+            }
+        }
+    }
+
+    /// AC3: the key itself, the bare root, any path under a `JSON` variable or
+    /// one with no or an unknown `dataType`, a key declared with no `source`,
+    /// and a `source` reading a declared key are accepted. A key declared
+    /// keyless and `JSON` may hold keys; declared keyless twice, it is refused
+    /// under the first `dataType`.
+    #[test]
+    fn a_path_past_a_variable_that_may_have_keys_is_accepted() {
+        for (data_type, path) in [
+            ("NUMBER", "variables.amount"),
+            ("STRING", "variables"),
+            ("JSON", "variables.amount.deeper.0"),
+            ("", "variables.amount.deeper"),
+            ("number", "variables.amount.deeper"),
+            ("Json", "variables.amount"),
+        ] {
+            let mut definition = over(data_type, var(path), &[]);
+            if data_type.is_empty() {
+                definition["variables"][0]
+                    .as_object_mut()
+                    .expect("a declaration")
+                    .remove("dataType");
+            }
+            assert!(
+                condition_path_errors(&definition).is_empty(),
+                "{data_type} {path}"
+            );
+        }
+
+        let sourceless = serde_json::json!({ "key": "later", "dataType": "NUMBER" });
+        let reader = serde_json::json!({ "key": "copy", "dataType": "NUMBER", "source": var("variables.amount") });
+        assert!(condition_path_errors(&over(
+            "NUMBER",
+            var("variables.later"),
+            &[sourceless, reader]
+        ))
+        .is_empty());
+
+        let twice = |second: &str| {
+            let again = serde_json::json!({ "key": "amount", "dataType": second });
+            condition_path_errors(&over("NUMBER", var("variables.amount.x"), &[again]))
+        };
+        assert!(twice("JSON").is_empty());
+        let refused = twice("STRING");
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].message.contains("a NUMBER variable has no keys"));
+    }
+
+    /// AC8, S2 and S3 (JWSS §6.4): a misspelt key past a `JSON` variable, and
+    /// a declared key with no `source`, read null on a document and are not
+    /// refused: the keys of a `JSON` value are the document's, as
+    /// `formData.<key>`'s are, and a key a later writer fills has no value yet.
+    #[test]
+    fn a_path_whose_value_is_the_documents_to_give_is_accepted() {
+        let document = serde_json::json!({
+            "key": "doc", "dataType": "JSON", "source": var("formData.rows")
+        });
+        let later = serde_json::json!({ "key": "later", "dataType": "JSON" });
+
+        for path in [
+            "variables.doc.misspelt",
+            "variables.later",
+            "variables.later.x",
+        ] {
+            let definition = over("NUMBER", var(path), &[document.clone(), later.clone()]);
+            assert!(condition_path_errors(&definition).is_empty(), "{path}");
+        }
     }
 }

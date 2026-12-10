@@ -5461,3 +5461,62 @@ async fn a_department_code_is_matched_as_written_at_publish() {
     let published = publish(&app, &token, control).await;
     assert_eq!(published.status, StatusCode::OK, "{}", published.body);
 }
+
+/// **#823 AC6: a path past a `NUMBER` variable's key is refused at publish**
+/// as `CONDITION_PATH_NOT_BUILT` under `conditionPath`, and the draft stays
+/// a draft. Saving it is accepted (R-17), and the same path over a `JSON`
+/// variable publishes.
+///
+/// **Seen red** on main: the publish answered 200 and the revision went
+/// `ACTIVE`.
+#[tokio::test]
+async fn a_path_past_a_number_variable_is_refused_at_publish() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    role(&app, "WF-APPROVER").await;
+
+    let definition = |key: &str, data_type: &str| {
+        let mut definition = conditioned(
+            key,
+            json!({ ">": [{ "var": "variables.amount.deeper" }, 1] }),
+        );
+        definition["variables"] = json!([
+            { "key": "amount", "dataType": data_type, "source": { "var": "formData.amount" } }
+        ]);
+        definition
+    };
+
+    let id = saved(
+        &app,
+        &token,
+        "wf_keyless",
+        definition("wf_keyless", "NUMBER"),
+    )
+    .await;
+    let refused = publish(&app, &token, id).await;
+
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(refused.body["error"]["code"], "VALIDATION_ERROR");
+    assert_eq!(
+        refusals(&refused),
+        not_built(&["definition.transitions.0.condition"])
+    );
+    assert_eq!(refused.body["error"]["details"][0]["rule"], "conditionPath");
+    let message = &messages(&refused)[0];
+    assert!(
+        message.contains("`variables.amount.deeper`")
+            && message.contains("a NUMBER variable has no keys"),
+        "{message}"
+    );
+    assert_eq!(status_of(&app, id).await, "DRAFT");
+
+    let keyed = saved(&app, &token, "wf_keyed", definition("wf_keyed", "JSON")).await;
+    let published = publish(&app, &token, keyed).await;
+    assert_eq!(published.status, StatusCode::OK, "{}", published.body);
+}

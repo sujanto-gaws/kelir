@@ -38,6 +38,26 @@ a major version (release process §1).
   stored NULL and reads back `null`, where it read back as sent. A blank
   already stored is not rewritten until its list's columns are next replaced.
 
+- **A workflow read no longer serves another tenant's definition**
+  ([#918](https://github.com/sujanto-gaws/kelir/issues/918), FR-IDM-009).
+  The inbox and the instance reads joined `workflow_definitions` on its id
+  alone, so an instance pinned by a row written directly to another tenant's
+  revision showed that revision's name, key and version. Both joins, and the
+  inbox's instance and document joins, now compare the tenant: the inbox
+  withholds such a task from its list and its count, its detail answers 404
+  `Task`, the instance and document workflow reads answer 404
+  `Workflow instance`, and a reassign answers that 404 where it answered 500.
+  No row the API can write changes answer.
+
+- **A publish refuses a path past a variable that has no keys**
+  ([#823](https://github.com/sujanto-gaws/kelir/issues/823), FR-WF-014).
+  `variables.amount.deeper` over a `STRING`, `NUMBER`, `BOOLEAN` or `DATE`
+  variable reads null on every document and was published unrefused. It is
+  now refused with `CONDITION_PATH_NOT_BUILT` at the expression that reads it,
+  naming the variable's `dataType` (JWSS §6.4, R-29). A path past a `JSON`
+  variable's keys, and a declared key with no value, are still accepted;
+  saving is unchanged, and a published revision is not re-checked.
+
 - **The commit check no longer reads a session line quoted in a longer
   fence as the commit's own**
   ([#973](https://github.com/sujanto-gaws/kelir/issues/973)). CI tooling

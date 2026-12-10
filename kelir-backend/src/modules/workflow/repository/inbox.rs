@@ -659,9 +659,14 @@ pub async fn list_for_caller(
                w.name AS workflow_name, i.current_state, t.created_at,
                t.action, t.comment AS decision_comment, t.completed_at
         FROM workflow_tasks t
-        JOIN documents d ON d.id = t.document_id AND d.deleted_at IS NULL
-        JOIN workflow_instances i ON i.id = t.workflow_instance_id
+        -- **Each row in the task's tenant, compared in the join** (#918): a
+        -- task whose document, instance or definition is another tenant's is
+        -- withheld, not served under that tenant's names.
+        JOIN documents d ON d.id = t.document_id AND d.tenant_id = t.tenant_id
+                        AND d.deleted_at IS NULL
+        JOIN workflow_instances i ON i.id = t.workflow_instance_id AND i.tenant_id = t.tenant_id
         JOIN workflow_definitions w ON w.id = i.workflow_definition_id
+                                   AND w.tenant_id = i.tenant_id
         LEFT JOIN roles r ON r.id = t.candidate_role_id
         -- Whose work this is, when it is not the holder's own (#184). Joined
         -- rather than resolved per row for the reason the document join above
