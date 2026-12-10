@@ -362,6 +362,20 @@ pub fn nothing_to_apply() -> AppError {
     )
 }
 
+/// The refusal for a **resubmission** whose document now links a different
+/// record from the one its open change parked
+/// ([#1017](https://github.com/sujanto-gaws/kelir/issues/1017)).
+///
+/// A 409: the change cannot follow the link without leaving one record parked
+/// by nothing and parking the other without a raise, so neither is touched.
+pub fn change_re_pointed() -> AppError {
+    AppError::conflict(
+        "this document's change was raised against another record, which is still awaiting it; \
+         link the document back to that record to resubmit it, or cancel it and raise a new \
+         change against this one",
+    )
+}
+
 /// The refusal for a record whose status cannot take a change.
 pub fn not_changeable(status: RecordStatus) -> AppError {
     AppError::conflict(format!(

@@ -85,6 +85,32 @@ pub async fn lock_open_change_for_document(
     }))
 }
 
+/// Marks an open change as resubmitted: its `updated_at` and `updated_by`
+/// move, and nothing else does
+/// ([#1017](https://github.com/sujanto-gaws/kelir/issues/1017)). The row
+/// carries no payload; the approval reads the document's form.
+pub async fn touch_change_request(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    id: Uuid,
+    actor: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query!(
+        r#"
+        UPDATE mdm_change_requests
+        SET updated_at = now(), updated_by = $3
+        WHERE tenant_id = $1 AND id = $2 AND resolved_at IS NULL
+        "#,
+        tenant_id,
+        id,
+        actor,
+    )
+    .execute(&mut **transaction)
+    .await?;
+
+    Ok(result.rows_affected())
+}
+
 /// Closes a change, one way or the other.
 pub async fn resolve_change_request(
     transaction: &mut sqlx::PgTransaction<'_>,

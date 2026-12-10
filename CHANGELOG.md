@@ -260,6 +260,22 @@ a major version (release process §1).
   edits naming each other in a relationship do not deadlock. A request that
   does not race behaves as before. No migration.
 
+- **A returned governed document can be resubmitted**
+  ([#1017](https://github.com/sujanto-gaws/kelir/issues/1017), FR-MDM-010,
+  FR-WF-008, the product owner's ruling in plan 23 §8). A document whose type
+  governs a party or facility, returned for correction, answered 409
+  *already has a change awaiting approval* on resubmit, so its only way out
+  was to be cancelled. The resubmit now updates the open change: the
+  corrected form is validated again, the change's `updated_at` and
+  `updated_by` move, the record stays at `PENDING_APPROVAL`, **no new audit
+  event** is written, and the approval applies the corrected form. An
+  invalid correction answers 422 and the resubmit rolls back. **A new
+  refusal**: a resubmit whose document now links a different record from
+  the one its change parked answers 409 `CONFLICT`, and neither record is
+  touched; one whose record has moved out of `PENDING_APPROVAL` answers 409
+  naming where it is. A return still settles nothing, and a resubmit takes
+  no number. No migration.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening
