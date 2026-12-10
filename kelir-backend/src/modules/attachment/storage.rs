@@ -148,18 +148,41 @@ impl std::fmt::Debug for ObjectStorage {
 impl ObjectStorage {
     /// Opens one object for reading.
     ///
-    /// **A missing object is an internal error, not a 404.** The caller reached
-    /// here by naming a row that exists and that they may read; if the bytes it
-    /// points at are gone, the product is inconsistent and saying *not found*
-    /// would report that as the caller's mistake. [`super::service::upload`]
-    /// writes the object before the row precisely so this cannot happen, so
-    /// reaching it means something outside this service removed an object.
+    /// **A missing object is a 404, *Attachment file not found*** ([#1039];
+    /// the product owner's ruling of 2026-12-10, reversing what this said
+    /// before). [`super::service::upload`] writes the object before the row,
+    /// so reaching it means something outside this service removed an object,
+    /// as a restore of the database without the store does. The caller is
+    /// told the file is not there, in words unlike an unknown row's *Attachment
+    /// not found*, so a client and an operator can tell the two apart; and the
+    /// error log says the same, naming the bucket and the reference.
+    ///
+    /// **Only the store's own *not found*.** A store that refuses the
+    /// credential, fails, hangs past [`STORE_CALL_TIMEOUT`] or is not
+    /// configured says nothing about the file, and is still the internal error.
+    /// The store's *not found* is any 404, so a bucket that does not exist
+    /// answers the same; the log names the bucket, and every upload fails at
+    /// once ([#1114]).
+    ///
+    /// [#1039]: https://github.com/sujanto-gaws/kelir/issues/1039
+    /// [#1114]: https://github.com/sujanto-gaws/kelir/issues/1114
     pub async fn get(&self, reference: &str) -> Result<StoredObject, AppError> {
         match self {
             Self::S3 { store, bucket } => {
                 let path = ObjectPath::from(reference);
 
                 let object = answered(store.get(&path)).await.map_err(|error| {
+                    if matches!(error, object_store::Error::NotFound { .. }) {
+                        tracing::error!(
+                            %error,
+                            %bucket,
+                            %reference,
+                            "an attachment's row exists and its object is missing from the store"
+                        );
+
+                        return AppError::not_found("Attachment file");
+                    }
+
                     tracing::error!(
                         %error,
                         %bucket,
@@ -269,7 +292,8 @@ impl ObjectStorage {
     /// see.** Its caller writes the row only after this succeeds, which is
     /// [#244] AC2's decision: an object with no row costs storage and reaches
     /// nobody, and a row whose `storage_reference` points at nothing is a
-    /// download that answers 500 to somebody who did nothing wrong.
+    /// download that answers *Attachment file not found* to somebody who did
+    /// nothing wrong ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039)).
     pub async fn put(&self, reference: &str, bytes: Bytes) -> Result<(), AppError> {
         match self {
             Self::S3 { store, bucket } => {
@@ -695,6 +719,54 @@ mod tests {
 
         assert_eq!(started.elapsed(), STORE_CALL_TIMEOUT);
         assert!(read.is_err(), "a body that stopped read as though it ended");
+    }
+
+    /// What `get` makes of a store that answers `status`.
+    async fn opened_against(status: &str) -> Result<StoredObject, AppError> {
+        let (endpoint, served) = one_request(format!(
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+
+        let mut config = AppConfig::test_default();
+        config.storage_endpoint = endpoint;
+
+        let opened = ObjectStorage::from_config(&config)
+            .get("tenants/t/q.pdf")
+            .await;
+
+        served.await.expect("the request was served");
+
+        opened
+    }
+
+    /// **The store's *not found*, and only that, is the attachment file's**
+    /// ([#1039]). A store that refuses the credential is a fault here, as a
+    /// store that hangs is (above). Seen red: both were the internal error.
+    ///
+    /// [#1039]: https://github.com/sujanto-gaws/kelir/issues/1039
+    #[tokio::test]
+    async fn only_a_missing_object_is_not_found() {
+        let missing = opened_against("404 Not Found").await;
+
+        assert!(
+            matches!(
+                missing,
+                Err(AppError::NotFound {
+                    resource: "Attachment file"
+                })
+            ),
+            "a missing object: {:?}",
+            missing.err()
+        );
+
+        let refused = opened_against("403 Forbidden").await;
+
+        assert!(
+            matches!(refused, Err(AppError::Internal { .. })),
+            "a refused credential: {:?}",
+            refused.err()
+        );
     }
 
     fn asks_for_sse_s3(head: &str) -> bool {

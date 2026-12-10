@@ -24,6 +24,7 @@
 //! | `stream: <signature> FOUND` | [`ScanOutcome::Infected`] |
 //! | anything ending `ERROR` | [`ScanOutcome::Failed`] — the scanner ran and refused |
 //! | no reply at all | [`ScanError`] — the scanner did not run |
+//! | not asked: the store sent more or fewer bytes than it reported | [`ScanError`] — the file was not read whole ([#846]) |
 //!
 //! **The last row is not a scan result and must never be stored as one.** A
 //! connection refused, a timeout, a half-written stream: none of them say
@@ -34,6 +35,7 @@
 //! into one enum: the type makes *unknown* impossible to confuse with *bad*.
 //!
 //! [#246]: https://github.com/sujanto-gaws/kelir/issues/246
+//! [#846]: https://github.com/sujanto-gaws/kelir/issues/846
 
 use std::future::Future;
 use std::time::Duration;
@@ -90,9 +92,20 @@ const CHUNK: usize = 64 * 1024;
 /// [#834]: https://github.com/sujanto-gaws/kelir/issues/834
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Streams one file to `clamd` and reads its answer.
-pub async fn scan(host: &str, port: u16, file: ObjectStream) -> Result<ScanOutcome, ScanError> {
-    Ok(interpret(&converse(host, port, file, TIMEOUT).await?))
+/// Streams one file of `size` bytes to `clamd` and reads its answer.
+///
+/// `size` is what the store reported for the object ([`StoredObject::size`]),
+/// and the stream has to deliver exactly that many bytes ([#846]).
+///
+/// [`StoredObject::size`]: super::storage::StoredObject::size
+/// [#846]: https://github.com/sujanto-gaws/kelir/issues/846
+pub async fn scan(
+    host: &str,
+    port: u16,
+    file: ObjectStream,
+    size: u64,
+) -> Result<ScanOutcome, ScanError> {
+    Ok(interpret(&converse(host, port, file, size, TIMEOUT).await?))
 }
 
 /// One wait on `clamd`, held to `limit`.
@@ -107,11 +120,16 @@ async fn within<T>(limit: Duration, wait: impl Future<Output = T>) -> Result<T, 
 /// **A file that stops being readable ends the conversation with no final
 /// frame.** That frame says *this was the whole file*, and `clamd` would answer
 /// `OK` for the part it had, so sending it after a failed read is the one way
-/// this function could turn a truncated read into a false `CLEAN`.
+/// this function could turn a truncated read into a false `CLEAN`. **Nor does
+/// a file whose bytes do not number `size`** ([#846]): a read that ended with
+/// no error short of it is as truncated as one that failed.
+///
+/// [#846]: https://github.com/sujanto-gaws/kelir/issues/846
 async fn converse(
     host: &str,
     port: u16,
     mut file: ObjectStream,
+    size: u64,
     limit: Duration,
 ) -> Result<String, ScanError> {
     let mut stream = within(limit, TcpStream::connect((host, port)))
@@ -122,9 +140,21 @@ async fn converse(
         .await?
         .map_err(|error| ScanError(format!("clamd closed before the stream began: {error}")))?;
 
+    let mut sent = 0_u64;
+
     while let Some(bytes) = file.next().await {
         let bytes =
             bytes.map_err(|error| ScanError(format!("the file stopped mid-read: {error}")))?;
+
+        // **Past the size is not the file either** ([#846]), and the bytes
+        // over it are not sent.
+        sent += bytes.len() as u64;
+
+        if sent > size {
+            return Err(ScanError(format!(
+                "the store sent more than the {size} bytes it reported: {sent} so far"
+            )));
+        }
 
         // What the store sends is any size, and a zero-length frame ends the
         // stream, so `chunks` matters twice: an empty read sends nothing.
@@ -141,6 +171,16 @@ async fn converse(
                 .await?
                 .map_err(|error| ScanError(format!("clamd stopped mid-stream: {error}")))?;
         }
+    }
+
+    // **A stream that ended short of the size has not sent the file** ([#846]).
+    // An HTTP body that stops early should fail the read, but the store's
+    // client is one layer from here, and the final frame would have `clamd`
+    // answer for the prefix.
+    if sent != size {
+        return Err(ScanError(format!(
+            "the store sent {sent} of the {size} bytes it reported"
+        )));
     }
 
     // A zero-length chunk ends the stream. **Its failure is not an error**: a
@@ -226,7 +266,7 @@ mod tests {
         ])
         .boxed();
 
-        let answer = scan("127.0.0.1", port, file).await;
+        let answer = scan("127.0.0.1", port, file, 64).await;
 
         assert!(
             answer
@@ -288,7 +328,7 @@ mod tests {
             })
             .boxed();
 
-        let reply = converse("127.0.0.1", port, file, Duration::from_millis(100))
+        let reply = converse("127.0.0.1", port, file, 12, Duration::from_millis(100))
             .await
             .expect("the scanner answered");
 
@@ -300,7 +340,7 @@ mod tests {
         let (port, _told) = listener().await;
         let file = stream::iter([Ok(Bytes::from_static(b"the file"))]).boxed();
 
-        let answer = converse("127.0.0.1", port, file, Duration::from_millis(100)).await;
+        let answer = converse("127.0.0.1", port, file, 8, Duration::from_millis(100)).await;
 
         assert!(
             answer.is_err_and(|error| error.0.contains("did not answer")),
@@ -323,7 +363,13 @@ mod tests {
 
         let answer = tokio::time::timeout(
             Duration::from_secs(10),
-            converse("127.0.0.1", port, file, Duration::from_millis(100)),
+            converse(
+                "127.0.0.1",
+                port,
+                file,
+                256 * 1024 * 1024,
+                Duration::from_millis(100),
+            ),
         )
         .await
         .expect("a write with no limit waited for ever");
@@ -367,6 +413,7 @@ mod tests {
                 "127.0.0.1",
                 address.port(),
                 stream::empty().boxed(),
+                0,
                 Duration::from_millis(100),
             ),
         )
@@ -393,20 +440,108 @@ mod tests {
 
         // The listener says nothing, so the wait for its answer ends here; what
         // matters is what it was told before that.
-        tokio::time::timeout(Duration::from_millis(200), scan("127.0.0.1", port, file))
+        tokio::time::timeout(Duration::from_millis(200), scan("127.0.0.1", port, file, 6))
             .await
             .expect_err("nothing answers this scan");
 
+        let mut told_in_full = framed(&[b"one", b"two"]);
+
+        told_in_full.extend_from_slice(&0_u32.to_be_bytes());
+
+        assert_eq!(told.await.expect("the listener"), told_in_full);
+    }
+
+    /// The command and each chunk in its frame, and no final frame.
+    fn framed(chunks: &[&[u8]]) -> Vec<u8> {
         let mut framed = b"zINSTREAM\0".to_vec();
 
-        for chunk in [&b"one"[..], b"two"] {
+        for chunk in chunks {
             framed.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
             framed.extend_from_slice(chunk);
         }
 
-        framed.extend_from_slice(&0_u32.to_be_bytes());
+        framed
+    }
 
-        assert_eq!(told.await.expect("the listener"), framed);
+    /// Scans `chunks` as a file the store said was `size` bytes, against a
+    /// `clamd` that answers nothing, and hands back the answer and what `clamd`
+    /// was told. **A scan that sends the final frame waits for a reply that
+    /// never comes**, so what was told is what tells the two apart.
+    async fn scanned_as(chunks: &[&'static [u8]], size: u64) -> (String, Vec<u8>) {
+        let (port, told) = listener().await;
+        let chunks: Vec<_> = chunks
+            .iter()
+            .map(|chunk| Ok(Bytes::from_static(chunk)))
+            .collect();
+        let file = stream::iter(chunks).boxed();
+        let answer =
+            tokio::time::timeout(Duration::from_secs(1), scan("127.0.0.1", port, file, size)).await;
+
+        (format!("{answer:?}"), told.await.expect("the listener"))
+    }
+
+    /// **A store that sends fewer bytes than it reported has not sent the
+    /// file** ([#846]). The final frame would have `clamd` answer for the part
+    /// that came, so it is not sent, and the scan is an error and not a result.
+    ///
+    /// [#846]: https://github.com/sujanto-gaws/kelir/issues/846
+    #[tokio::test]
+    async fn a_read_one_byte_short_of_its_size_is_not_ended_and_not_scanned() {
+        let (answer, told) = scanned_as(&[b"the whole fil"], 14).await;
+
+        assert!(
+            answer.contains("ScanError(\"the store sent 13 of the 14 bytes"),
+            "a short read reached a verdict: {answer}"
+        );
+        assert_eq!(
+            told,
+            framed(&[b"the whole fil"]),
+            "the final frame was sent"
+        );
+    }
+
+    /// More than the store reported is no more the file than less, and the
+    /// bytes past the size are not sent.
+    #[tokio::test]
+    async fn a_read_past_its_size_is_not_ended_and_not_scanned() {
+        let (answer, told) = scanned_as(&[b"the whole fil", b"e!"], 14).await;
+
+        assert!(
+            answer.contains("ScanError(\"the store sent more than the 14 bytes"),
+            "a long read reached a verdict: {answer}"
+        );
+        assert_eq!(
+            told,
+            framed(&[b"the whole fil"]),
+            "the final frame was sent"
+        );
+    }
+
+    /// Nothing at all from a store that reported bytes: not one frame.
+    #[tokio::test]
+    async fn no_bytes_from_an_object_that_has_some_send_no_frame() {
+        let (answer, told) = scanned_as(&[b""], 5).await;
+
+        assert!(
+            answer.contains("ScanError(\"the store sent 0 of the 5 bytes"),
+            "an empty read reached a verdict: {answer}"
+        );
+        assert_eq!(told, framed(&[]), "a frame was sent");
+    }
+
+    #[tokio::test]
+    async fn a_read_of_exactly_its_size_is_scanned() {
+        let port = answering_clamd().await;
+        let file = stream::iter([
+            Ok(Bytes::from_static(b"the ")),
+            Ok(Bytes::new()),
+            Ok(Bytes::from_static(b"file")),
+        ])
+        .boxed();
+
+        let answer = scan("127.0.0.1", port, file, 8).await;
+
+        assert_eq!(answer.expect("the scanner answered"), ScanOutcome::Clean);
     }
 
     #[test]
