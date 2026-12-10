@@ -2409,6 +2409,10 @@ async fn a_facility_delete_waits_for_a_draft_naming_it() {
 /// on an edit of the facility in flight (`FOR NO KEY UPDATE`), and not on the
 /// per-tenant facility hierarchy lock, which the draft path never takes.
 ///
+/// **Seen red** against `lock_requested_facility` reading `FOR SHARE` (the
+/// edit held it), `FOR NO KEY UPDATE` and `FOR UPDATE` (another draft held it),
+/// and against the draft path taking the hierarchy lock before or after it.
+///
 /// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
 #[tokio::test]
 async fn a_draft_naming_a_facility_waits_on_nothing_but_its_delete() {
@@ -2538,6 +2542,15 @@ async fn a_draft_keeps_a_facility_deleted_after_it_and_submits() {
 /// at once. Each answers 201, 200, 204, 409 or 422 within the timeout: no
 /// deadlock and no wait that does not end.
 ///
+/// **Seen red**, as a 500 from a detected deadlock, against the draft path
+/// taking the hierarchy lock after its `FOR KEY SHARE` (round 1), and against
+/// `delete_facility` locking the row before the hierarchy lock (round 7, in
+/// one run of four: the re-parenting holds the hierarchy lock and its foreign
+/// key wants the row). Both are staged deterministically elsewhere:
+/// `a_draft_naming_a_facility_waits_on_nothing_but_its_delete` and
+/// `master_data_facilities.rs`'s
+/// `a_facility_delete_takes_the_hierarchy_lock_before_the_row`.
+///
 /// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
 #[tokio::test]
 async fn a_mixed_round_of_drafts_and_facility_writes_ends_in_known_answers() {
@@ -2604,4 +2617,146 @@ async fn a_mixed_round_of_drafts_and_facility_writes_ends_in_known_answers() {
             );
         }
     }
+}
+
+/// **A live department does not cover for a deleted facility** ([#1112]
+/// criterion 1). Named beside a live department of the caller's tenant, a
+/// deleted facility is still refused: one detail, at the facility, on create
+/// and on update. The deleted-department pairing in
+/// `a_draft_cannot_name_a_deleted_facility` passes against a check that skips
+/// the facility once the department has passed, because there the department
+/// fails; this one does not.
+///
+/// **Seen red** against `check_requested_for` checking the facility only when
+/// no department was named or the department had already failed.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_live_department_does_not_let_a_deleted_facility_through() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_FAC_DEPT_LIVE", None).await;
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-DEPT-LIVE").await;
+    let gone = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-DEPT-GONE").await;
+    set_facility(&app, gone, "deleted_at = now()").await;
+    let field = "requestedForFacilityId";
+
+    let before = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+    let refused = create(
+        &app,
+        &token,
+        json!({
+            "documentTypeId": type_id,
+            "title": "Live department",
+            "requestedForDepartmentId": department,
+            field: gone,
+        }),
+    )
+    .await;
+    refused.assert_refused_at(field, "NOT_FOUND");
+    let details = refused.body["error"]["details"]
+        .as_array()
+        .expect("details");
+    assert_eq!(details.len(), 1, "{}", refused.body);
+    assert_eq!(
+        written_rows(&app, fixtures::SYSTEM_TENANT_ID).await,
+        before,
+        "a refused create wrote a document or a counter"
+    );
+
+    let draft = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Draft" }),
+    )
+    .await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    let uri = format!("/api/v1/documents/{}", id_of(&draft.body["data"]));
+    let updated = app
+        .put(
+            &uri,
+            Some(&token),
+            json!({ "requestedForDepartmentId": department, field: gone }),
+        )
+        .await;
+    updated.assert_refused_at(field, "NOT_FOUND");
+    let details = updated.body["error"]["details"]
+        .as_array()
+        .expect("details");
+    assert_eq!(details.len(), 1, "{}", updated.body);
+    assert_eq!(
+        stored_facility(&app, id_of(&draft.body["data"])).await,
+        None
+    );
+}
+
+/// **Draft first, on an update: the facility's delete waits for it** ([#1112]
+/// criterion 4b, in the update's order as 4c asks). The update is real: it
+/// locks its document, checks the facility it names, holding it `FOR KEY
+/// SHARE`, and is then held at the document type's row, which the holder locks
+/// and which the update's form check takes `FOR UPDATE` after the facility
+/// check. The real `DELETE /master-data/facilities/{id}` then waits on the
+/// update. Released, the update answers 200 naming the facility and the delete
+/// 204.
+///
+/// `a_facility_delete_waits_for_a_draft_naming_it` stages this order for a
+/// create only, and the update's foreign key takes no lock of its own when the
+/// column keeps its value, so an update whose facility check ran outside its
+/// transaction let a delete land between the check and the write.
+///
+/// **Seen red** against `update_document` checking the requested department
+/// and facility in a transaction of its own, committed before the write: the
+/// delete finished without waiting.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_facility_delete_waits_for_an_update_naming_it() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_FAC_UPD_FIRST", None).await;
+    let facility = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-UPD-FIRST").await;
+
+    let draft = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Draft", "requestedForFacilityId": facility }),
+    )
+    .await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    let draft_id = id_of(&draft.body["data"]);
+    let uri = format!("/api/v1/documents/{draft_id}");
+
+    let (mut holder, pid) = holder_of(&app).await;
+    sqlx::query("SELECT 1 FROM document_types WHERE id = $1 FOR UPDATE")
+        .bind(type_id)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the document type");
+
+    let updating = {
+        let (app, token, uri) = (std::sync::Arc::clone(&app), token.clone(), uri.clone());
+        let resent =
+            json!({ "title": "Re-sent", "formData": {}, "requestedForFacilityId": facility });
+        tokio::spawn(async move { app.put(&uri, Some(&token), resent).await })
+    };
+    let update = wait_on(&app, pid, 1, &[&updating], "the update").await;
+
+    let deleting = {
+        let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+        let uri = format!("/api/v1/master-data/facilities/{facility}");
+        tokio::spawn(async move { app.delete(&uri, Some(&token)).await })
+    };
+    wait_on(&app, update, 1, &[&deleting], "the delete").await;
+
+    holder.rollback().await.expect("release the document type");
+
+    let updated = updating.await.expect("the update runs");
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.body);
+    assert_eq!(
+        updated.body["data"]["requestedForFacilityId"],
+        json!(facility)
+    );
+    let deleted = deleting.await.expect("the delete runs");
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    assert_eq!(stored_facility(&app, draft_id).await, Some(facility));
 }
