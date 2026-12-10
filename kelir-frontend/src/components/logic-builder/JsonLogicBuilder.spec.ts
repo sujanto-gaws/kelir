@@ -425,7 +425,8 @@ describe('JsonLogicBuilder', () => {
           expect(emitted(wrapper)).toHaveLength(count)
           expect(isValid(wrapper)).toBe(false)
           expect(box.attributes('aria-invalid')).toBe('true')
-          expect(byLabel(wrapper, operand).text()).toContain('Not valid JSON yet.')
+          expect(byLabel(wrapper, operand).text()).toContain('too large for JSON to hold')
+          expect(byLabel(wrapper, operand).text()).not.toContain('Not valid JSON yet.')
           expect((box.element as HTMLTextAreaElement).value).toBe(text)
         }
 

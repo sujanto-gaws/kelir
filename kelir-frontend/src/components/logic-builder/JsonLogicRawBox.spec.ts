@@ -71,13 +71,38 @@ describe('JsonLogicRawBox, a number JSON cannot hold (#861)', () => {
     expect(parsed(wrapper)).toEqual([])
     expect(unparsed(wrapper)).toEqual(['{"a": [1e400]}'])
     expect(box.attributes('aria-invalid')).toBe('true')
-    expect(hint()).toContain('Not valid JSON yet.')
+    expect(hint()).not.toContain('Not valid JSON yet.')
+    expect(hint()).toContain('A number here is too large for JSON to hold')
+    expect(hint()).toContain('saved as null')
 
     await box.setValue('{"a": [1e300]}')
 
     expect(parsed(wrapper)).toEqual([{ a: [1e300] }])
     expect(box.attributes('aria-invalid')).toBe('false')
     expect(hint()).toContain('Kept exactly as written.')
+  })
+
+  it('says a syntax error is not valid JSON yet, apart from a number out of range (AC4)', async () => {
+    const wrapper = mountBox()
+    const box = wrapper.get('textarea')
+    const hint = () => wrapper.get(`#${box.attributes('aria-describedby')}`).text()
+
+    await box.setValue('{"a": [1e400]}')
+
+    const outOfRange = hint()
+
+    await box.setValue('{"a": [1,')
+
+    expect(unparsed(wrapper)).toEqual(['{"a": [1e400]}', '{"a": [1,'])
+    expect(box.attributes('aria-invalid')).toBe('true')
+    expect(hint()).toBe(
+      'Not valid JSON yet. The expression keeps its last valid value until it is.',
+    )
+    expect(hint()).not.toBe(outOfRange)
+
+    await box.setValue('-1e400')
+
+    expect(hint()).toBe(outOfRange)
   })
 
   it('reads a finite value nested 20,000 deep, and refuses one with 1e400 at the bottom (AC2)', async () => {

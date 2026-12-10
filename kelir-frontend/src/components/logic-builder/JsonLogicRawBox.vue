@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId } from 'vue'
+import { computed, ref, useId } from 'vue'
 
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
@@ -18,7 +18,9 @@ import { Textarea } from '@/components/ui/textarea'
  * `1e400` as `Infinity`, which `JSON.stringify` writes as `null`, so a rule
  * typed with one would be saved meaning something else. A value holding a
  * non-finite number at any depth is treated as text that does not parse, as
- * `JsonLogicNode`'s number input already treats it.
+ * `JsonLogicNode`'s number input already treats it. Its hint says which it
+ * is: JSON's grammar accepts `1e400` (RFC 8259 §6), so text holding one is
+ * not "not valid JSON" but a number out of range, and the hint says so.
  *
  * The text is the box's own from the moment it mounts. Its holder remounts it
  * (by `key`) when the value changes from outside, so there is no watcher here
@@ -91,7 +93,12 @@ function holdsOnlyFiniteNumbers(value: unknown): boolean {
 const shown = display(props.modelValue)
 const unshowable = shown === undefined
 const text = ref(shown ?? '')
-const invalid = ref(false)
+/**
+ * Why the text does not stand as the value: `syntax` when `JSON.parse`
+ * refuses it, `range` when it parses but holds a number JSON cannot hold.
+ */
+const problem = ref<'syntax' | 'range' | undefined>(undefined)
+const invalid = computed(() => problem.value !== undefined)
 
 function onInput(next: string): void {
   text.value = next
@@ -99,25 +106,32 @@ function onInput(next: string): void {
   const trimmed = next.trim()
 
   if (trimmed === '' && props.allowEmpty) {
-    invalid.value = false
+    problem.value = undefined
     emit('parsed', undefined)
 
     return
   }
 
+  let value: unknown
+
   try {
-    const value: unknown = JSON.parse(trimmed)
-
-    if (!holdsOnlyFiniteNumbers(value)) {
-      throw new RangeError('a number JSON cannot hold')
-    }
-
-    invalid.value = false
-    emit('parsed', value)
+    value = JSON.parse(trimmed)
   } catch {
-    invalid.value = true
+    problem.value = 'syntax'
     emit('unparsed', next)
+
+    return
   }
+
+  if (!holdsOnlyFiniteNumbers(value)) {
+    problem.value = 'range'
+    emit('unparsed', next)
+
+    return
+  }
+
+  problem.value = undefined
+  emit('parsed', value)
 }
 </script>
 
@@ -141,9 +155,11 @@ function onInput(next: string): void {
       {{
         unshowable
           ? 'Nested too deeply to show as text. It is kept exactly as it is.'
-          : invalid
-            ? 'Not valid JSON yet. The expression keeps its last valid value until it is.'
-            : 'Kept exactly as written. The server checks it when the definition is saved.'
+          : problem === 'range'
+            ? 'A number here is too large for JSON to hold; it would be saved as null. The expression keeps its last valid value.'
+            : problem === 'syntax'
+              ? 'Not valid JSON yet. The expression keeps its last valid value until it is.'
+              : 'Kept exactly as written. The server checks it when the definition is saved.'
       }}
     </p>
   </div>
