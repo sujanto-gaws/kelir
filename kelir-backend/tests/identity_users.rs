@@ -2344,3 +2344,237 @@ async fn two_grants_of_one_role_do_not_wait_on_each_other() {
     holding.rollback().await.expect("release the role");
     assert_eq!(holders_of(&app, shared).await, 2);
 }
+
+// ---------------------------------------------------------------------------
+// B1 gate 6: the strength and order of the locks a user's write takes
+// ---------------------------------------------------------------------------
+
+/// Whether another transaction can take the row `id` of `table` `FOR UPDATE`
+/// now, without waiting: `false` when a lock that conflicts with it is held.
+async fn row_is_free(app: &TestApp, table: &str, id: Uuid) -> bool {
+    let mut probe = app.pool.begin().await.expect("begin the probe");
+    let taken = sqlx::query(&format!(
+        "SELECT 1 FROM {table} WHERE id = $1 FOR UPDATE NOWAIT"
+    ))
+    .bind(id)
+    .execute(&mut *probe)
+    .await;
+    probe.rollback().await.expect("end the probe");
+    match taken {
+        Ok(_) => true,
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("55P03") => false,
+        Err(error) => panic!("probe the {table} row {id}: {error}"),
+    }
+}
+
+/// `running` answers without ever being blocked by `blocker`.
+async fn answers_unblocked(
+    app: &TestApp,
+    blocker: i32,
+    running: tokio::task::JoinHandle<common::TestResponse>,
+    what: &str,
+) -> common::TestResponse {
+    let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+    while !running.is_finished() {
+        assert!(
+            !common::blocks_any(&app.pool, blocker).await,
+            "{what} waited on the holder"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what} never answered"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    answer(running, what).await
+}
+
+/// **[#911] criterion 3, the strength of the lock: `FOR KEY SHARE`, which a
+/// delete's `FOR UPDATE` waits on and an edit of the department does not.**
+/// The holder renames the department and keeps its transaction open, holding
+/// the row `FOR NO KEY UPDATE` as any edit of it does. A create, and an
+/// edit, placing a user in it answer without waiting on the holder, and the
+/// user is placed.
+///
+/// **Seen red** with the department read taking `FOR UPDATE`, and with it
+/// taking `FOR SHARE`: each placement waited on the rename. The builder's
+/// races pass under both, since both wait on a delete as the key-share does.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_placement_does_not_wait_on_an_edit_of_the_department() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let home = department(&app, "B1-G6-HOME").await;
+    let renamed = department(&app, "B1-G6-RENAMED").await;
+    let edited_user = placed_user(&app, &token, "renamed.g6.edit", home, &[]).await;
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("UPDATE departments SET name = 'Renamed in flight' WHERE id = $1")
+        .bind(renamed)
+        .execute(&mut *holding)
+        .await
+        .expect("rename the department");
+
+    for (what, edit, username) in [
+        ("the create", None, "renamed.g6.create"),
+        ("the edit", Some(edited_user), "renamed.g6.edit"),
+    ] {
+        let placing = spawn_placement(&app, &token, edit, placement(edit, username, renamed));
+        let placed = answers_unblocked(&app, holder_pid, placing, what).await;
+        assert!(placed.status.is_success(), "{what}: {}", placed.body);
+        assert_eq!(placed.body["data"]["departmentId"], json!(renamed));
+        assert_eq!(department_of(&app, username).await, Some(Some(renamed)));
+    }
+    holding.rollback().await.expect("release the department");
+}
+
+/// **[#996] criterion 7, the strength of the lock: a grant does not wait on
+/// an edit of the role either.** The holder renames the role and keeps its
+/// transaction open, holding the row `FOR NO KEY UPDATE`, as `update_role`
+/// does. A create, and an edit, granting it answer without waiting on it.
+///
+/// **Seen red** with the role read taking `FOR SHARE`: each grant waited on
+/// the rename. `two_grants_of_one_role_do_not_wait_on_each_other` holds the
+/// role `FOR KEY SHARE`, which `FOR SHARE` does not conflict with, and passes.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn a_grant_does_not_wait_on_an_edit_of_the_role() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let place = department(&app, "B1-G6-ROLE-EDIT").await;
+    let renamed = grantable_role(&app, "ROLE-B1-G6-RENAMED").await;
+    let edited_user = placed_user(&app, &token, "rolename.g6.edit", place, &[]).await;
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("UPDATE roles SET name = 'Renamed in flight' WHERE id = $1")
+        .bind(renamed)
+        .execute(&mut *holding)
+        .await
+        .expect("rename the role");
+
+    for (what, edit, username) in [
+        ("the create", None, "rolename.g6.create"),
+        ("the edit", Some(edited_user), "rolename.g6.edit"),
+    ] {
+        let granting = spawn_placement(&app, &token, edit, grant(edit, username, renamed));
+        let granted = answers_unblocked(&app, holder_pid, granting, what).await;
+        assert!(granted.status.is_success(), "{what}: {}", granted.body);
+        assert_eq!(granted_in(&granted), [renamed], "{}", granted.body);
+    }
+    holding.rollback().await.expect("release the role");
+    assert_eq!(holders_of(&app, renamed).await, 2);
+}
+
+/// **[#911] criterion 7, the order a user's write locks in: the user's row,
+/// then the department, then the roles**, as `check_references` documents
+/// it and the no-cycle argument rests on. The holder takes a department
+/// `FOR UPDATE`, as a delete does. An edit setting that department and a role
+/// waits on it at its department read, already holding the user's row and not
+/// yet the role. A create waits there the same way, not yet holding the role.
+///
+/// **Seen red** with the edit reading the department before it locks the
+/// user's row (the user's row was free while it waited), and with the roles
+/// read before the department (the role was held while it waited). The
+/// builder's suite passes under both.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_user_write_locks_its_row_then_the_department_then_the_roles() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let home = department(&app, "B1-G6-ORDER-HOME").await;
+    let role = grantable_role(&app, "ROLE-B1-G6-ORDER").await;
+    let edited_user = placed_user(&app, &token, "order.g6.edit", home, &[]).await;
+
+    for (what, edit, username) in [
+        ("the create", None, "order.g6.create"),
+        ("the edit", Some(edited_user), "order.g6.edit"),
+    ] {
+        let target = department(&app, &format!("B1-G6-ORDER-{username}")).await;
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("SELECT 1 FROM departments WHERE id = $1 FOR UPDATE")
+            .bind(target)
+            .execute(&mut *holding)
+            .await
+            .expect("hold the department as a delete does");
+
+        let mut body = placement(edit, username, target);
+        body["roleIds"] = json!([role]);
+        let writing = spawn_placement(&app, &token, edit, body);
+        let (_, waiting) = held_up(&app, holder_pid, &writing, what).await;
+        assert!(
+            waiting.contains("departments") && waiting.contains("FOR KEY SHARE"),
+            "{what} waited somewhere other than its department read: {waiting}"
+        );
+        if let Some(id) = edit {
+            assert!(
+                !row_is_free(&app, "users", id).await,
+                "{what} waited on the department before it locked the user's row"
+            );
+        }
+        assert!(
+            row_is_free(&app, "roles", role).await,
+            "{what} locked a role before the department"
+        );
+
+        holding.rollback().await.expect("release the department");
+        let written = answer(writing, what).await;
+        assert!(written.status.is_success(), "{what}: {}", written.body);
+        assert_eq!(department_of(&app, username).await, Some(Some(target)));
+        assert_eq!(granted_in(&written), [role], "{}", written.body);
+    }
+}
+
+/// **[#911] criterion 7: a user's roles are locked in id order**, whatever
+/// order the request lists them in and wherever their rows lie. The lower
+/// id's row is rewritten first, so it lies after the higher one's. The holder
+/// takes the lower `FOR UPDATE`. A create granting both, the higher listed
+/// first, waits on the lower, and while it waits holds nothing of the higher.
+///
+/// **Seen red** with the roles read's `ORDER BY id` dropped, and with it
+/// ordered `id DESC`: the grant held the higher role while it waited on the
+/// lower. The builder's suite passes under both.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_grant_locks_its_roles_in_id_order() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let low = grantable_role(&app, "ROLE-B1-G6-LOW").await;
+    let high = grantable_role(&app, "ROLE-B1-G6-HIGH").await;
+    assert!(low < high, "the roles were not made in id order");
+    sqlx::query("UPDATE roles SET name = name || ' moved' WHERE id = $1")
+        .bind(low)
+        .execute(&app.pool)
+        .await
+        .expect("rewrite the lower role's row");
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("SELECT 1 FROM roles WHERE id = $1 FOR UPDATE")
+        .bind(low)
+        .execute(&mut *holding)
+        .await
+        .expect("hold the lower role");
+
+    let mut body = payload("order.g6.roles");
+    body["roleIds"] = json!([high, low]);
+    let granting = spawn_placement(&app, &token, None, body);
+    let (_, waiting) = held_up(&app, holder_pid, &granting, "the grant").await;
+    assert!(
+        waiting.contains("roles") && waiting.contains("FOR KEY SHARE"),
+        "the grant waited somewhere other than its role read: {waiting}"
+    );
+    assert!(
+        row_is_free(&app, "roles", high).await,
+        "the grant locked the higher role before the lower"
+    );
+
+    holding.rollback().await.expect("release the lower role");
+    let granted = answer(granting, "the grant").await;
+    assert_eq!(granted.status, StatusCode::CREATED, "{}", granted.body);
+    let mut roles = granted_in(&granted);
+    roles.sort();
+    assert_eq!(roles, [low, high]);
+}
