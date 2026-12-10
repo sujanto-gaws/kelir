@@ -204,6 +204,30 @@ impl EvaluationContext {
             "actor": self.actor,
         })
     }
+
+    /// This context as an `AUTO` edge out of `state` reads it: `document.status`
+    /// is `state`'s `mapsToDocumentStatus`, and the rest is unchanged ([#758],
+    /// the product owner's ruling of 2026-12-10, recorded on the issue).
+    ///
+    /// **Per hop**, so the second step of a chain reads the status of the state
+    /// it leaves and not the first step's. The context a decision builds holds
+    /// the status before the decision, which is right for the decided edge
+    /// [`fire`] chooses and wrong for every automatic step after it: by then
+    /// the document holds the status of the service state the step leaves,
+    /// projected in this transaction.
+    ///
+    /// [#758]: https://github.com/sujanto-gaws/kelir/issues/758
+    fn leaving(&self, state: &State) -> Self {
+        let mut document = self.document.clone();
+        document["status"] = Value::String(state.maps_to_document_status.clone());
+
+        Self {
+            document,
+            form_data: self.form_data.clone(),
+            variables: self.variables.clone(),
+            actor: self.actor.clone(),
+        }
+    }
 }
 
 /// The `document` half of JWSS §6.1's condition context.
@@ -1027,6 +1051,9 @@ async fn advance_automatically<'g>(
     actor: Option<Uuid>,
     evaluation: &EvaluationContext,
 ) -> Result<Option<&'g State>, AppError> {
+    // **This hop's context, not the decision's** (#758): a condition reading
+    // `document.status` here reads `state`'s status.
+    let evaluation = &evaluation.leaving(state);
     let mut routing: Vec<Value> = Vec::new();
     let mut selected = None;
 
@@ -1365,7 +1392,7 @@ pub(super) fn guard_invocation<'a>(
     document_id: Uuid,
     graph: &Graph,
     instance_id: Uuid,
-    from: &State,
+    from: &'a State,
     chosen: &super::super::domain::Transition,
     target: &'a State,
     actor: Option<Uuid>,
@@ -1398,7 +1425,13 @@ pub(super) fn guard_invocation<'a>(
             .get("documentTypeKey")
             .and_then(Value::as_str)
             .unwrap_or_default(),
-        current_status: evaluation.document.get("status").and_then(Value::as_str),
+        // **The source state's status** (#758): LHCS §4's *status before the
+        // action*, and an automatic step's action starts in `from`. The
+        // evaluation's `document.status` is the decision's, built before any
+        // automatic step, so every hop of a chain read the status the decision
+        // started from. Read from `from`, it agrees with the payload's own
+        // `workflowContext.state` and `transition.from`.
+        current_status: Some(from.maps_to_document_status.as_str()),
         target_status: Some(target.maps_to_document_status.as_str()),
         actor_user_id: actor,
         form_data: evaluation.form_data.clone(),
@@ -1734,7 +1767,10 @@ async fn project_document_status(
 /// average over zero rows fails before the first keystroke — applied here: a
 /// document submitted at the moment a `source` cannot be computed would be a
 /// document whose approval never starts, and the failure would land on somebody
-/// who did nothing wrong.
+/// who did nothing wrong. **So does a value its `dataType` cannot hold**
+/// ([#824]; [`variable_values`]).
+///
+/// [#824]: https://github.com/sujanto-gaws/kelir/issues/824
 async fn write_variables(
     transaction: &mut sqlx::PgTransaction<'_>,
     request: &StartRequest<'_>,
@@ -1749,8 +1785,37 @@ async fn write_variables(
     // computes them, so a `source` reading another variable would be reading a
     // value that does not exist yet. JWSS gives no ordering between variable
     // declarations, so there is no correct order in which it could.
-    let context = request.evaluation.as_json();
+    let values = variable_values(graph, &request.evaluation.as_json());
 
+    repo::insert_variables(
+        transaction,
+        request.tenant_id,
+        instance_id,
+        &values,
+        request.actor,
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// The rows [`write_variables`] stores, as `(key, dataType, value)`.
+///
+/// **A value its `dataType` cannot hold leaves the variable unset** ([#824],
+/// the product owner's ruling of 2026-12-10, recorded on the issue), as a
+/// `source` that cannot be evaluated does. An object into a `STRING`, or the `null` of a form field
+/// left empty into a `NUMBER`, refused the whole submit as
+/// `WRONG_VARIABLE_TYPE`, which is D-24's failure on somebody who did nothing
+/// wrong; no publish check can see a `null` coming. The variable is skipped,
+/// its siblings are kept, and a condition reads it as `null`.
+/// [`write_variable`](super::super::domain::instance::write_variable) stays
+/// strict, so what is stored is always what the declaration says.
+///
+/// **The log names the variable, the workflow and the `dataType`, never the
+/// value**: the value is the document's own data.
+///
+/// [#824]: https://github.com/sujanto-gaws/kelir/issues/824
+fn variable_values(graph: &Graph, context: &Value) -> Vec<(String, String, String)> {
     // One evaluator for the whole set, which is what `RuleEvaluator::new`'s own
     // documentation asks for: it holds the operator table, and building one per
     // variable would rebuild that table per variable.
@@ -1765,7 +1830,7 @@ async fn write_variables(
             continue;
         };
 
-        let Ok(value) = evaluator.evaluate(source, &context) else {
+        let Ok(value) = evaluator.evaluate(source, context) else {
             tracing::warn!(
                 variable = %declaration.key,
                 workflow = %graph.workflow_key,
@@ -1775,11 +1840,20 @@ async fn write_variables(
             continue;
         };
 
-        let stored = super::super::domain::instance::write_variable(
+        let Ok(stored) = super::super::domain::instance::write_variable(
             &declaration.key,
             &value,
             &declaration.data_type,
-        )?;
+        ) else {
+            tracing::warn!(
+                variable = %declaration.key,
+                workflow = %graph.workflow_key,
+                data_type = %declaration.data_type,
+                "a workflow variable's source answered a value its dataType cannot hold at \
+                 instance start; the variable is unset"
+            );
+            continue;
+        };
 
         values.push((
             declaration.key.clone(),
@@ -1788,16 +1862,7 @@ async fn write_variables(
         ));
     }
 
-    repo::insert_variables(
-        transaction,
-        request.tenant_id,
-        instance_id,
-        &values,
-        request.actor,
-    )
-    .await?;
-
-    Ok(())
+    values
 }
 
 /// Whether a transition's condition holds (FR-WF-015, [#186] AC1, AC3).
@@ -2110,6 +2175,12 @@ mod tests {
             payload["workflowContext"]["transition"],
             json!({ "from": "SUBMITTED", "to": "DONE", "action": "AUTO" })
         );
+
+        // **#758 AC3: the payload agrees with itself.** `currentStatus` is the
+        // status of the state `workflowContext.state` and `transition.from`
+        // name, `PENDING_APPROVAL`, and not the evaluation's `SUBMITTED`.
+        assert_eq!(payload["currentStatus"], json!("PENDING_APPROVAL"));
+        assert_eq!(payload["workflowContext"]["state"], json!("SUBMITTED"));
     }
 
     /// **#759 campaign**: every field of a guard's payload, each from its own
@@ -2119,6 +2190,10 @@ mod tests {
     /// given the target as its `state`, no actor, no `currentStatus`, no
     /// metadata, the after-chain's `hookName` or the document's id as its
     /// `correlationId` went red nowhere.
+    ///
+    /// **`currentStatus` is the source state's `PENDING_APPROVAL`** (#758
+    /// AC3), not the evaluation's `IN_REVIEW`, which it was until then: the
+    /// evaluation is the decision's, built before any automatic step.
     #[test]
     fn every_field_of_the_guard_payload_is_read_from_its_source() {
         let graph = Graph::parse(
@@ -2184,7 +2259,7 @@ mod tests {
                 "tenantId": tenant,
                 "documentId": document,
                 "documentTypeKey": "PURCHASE_REQUISITION",
-                "currentStatus": "IN_REVIEW",
+                "currentStatus": "PENDING_APPROVAL",
                 "targetStatus": "COMPLETED",
                 "actorUserId": person,
                 "formData": { "amount": 45_000_000 },
@@ -2281,5 +2356,172 @@ mod tests {
             actor_facts(None, &roles, None)["roles"],
             json!(["APPROVER", "AUDITOR", "WF-SENIOR"])
         );
+    }
+
+    /// A graph declaring `variables`, and nothing a start would not need.
+    fn declaring(variables: Value) -> Graph {
+        Graph::parse(
+            &json!({
+                "workflowKey": "requisition",
+                "initialState": "SUBMITTED",
+                "states": [
+                    { "code": "SUBMITTED", "name": "Submitted",
+                      "mapsToDocumentStatus": "PENDING_APPROVAL" }
+                ],
+                "transitions": [],
+                "variables": variables
+            }),
+            1,
+        )
+    }
+
+    /// The context a start evaluates against, with an empty field, a list,
+    /// and a document number to look for in the log.
+    fn start_context() -> Value {
+        EvaluationContext {
+            form_data: json!({ "amount": 100, "blank": null, "lines": [1, 2] }),
+            ..context(actor_facts(None, &[], None))
+        }
+        .as_json()
+    }
+
+    /// `amount` before, `typeKey` after: the siblings each start keeps.
+    fn amount() -> Value {
+        json!({ "key": "amount", "dataType": "NUMBER", "source": { "var": "formData.amount" } })
+    }
+
+    fn type_key() -> Value {
+        json!({ "key": "type_key", "dataType": "STRING",
+                "source": { "var": "document.documentTypeKey" } })
+    }
+
+    fn row(key: &str, data_type: &str, value: &str) -> (String, String, String) {
+        (key.to_owned(), data_type.to_owned(), value.to_owned())
+    }
+
+    /// **#824 AC3, AC4: every value a `dataType` cannot hold leaves its
+    /// variable unset, and its siblings are written**, whether it is declared
+    /// first, between them or last. An object or an array into a `STRING`,
+    /// `NUMBER`, `BOOLEAN` or `DATE`; a `null` from a field left empty into a
+    /// `NUMBER`, `BOOLEAN` or `STRING`.
+    #[test]
+    fn a_value_its_data_type_cannot_hold_leaves_the_variable_unset() {
+        let object = json!({ "var": "document" });
+        let array = json!({ "var": "formData.lines" });
+        let null = json!({ "var": "formData.blank" });
+
+        let mut shapes = Vec::new();
+        for data_type in ["STRING", "NUMBER", "BOOLEAN", "DATE"] {
+            shapes.push((data_type, object.clone()));
+            shapes.push((data_type, array.clone()));
+        }
+        for data_type in ["NUMBER", "BOOLEAN", "STRING"] {
+            shapes.push((data_type, null.clone()));
+        }
+        assert_eq!(shapes.len(), 11);
+
+        for (data_type, source) in shapes {
+            let bad = json!({ "key": "bad", "dataType": data_type, "source": source });
+
+            for variables in [
+                json!([bad, amount(), type_key()]),
+                json!([amount(), bad, type_key()]),
+                json!([amount(), type_key(), bad]),
+            ] {
+                let values = variable_values(&declaring(variables.clone()), &start_context());
+
+                assert_eq!(
+                    values,
+                    [
+                        row("amount", "NUMBER", "100"),
+                        row("type_key", "STRING", "PURCHASE_REQUISITION"),
+                    ],
+                    "{data_type} {source} in {variables}"
+                );
+            }
+        }
+    }
+
+    /// **#824 AC5: what a `dataType` holds is stored as before.** A `JSON`
+    /// variable takes any value, an object and `null` among them, and a
+    /// `STRING` given a number or a boolean is rendered.
+    #[test]
+    fn a_value_its_data_type_holds_is_stored_as_before() {
+        let values = variable_values(
+            &declaring(json!([
+                { "key": "doc", "dataType": "JSON", "source": { "var": "document" } },
+                { "key": "blank", "dataType": "JSON", "source": { "var": "formData.blank" } },
+                { "key": "figure", "dataType": "STRING", "source": { "var": "formData.amount" } },
+                { "key": "flag", "dataType": "STRING", "source": { "!!": [1] } }
+            ])),
+            &start_context(),
+        );
+
+        assert_eq!(values.len(), 4, "{values:?}");
+        assert_eq!(values[0].0, "doc");
+        assert_eq!(
+            serde_json::from_str::<Value>(&values[0].2).expect("stored as JSON"),
+            start_context()["document"]
+        );
+        assert_eq!(values[1], row("blank", "JSON", "null"));
+        assert_eq!(values[2], row("figure", "STRING", "100"));
+        assert_eq!(values[3], row("flag", "STRING", "true"));
+    }
+
+    /// Everything a subscriber writes, for a test to read back.
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("lock").extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// **#824 AC2: the skip is a `warn` naming the variable and the workflow,
+    /// and not the value.** The value is the document, whose number is
+    /// `PR-2026-000001`; the log must not carry it.
+    #[test]
+    fn a_skipped_variable_is_logged_by_name_and_not_by_value() {
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .finish();
+
+        let values = tracing::subscriber::with_default(subscriber, || {
+            // A callsite caches whether anyone listens; one reached first by
+            // another test with no subscriber would stay silent here.
+            tracing::callsite::rebuild_interest_cache();
+            variable_values(
+                &declaring(json!([
+                    { "key": "label", "dataType": "STRING", "source": { "var": "document" } }
+                ])),
+                &start_context(),
+            )
+        });
+
+        assert!(values.is_empty(), "{values:?}");
+
+        let logged = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        assert!(logged.contains("WARN"), "{logged:?}");
+        assert!(logged.contains("variable=label"), "{logged}");
+        assert!(logged.contains("workflow=requisition"), "{logged}");
+        assert!(logged.contains("STRING"), "the dataType is named: {logged}");
+        assert!(!logged.contains("PR-2026-000001"), "{logged}");
+        assert!(!logged.contains("PURCHASE_REQUISITION"), "{logged}");
     }
 }

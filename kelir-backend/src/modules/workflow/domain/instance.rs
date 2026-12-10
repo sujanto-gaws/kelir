@@ -329,6 +329,17 @@ mod tests {
 
         assert_eq!(details[0].code, "WRONG_VARIABLE_TYPE");
         assert_eq!(details[0].path, "variables.amount");
+
+        // #824 skips such a value at instance start; the write itself stays
+        // strict, `null` included, which is what an empty form field gives.
+        for data_type in ["STRING", "NUMBER", "BOOLEAN", "DATE"] {
+            let error = write_variable("amount", &Value::Null, data_type)
+                .expect_err("null is no value of a scalar type");
+            let AppError::Validation { details } = error else {
+                panic!("expected a validation failure for {data_type}");
+            };
+            assert_eq!(details[0].code, "WRONG_VARIABLE_TYPE", "{data_type}");
+        }
     }
 
     #[test]

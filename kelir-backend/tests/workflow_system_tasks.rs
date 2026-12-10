@@ -805,7 +805,7 @@ async fn an_automatic_edge_is_chosen_by_its_condition() {
 // | `current_status` and `target_status` swapped | AC1, AC2: 422 |
 // | the target's status only when it `is_final`, its code otherwise | AC2: 422 |
 // | the call to `run_transition_guards` removed | ten: AC1, AC2 and AC3 on the hook log, and `a_guard_runs_and_the_execution_is_logged` with six more that read a guard's run or refusal |
-// | the swap above, with AC2's first state at `PENDING_APPROVAL` (a test mutation) | AC1 only. **AC2 stays green**: a guard's `currentStatus` is the status the decision started from, so that fixture cannot tell the two fields apart, and AC2's first state is `IN_REVIEW` for it |
+// | the swap above, with AC2's first state at `PENDING_APPROVAL` (a test mutation) | AC1 only, when it was run; ~~**AC2 stays green**~~ AC2 is red too since #758 (struck and restated 2026-12-10): ~~a guard's `currentStatus` is the status the decision started from, so that fixture cannot tell the two fields apart, and AC2's first state is `IN_REVIEW` for it~~ a guard's `currentStatus` was then the status the decision started from, so that fixture could not tell the two fields apart. Since #758 it is the source state's, `STAMPING`'s `IN_REVIEW`, whatever the first state is (struck and restated 2026-12-10) |
 //
 // # The independent campaign, 2026-10-21
 //
@@ -823,7 +823,7 @@ async fn an_automatic_edge_is_chosen_by_its_condition() {
 // | the status of the last `AUTO` candidate's target | *several* only, on the conditioned edge (`ESCALATED_STATUS_WRONG`) |
 // | the status the advance settles in, read ahead through every service state | *chain* only (`FIRST_STEP_STATUS_WRONG`). **AC1 to AC3 stay green**: each advance is one step |
 // | `null` when the target's status is the source state's | *unchanged* only |
-// | `null` when the target's status is `currentStatus` | *unchanged*, and *several* on the conditioned edge. **AC2 stays green**: its `currentStatus` is `IN_REVIEW` |
+// | `null` when the target's status is `currentStatus` | *unchanged*, and *several* on the conditioned edge. **AC2 stays green**: its `currentStatus` is `IN_REVIEW`, ~~its first state's~~ `STAMPING`'s since #758 (restated 2026-12-10) |
 // | the status of the graph's first final state | AC2, *several*, *chain*, *unchanged*. AC1 and AC3 stay green: their target is that state |
 // | `after_hooks`' `targetStatus` given as the state code `event.to` | ~~**nothing: `outbox` 23 of 23, `workflow_engine` 69 of 69, this file 28 of 28.** No after-capable handler reads its payload (`core:continue_always` is the only one), so no test can see the after-chain's value. AC4's agreement is held by the code comment alone~~ `after_hooks`' unit tests `the_target_status_is_the_reached_states_document_status`, `every_field_of_the_after_payload_is_read_from_its_source` and `a_guard_and_an_after_hook_read_one_transition`, which go red under it, reading the payload `after_invocation` builds (#759). This file's integration tests still cannot see it (struck and restated 2026-11-05) |
 
@@ -852,11 +852,16 @@ fn workflow_ending_in_done(key: &str, guards: Value) -> Value {
 /// `MANAGER_APPROVAL`: a state a person acts in, whose status is
 /// `PENDING_APPROVAL`. Its approval leads on to `COMPLETED`.
 ///
-/// **The first state is `IN_REVIEW` here, not `PENDING_APPROVAL`.** The guard
+/// **The first state is `IN_REVIEW` here, not `PENDING_APPROVAL`.** ~~The guard
 /// runs inside the decision that left `SUBMITTED`, so the payload's
 /// `currentStatus` is the status that decision started from. Were that also
 /// `PENDING_APPROVAL`, a guard given `currentStatus` in place of `targetStatus`
-/// would pass, and this test could not tell the two apart.
+/// would pass, and this test could not tell the two apart.~~ It was chosen
+/// while a guard's `currentStatus` was the status the decision started from.
+/// Since #758 it is the source state's, `STAMPING`'s `IN_REVIEW`, which is not
+/// `PENDING_APPROVAL` whatever the first state is, so a guard given
+/// `currentStatus` in place of `targetStatus` is refused either way (struck and
+/// restated 2026-12-10).
 fn workflow_reaching_a_manager(key: &str, guards: Value) -> Value {
     let mut definition = workflow_with_a_service_state(key, guards, None);
 
@@ -2394,4 +2399,589 @@ async fn a_lower_case_code_stored_before_873_reaches_conditions_and_guards_as_st
     let decided = approve(&app, &token, document).await;
     assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
     assert_eq!(state_of(&app, document).await, "DONE");
+}
+
+// ---------------------------------------------------------------------------
+// An automatic step reads its own source state's status (#758)
+// ---------------------------------------------------------------------------
+//
+// LHCS §4 makes a guard's `currentStatus` the platform status before the
+// action, and the action an `AUTO` edge takes starts in its source state. The
+// engine read it, and an `AUTO` edge's `condition` read `document.status`, from
+// one context built when the decision began, so every hop of an advance saw
+// the status the decision started from. In each fixture below the decision
+// starts at `PENDING_APPROVAL` and the service state maps to `IN_REVIEW`, so
+// the two cannot be mistaken for each other.
+//
+// # Seen red on the unfixed code (`ef13cd2`), 2026-12-10
+//
+// Each test below says what it answered before the fix.
+
+/// Publishes `definition`, submits a document of 100 under it, and approves
+/// its first task. The document and the approval's answer.
+async fn approved_under(
+    app: &TestApp,
+    admin: &str,
+    token: &str,
+    type_code: &str,
+    definition: Value,
+) -> (Uuid, common::TestResponse) {
+    let workflow = publish_workflow(app, admin, definition).await;
+    let type_id = document_type(app, admin, type_code, workflow).await;
+    let document = draft(app, token, type_id, 100).await;
+
+    let submitted = submit(app, token, document).await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+
+    let decided = approve(app, token, document).await;
+
+    (document, decided)
+}
+
+/// A document's history, as `(from, to, action, routing)`.
+type HistoryRow = (Option<String>, String, Option<String>, Option<Value>);
+
+async fn history_rows(app: &TestApp, document_id: Uuid) -> Vec<HistoryRow> {
+    sqlx::query_as(
+        "SELECT from_state, to_state, action, routing_json FROM workflow_history
+         WHERE document_id = $1 ORDER BY created_at, id",
+    )
+    .bind(document_id)
+    .fetch_all(&app.pool)
+    .await
+    .expect("read the history")
+}
+
+/// `STAMPING` (`IN_REVIEW`) on to `SEALING` (`SUBMITTED`), a second service
+/// state, and that to `DONE`, with `first` and `second` as each hop's guards.
+fn stamping_then_sealing(key: &str, first: Value, second: Value) -> Value {
+    stamping_definition(
+        key,
+        "PENDING_APPROVAL",
+        json!([
+            { "code": "SEALING", "name": "Sealing", "mapsToDocumentStatus": "SUBMITTED",
+              "task": { "taskDefinitionKey": "seal", "taskName": "Seal it",
+                        "taskType": "SERVICE_TASK",
+                        "assignment": { "assigneeType": "ROLE", "roleCode": APPROVER_ROLE } } },
+            { "code": "DONE", "name": "Done", "mapsToDocumentStatus": "COMPLETED",
+              "isFinal": true }
+        ]),
+        json!([
+            { "from": "STAMPING", "to": "SEALING", "action": "AUTO", "guards": first },
+            { "from": "SEALING", "to": "DONE", "action": "AUTO", "guards": second }
+        ]),
+    )
+}
+
+/// **#758 AC1, probe A: on the first hop, `currentStatus` is the source
+/// state's status.** The guard refuses unless it is `IN_REVIEW`, `STAMPING`'s.
+///
+/// Red on `ef13cd2`: 422 `CURRENT_STATUS_NOT_SOURCE`, the guard given
+/// `PENDING_APPROVAL`.
+#[tokio::test]
+async fn a_guards_current_status_is_its_source_states_status() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.one").await;
+
+    let (document, decided) = approved_under(
+        &app,
+        &admin,
+        &token,
+        "STAMPED_CURRENT_ONE",
+        workflow_with_a_service_state(
+            "stamped_current_one",
+            guard_refusing_when(
+                json!({ "!=": [{ "var": "currentStatus" }, "IN_REVIEW"] }),
+                "CURRENT_STATUS_NOT_SOURCE",
+            ),
+            None,
+        ),
+    )
+    .await;
+
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "COMPLETED");
+    assert_eq!(
+        hook_runs(&app, document).await,
+        vec![("core:reject_when".to_owned(), "CONTINUE".to_owned())],
+        "the guard ran, and passed"
+    );
+}
+
+/// **#758 AC1, probe B: the decision's starting status does not reach the
+/// guard.** The guard refuses if `currentStatus` is `PENDING_APPROVAL`,
+/// `SUBMITTED`'s.
+///
+/// Red on `ef13cd2`: 422 `SAW_THE_DECISIONS_STATUS`.
+#[tokio::test]
+async fn a_guard_is_not_given_the_status_the_decision_started_from() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.two").await;
+
+    let (document, decided) = approved_under(
+        &app,
+        &admin,
+        &token,
+        "STAMPED_CURRENT_TWO",
+        workflow_with_a_service_state(
+            "stamped_current_two",
+            guard_refusing_when(
+                json!({ "==": [{ "var": "currentStatus" }, "PENDING_APPROVAL"] }),
+                "SAW_THE_DECISIONS_STATUS",
+            ),
+            None,
+        ),
+    )
+    .await;
+
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "COMPLETED");
+    assert_eq!(
+        hook_runs(&app, document).await,
+        vec![("core:reject_when".to_owned(), "CONTINUE".to_owned())],
+        "the guard ran, and passed"
+    );
+}
+
+/// **#758 AC2, probe C: in a chain, each hop's guard reads its own source
+/// state's status.** `STAMPING` is `IN_REVIEW` and `SEALING` is `SUBMITTED`,
+/// so a status carried from the first hop into the second is refused there.
+///
+/// Red on `ef13cd2`: 422 `FIRST_HOP_CURRENT_WRONG`.
+#[tokio::test]
+async fn in_a_chain_each_guard_reads_its_own_source_states_status() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.three").await;
+
+    let (document, decided) = approved_under(
+        &app,
+        &admin,
+        &token,
+        "STAMPED_CURRENT_THREE",
+        stamping_then_sealing(
+            "stamped_current_three",
+            guard_refusing_when(
+                json!({ "!=": [{ "var": "currentStatus" }, "IN_REVIEW"] }),
+                "FIRST_HOP_CURRENT_WRONG",
+            ),
+            guard_refusing_when(
+                json!({ "!=": [{ "var": "currentStatus" }, "SUBMITTED"] }),
+                "SECOND_HOP_CURRENT_WRONG",
+            ),
+        ),
+    )
+    .await;
+
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "DONE");
+    assert_eq!(status_of(&app, &token, document).await, "COMPLETED");
+    assert_eq!(
+        hook_runs(&app, document).await,
+        vec![
+            ("core:reject_when".to_owned(), "CONTINUE".to_owned()),
+            ("core:reject_when".to_owned(), "CONTINUE".to_owned()),
+        ],
+        "both guards ran, and passed"
+    );
+}
+
+/// **#758 AC4: an `AUTO` edge's `condition` reads `document.status` as its
+/// source state's status, on the first hop and the next.** Each service state
+/// has a conditioned edge on its own status and a fallback to a state a person
+/// acts in; the right branch on both hops ends in `DONE`, and the history's
+/// routing says each condition held.
+///
+/// Red on `ef13cd2`: the instance stops in `WRONG_FIRST`, hop 1's condition
+/// having read `PENDING_APPROVAL`. Red after the fix under the mutation that
+/// carries the first hop's status through the chain (every hop's context
+/// built from `STAMPING`): the instance stops in `WRONG_SECOND`.
+#[tokio::test]
+async fn an_automatic_edges_condition_reads_its_source_states_status() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.four").await;
+
+    let reads_status = |status: &str| json!({ "==": [{ "var": "document.status" }, status] });
+    let definition = stamping_definition(
+        "stamped_current_four",
+        "PENDING_APPROVAL",
+        json!([
+            { "code": "SEALING", "name": "Sealing", "mapsToDocumentStatus": "SUBMITTED",
+              "task": { "taskDefinitionKey": "seal", "taskName": "Seal it",
+                        "taskType": "SERVICE_TASK",
+                        "assignment": { "assigneeType": "ROLE", "roleCode": APPROVER_ROLE } } },
+            human_state("WRONG_FIRST", "PENDING_APPROVAL", "wrong_first"),
+            human_state("WRONG_SECOND", "PENDING_APPROVAL", "wrong_second"),
+            { "code": "DONE", "name": "Done", "mapsToDocumentStatus": "COMPLETED",
+              "isFinal": true }
+        ]),
+        json!([
+            { "from": "STAMPING", "to": "SEALING", "action": "AUTO",
+              "condition": reads_status("IN_REVIEW") },
+            { "from": "STAMPING", "to": "WRONG_FIRST", "action": "AUTO" },
+            { "from": "SEALING", "to": "DONE", "action": "AUTO",
+              "condition": reads_status("SUBMITTED") },
+            { "from": "SEALING", "to": "WRONG_SECOND", "action": "AUTO" },
+            { "from": "WRONG_FIRST", "to": "DONE", "action": "APPROVE",
+              "allowedBy": format!("ROLE:{APPROVER_ROLE}") },
+            { "from": "WRONG_SECOND", "to": "DONE", "action": "APPROVE",
+              "allowedBy": format!("ROLE:{APPROVER_ROLE}") }
+        ]),
+    );
+
+    let (document, decided) =
+        approved_under(&app, &admin, &token, "STAMPED_CURRENT_FOUR", definition).await;
+
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "DONE");
+
+    let automatic: Vec<_> = history_rows(&app, document)
+        .await
+        .into_iter()
+        .filter(|row| row.2.as_deref() == Some("AUTO"))
+        .map(|(from, to, _, routing)| (from, to, routing))
+        .collect();
+    assert_eq!(
+        automatic,
+        vec![
+            (
+                Some("STAMPING".to_owned()),
+                "SEALING".to_owned(),
+                Some(json!([{
+                    "to": "SEALING", "condition": reads_status("IN_REVIEW"), "outcome": true
+                }])),
+            ),
+            (
+                Some("SEALING".to_owned()),
+                "DONE".to_owned(),
+                Some(json!([{
+                    "to": "DONE", "condition": reads_status("SUBMITTED"), "outcome": true
+                }])),
+            ),
+        ],
+        "each hop's condition held against its own source state's status"
+    );
+}
+
+/// **#758 AC5: a decided edge's `condition` still reads the status before the
+/// decision.** `SUBMITTED` is `PENDING_APPROVAL`; its conditioned `APPROVE`
+/// edge holds on that status and leads to `MATCHED` (`IN_REVIEW`), and the
+/// fallback to `OTHER`. A condition given any status but the one the decision
+/// started from takes the fallback.
+///
+/// **Green on `ef13cd2` by design**: it pins what the fix leaves alone. Seen
+/// red after the fix under a mutation instead, 2026-12-10: `fire`'s condition
+/// given `IN_REVIEW` as `document.status`, and the instance stops in `OTHER`.
+#[tokio::test]
+async fn a_decided_edges_condition_still_reads_the_status_before_the_decision() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.five").await;
+
+    let definition = json!({
+        "workflowKey": "decided_current_five",
+        "version": "1.0.0",
+        "name": "Decided on status",
+        "initialState": "SUBMITTED",
+        "states": [
+            human_state("SUBMITTED", "PENDING_APPROVAL", "approve"),
+            human_state("MATCHED", "IN_REVIEW", "matched"),
+            human_state("OTHER", "IN_REVIEW", "other"),
+            { "code": "DONE", "name": "Done", "mapsToDocumentStatus": "COMPLETED",
+              "isFinal": true }
+        ],
+        "transitions": [
+            { "from": "SUBMITTED", "to": "MATCHED", "action": "APPROVE",
+              "condition": { "==": [{ "var": "document.status" }, "PENDING_APPROVAL"] },
+              "allowedBy": format!("ROLE:{APPROVER_ROLE}") },
+            { "from": "SUBMITTED", "to": "OTHER", "action": "APPROVE",
+              "allowedBy": format!("ROLE:{APPROVER_ROLE}") },
+            { "from": "MATCHED", "to": "DONE", "action": "APPROVE",
+              "allowedBy": format!("ROLE:{APPROVER_ROLE}") },
+            { "from": "OTHER", "to": "DONE", "action": "APPROVE",
+              "allowedBy": format!("ROLE:{APPROVER_ROLE}") }
+        ]
+    });
+
+    let (document, decided) =
+        approved_under(&app, &admin, &token, "DECIDED_CURRENT_FIVE", definition).await;
+
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "MATCHED");
+}
+
+/// **#758 AC6: a refusal is unchanged, on hop 1 and on hop 2.** Each guard
+/// refuses when `currentStatus` is its own source state's status, which after
+/// the fix it always is. The answer is 422 `HOOK_REJECTED` naming the guard's
+/// code; the whole advance rolls back, so the approval's task is open again,
+/// and no history row and no `Workflow.Transitioned` event is left behind.
+///
+/// Red on `ef13cd2`: 200 on hop 1, its guard not seeing `IN_REVIEW`.
+#[tokio::test]
+async fn a_guard_refusing_on_its_source_status_rolls_back_the_advance_on_either_hop() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.six").await;
+    let refusing = |status: &str, code: &str| {
+        guard_refusing_when(json!({ "==": [{ "var": "currentStatus" }, status] }), code)
+    };
+
+    for (hop, first, second, code) in [
+        (
+            1,
+            refusing("IN_REVIEW", "REFUSED_ON_HOP_ONE"),
+            json!([]),
+            "REFUSED_ON_HOP_ONE",
+        ),
+        (
+            2,
+            json!([]),
+            refusing("SUBMITTED", "REFUSED_ON_HOP_TWO"),
+            "REFUSED_ON_HOP_TWO",
+        ),
+    ] {
+        let workflow = publish_workflow(
+            &app,
+            &admin,
+            stamping_then_sealing(&format!("stamped_refused_{hop}"), first, second),
+        )
+        .await;
+        let type_id =
+            document_type(&app, &admin, &format!("STAMPED_REFUSED_{hop}"), workflow).await;
+        let document = draft(&app, &token, type_id, 100).await;
+
+        submit(&app, &token, document).await;
+
+        let history_before = history_rows(&app, document).await;
+        let events_before = events_of(&app, document).await;
+        let decided = approve(&app, &token, document).await;
+
+        assert_eq!(
+            decided.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "hop {hop}: {}",
+            decided.body
+        );
+        let details = decided.body["error"]["details"]
+            .as_array()
+            .expect("details");
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail["code"] == "HOOK_REJECTED"
+                    && detail["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains(code))),
+            "hop {hop}: the refusal is HOOK_REJECTED and names {code}: {}",
+            decided.body
+        );
+
+        assert_eq!(state_of(&app, document).await, "SUBMITTED", "hop {hop}");
+        assert_eq!(
+            status_of(&app, &token, document).await,
+            "PENDING_APPROVAL",
+            "hop {hop}"
+        );
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM workflow_tasks
+             WHERE document_id = $1 AND task_definition_key = 'approve'
+               AND status IN ('CREATED', 'ASSIGNED', 'IN_PROGRESS') AND deleted_at IS NULL",
+        )
+        .bind(document)
+        .fetch_one(&app.pool)
+        .await
+        .expect("count the open tasks");
+        assert_eq!(open, 1, "hop {hop}: the approval's task is open again");
+        assert_eq!(
+            history_rows(&app, document).await,
+            history_before,
+            "hop {hop}: no history row"
+        );
+        assert_eq!(
+            events_of(&app, document).await,
+            events_before,
+            "hop {hop}: no Workflow.Transitioned event"
+        );
+    }
+}
+
+/// **#758 AC7: a guard's `MODIFY` is still refused with a 409.** The first
+/// guard on the edge passes only when it is given the source state's status,
+/// so the `MODIFY` after it is reached only once `currentStatus` is right.
+///
+/// Red on `ef13cd2`: 422 `CURRENT_STATUS_NOT_SOURCE`, the first guard refusing
+/// before the `MODIFY` is reached.
+#[tokio::test]
+async fn a_guards_modify_is_still_refused() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.current.seven").await;
+
+    let mut guards = guard_refusing_when(
+        json!({ "!=": [{ "var": "currentStatus" }, "IN_REVIEW"] }),
+        "CURRENT_STATUS_NOT_SOURCE",
+    );
+    guards.as_array_mut().expect("guards").push(json!({
+        "handler": "core:set_form_field",
+        "config": { "field": "amount", "value": 1 }
+    }));
+
+    let (document, decided) = approved_under(
+        &app,
+        &admin,
+        &token,
+        "STAMPED_CURRENT_SEVEN",
+        workflow_with_a_service_state("stamped_current_seven", guards, None),
+    )
+    .await;
+
+    assert_eq!(decided.status, StatusCode::CONFLICT, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "SUBMITTED");
+    assert_eq!(tasks_for(&app, document, "approve").await, 1);
+}
+
+// ---------------------------------------------------------------------------
+// A variable its dataType cannot hold is left unset (#824)
+// ---------------------------------------------------------------------------
+//
+// `write_variables` refused the whole start with `WRONG_VARIABLE_TYPE` when a
+// `source` answered a value its `dataType` cannot hold: an object into a
+// `STRING`, or `null` into a `NUMBER`. The product owner's ruling (2026-12-10):
+// the start survives, the variable is left unset, the log says so, and publish
+// is unchanged. `engine`'s unit tests hold every shape and the log line.
+
+/// [`workflow_with_a_service_state`], its first state `SUBMITTED`, carrying
+/// `amount`, then `label` from `label_source` as a `STRING`, then `type_key`.
+/// The approval, and the automatic edge after it, each route on `label` being
+/// `null`, so both are taken only where an unset variable reads cleanly.
+fn workflow_with_a_label(key: &str, label_source: Value) -> Value {
+    let unset = json!({ "==": [{ "var": "variables.label" }, null] });
+    let mut definition = workflow_with_a_service_state(key, json!([]), Some(unset.clone()));
+
+    definition["states"][0]["mapsToDocumentStatus"] = json!("SUBMITTED");
+    definition["transitions"][0]["condition"] = unset;
+    definition["variables"] = json!([
+        { "key": "amount", "dataType": "NUMBER", "source": { "var": "formData.amount" } },
+        { "key": "label", "dataType": "STRING", "source": label_source },
+        { "key": "type_key", "dataType": "STRING",
+          "source": { "var": "document.documentTypeKey" } }
+    ]);
+
+    definition
+}
+
+/// The variables an instance stored, as `(key, value, dataType)`.
+async fn variables_of(app: &TestApp, document_id: Uuid) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT v.variable_key, v.variable_value, v.data_type FROM workflow_variables v
+         JOIN workflow_instances i ON i.id = v.workflow_instance_id
+         WHERE i.document_id = $1 ORDER BY v.variable_key",
+    )
+    .bind(document_id)
+    .fetch_all(&app.pool)
+    .await
+    .expect("read the variables")
+}
+
+/// The history rows and outbox events a document has, as `(history, events)`.
+async fn start_records(app: &TestApp, document_id: Uuid) -> (i64, i64) {
+    let history: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workflow_history WHERE document_id = $1")
+            .bind(document_id)
+            .fetch_one(&app.pool)
+            .await
+            .expect("count the history");
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox_events
+         WHERE aggregate_id = $1
+            OR aggregate_id IN (SELECT id FROM workflow_instances WHERE document_id = $1)",
+    )
+    .bind(document_id)
+    .fetch_one(&app.pool)
+    .await
+    .expect("count the events");
+
+    (history, events)
+}
+
+/// **#824 AC1, AC2, AC3, AC6, AC8: a `STRING` variable over
+/// `{"var": "document"}` is left unset and the start survives.**
+///
+/// The submit succeeds as any submit does: the document is `SUBMITTED`, the
+/// instance is in its first state with its first history row, and the task is
+/// raised. `label` has no row; `amount` before it and `type_key` after it are
+/// stored. A start whose `label` is good leaves as many history rows and
+/// outbox events. The approval and the automatic edge then route on `label`
+/// being `null`, and both are taken.
+///
+/// Red on `ef13cd2`: the submit answers 422 `WRONG_VARIABLE_TYPE`.
+#[tokio::test]
+async fn a_variable_its_data_type_cannot_hold_is_left_unset_and_the_start_survives() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.variable.one").await;
+
+    let workflow = publish_workflow(
+        &app,
+        &admin,
+        workflow_with_a_label("labelled_by_object", json!({ "var": "document" })),
+    )
+    .await;
+    let type_id = document_type(&app, &admin, "LABELLED_BY_OBJECT", workflow).await;
+    let document = draft(&app, &token, type_id, 100).await;
+
+    let submitted = submit(&app, &token, document).await;
+
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    assert_eq!(status_of(&app, &token, document).await, "SUBMITTED");
+    assert_eq!(state_of(&app, document).await, "SUBMITTED");
+    assert_eq!(tasks_for(&app, document, "approve").await, 1);
+    assert_eq!(
+        history_rows(&app, document).await,
+        vec![(None, "SUBMITTED".to_owned(), None, None)],
+        "the first history row"
+    );
+    assert_eq!(
+        variables_of(&app, document).await,
+        vec![
+            ("amount".to_owned(), "100".to_owned(), "NUMBER".to_owned()),
+            (
+                "type_key".to_owned(),
+                "LABELLED_BY_OBJECT".to_owned(),
+                "STRING".to_owned()
+            ),
+        ],
+        "`label` is unset, and its siblings are stored"
+    );
+
+    // AC8: a start with a good `label` records no more and no less.
+    let control_workflow = publish_workflow(
+        &app,
+        &admin,
+        workflow_with_a_label(
+            "labelled_by_key",
+            json!({ "var": "document.documentTypeKey" }),
+        ),
+    )
+    .await;
+    let control_type = document_type(&app, &admin, "LABELLED_BY_KEY", control_workflow).await;
+    let control = draft(&app, &token, control_type, 100).await;
+
+    assert_eq!(submit(&app, &token, control).await.status, StatusCode::OK);
+    assert_eq!(variables_of(&app, control).await.len(), 3);
+    assert_eq!(
+        start_records(&app, document).await,
+        start_records(&app, control).await,
+        "(history rows, outbox events) after the start"
+    );
+
+    // AC6: an unset variable reads as `null`, at a decision and at an
+    // automatic step.
+    let decided = approve(&app, &token, document).await;
+
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "COMPLETED");
 }
