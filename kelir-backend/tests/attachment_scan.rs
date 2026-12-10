@@ -262,7 +262,7 @@ async fn a_real_scanner_finds_a_real_signature() {
     let (host, port) = real_clamd();
 
     let file = stream::once(async { Ok(Bytes::from_static(EICAR)) }).boxed();
-    let outcome = scanner::scan(&host, port, file)
+    let outcome = scanner::scan(&host, port, file, EICAR.len() as u64)
         .await
         .expect("the scanner to answer");
 

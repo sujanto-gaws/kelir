@@ -259,8 +259,10 @@ struct Watched {
     part_takes: Duration,
     /// The read stream fails once this many bytes have left it.
     fail_read_after: Option<u64>,
-    /// The read stream ends, with no error, once this many bytes have left it.
+    /// The read stream ends, with no error, after exactly this many bytes.
     end_read_after: Option<u64>,
+    /// The store refuses to open any object.
+    refuse_get: bool,
     /// The store refuses the part with this index.
     refuse_part: Option<usize>,
     refuse_put: bool,
@@ -348,6 +350,10 @@ impl ObjectStore for Watched {
         location: &ObjectPath,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
+        if self.refuse_get {
+            return Err(refused("the read"));
+        }
+
         let result = self.inner.get_opts(location, options).await?;
 
         let (meta, range, attributes) = (
@@ -359,7 +365,6 @@ impl ObjectStore for Watched {
         let fail_after = self.fail_read_after;
         let end_after = self.end_read_after;
         let mut served = 0_u64;
-        let mut left = 0_u64;
 
         let stream = result
             .into_stream()
@@ -378,12 +383,20 @@ impl ObjectStore for Watched {
 
                 Ok(chunk)
             })
-            .take_while(move |chunk| {
-                let ended = end_after.is_some_and(|limit| left >= limit);
+            .scan(end_after, |left, chunk| {
+                let chunk = match (chunk, left.as_mut()) {
+                    (Ok(_), Some(0)) => return std::future::ready(None),
+                    (Ok(chunk), Some(left)) => {
+                        let kept = chunk.slice(..chunk.len().min(*left as usize));
 
-                left += chunk.as_ref().map_or(0, |chunk| chunk.len() as u64);
+                        *left -= kept.len() as u64;
 
-                std::future::ready(!ended)
+                        Ok(kept)
+                    }
+                    (chunk, _) => chunk,
+                };
+
+                std::future::ready(Some(chunk))
             })
             .boxed();
 
@@ -537,6 +550,7 @@ async fn watching(max_upload_bytes: usize, tune: impl FnOnce(&mut Watched)) -> W
         part_takes: Duration::ZERO,
         fail_read_after: None,
         end_read_after: None,
+        refuse_get: false,
         refuse_part: None,
         refuse_put: false,
         refuse_open: false,
@@ -582,6 +596,8 @@ fn pdf_of(size: usize) -> Vec<u8> {
 
 enum Part<'a> {
     File(&'a str, &'a [u8]),
+    /// A file part with the content type it declares.
+    Typed(&'a str, &'a str, &'a [u8]),
     Text(&'a str, &'a str),
 }
 
@@ -592,11 +608,16 @@ fn multipart(parts: &[Part<'_>]) -> Vec<u8> {
         body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
 
         match part {
-            Part::File(name, bytes) => {
+            Part::File(name, bytes) | Part::Typed(name, _, bytes) => {
+                let declared = match part {
+                    Part::Typed(_, declared, _) => declared,
+                    _ => "application/pdf",
+                };
+
                 body.extend_from_slice(
                     format!(
                         "Content-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
-                         Content-Type: application/pdf\r\n\r\n"
+                         Content-Type: {declared}\r\n\r\n"
                     )
                     .as_bytes(),
                 );
@@ -2780,6 +2801,515 @@ async fn a_file_the_store_stops_serving_mid_scan_stays_pending() {
         .expect("the pass");
 
     assert_eq!(watching.status_of(attachment).await, "PENDING");
+}
+
+// ---------------------------------------------------------------------------
+// #846 — a store read that ends short, with no error
+// ---------------------------------------------------------------------------
+
+/// INSTREAM, answering `OK` if the final frame comes. Hands back how many bytes
+/// were framed and whether the final frame came.
+async fn counting_clamd() -> (u16, tokio::task::JoinHandle<(u64, bool)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+
+    let told = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("the worker");
+        let mut command = [0_u8; 10];
+        let mut frame = Vec::new();
+        let mut received = 0_u64;
+
+        socket.read_exact(&mut command).await.expect("the command");
+
+        loop {
+            let Ok(length) = socket.read_u32().await else {
+                return (received, false);
+            };
+
+            if length == 0 {
+                socket.write_all(b"stream: OK\0").await.expect("the answer");
+                socket.shutdown().await.ok();
+
+                return (received, true);
+            }
+
+            frame.resize(length as usize, 0);
+
+            if socket.read_exact(&mut frame).await.is_err() {
+                return (received, false);
+            }
+
+            received += u64::from(length);
+        }
+    });
+
+    (port, told)
+}
+
+/// **A store that ends a byte short with no error has not served the file**
+/// ([#846](https://github.com/sujanto-gaws/kelir/issues/846)). Seen red: the
+/// final frame followed the prefix, and the row was written `CLEAN`.
+#[tokio::test]
+async fn a_store_read_a_byte_short_leaves_the_row_pending_and_is_never_ended() {
+    let file = pdf_of(MIB);
+    let size = file.len() as u64;
+    let watching = watching(ROOMY, |store| store.end_read_after = Some(size - 1)).await;
+    let document = watching.document("PR_STREAM_SCAN_SHORT").await;
+    let attachment = watching.upload(document, "q.pdf", &file).await;
+    let (port, told) = counting_clamd().await;
+
+    let (pass, log) = logged(
+        tracing::Level::WARN,
+        worker::pass(&watching.app.state, "127.0.0.1", port),
+    )
+    .await;
+
+    pass.expect("the pass");
+    assert_eq!(
+        told.await.expect("the scanner"),
+        (size - 1, false),
+        "the bytes framed, and whether the final frame ended them"
+    );
+    assert_eq!(watching.status_of(attachment).await, "PENDING");
+    assert_eq!(watching.audited("Attachment.ScanCompleted").await, 0);
+
+    let warned = log
+        .lines()
+        .find(|line| line.contains("WARN") && line.contains(&attachment.to_string()));
+
+    assert!(
+        warned.is_some_and(|line| line.contains(&format!("{} of the {size} bytes", size - 1))),
+        "the warning names the attachment, the size and the count: {log}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #1039 — a missing object, and a store that fails
+// ---------------------------------------------------------------------------
+
+/// **Not found, said distinctly, and nothing recorded**
+/// ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039)). Seen red:
+/// 500 `INTERNAL`.
+#[tokio::test]
+async fn a_cleared_attachment_whose_object_is_gone_is_not_found_and_records_nothing() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let document = watching.document("PR_STREAM_GONE").await;
+    let attachment = watching.upload(document, "q.pdf", &pdf_of(MIB)).await;
+    let reference: String =
+        sqlx::query_scalar("SELECT storage_reference FROM attachments WHERE id = $1")
+            .bind(attachment)
+            .fetch_one(&watching.app.pool)
+            .await
+            .expect("the reference");
+
+    watching
+        .store
+        .delete(&ObjectPath::from(reference.as_str()))
+        .await
+        .expect("the object goes");
+
+    // A row the scan has not cleared is refused first, as it was.
+    let pending = watching.download(document, attachment).await;
+
+    assert_eq!(pending.status(), StatusCode::CONFLICT);
+
+    watching.clear(attachment).await;
+
+    let audited = watching.audited_on(attachment).await;
+    let (response, log) = logged(
+        tracing::Level::ERROR,
+        watching.download(document, attachment),
+    )
+    .await;
+    let status = response.status();
+    let body: Value = serde_json::from_slice(
+        &to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the answer"),
+    )
+    .expect("an envelope");
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], "NOT_FOUND");
+    assert_eq!(body["error"]["message"], "Attachment file not found");
+    assert!(
+        body["error"]["details"]
+            .as_array()
+            .is_none_or(|details| details.is_empty()),
+        "{body}"
+    );
+    assert_eq!(watching.downloaded_events(document).await, 0);
+    assert_eq!(watching.audited_on(attachment).await, audited);
+
+    let bucket = &watching.app.state.config.storage_bucket;
+
+    assert!(
+        log.lines()
+            .any(|line| line.contains("is missing from the store")
+                && line.contains(bucket.as_str())
+                && line.contains(&reference)),
+        "the error names the bucket and the reference: {log}"
+    );
+}
+
+/// Only the store's *not found* is a 404: a store that refuses is a fault here.
+#[tokio::test]
+async fn a_store_that_refuses_the_read_answers_500_and_records_nothing() {
+    let watching = watching(ROOMY, |store| store.refuse_get = true).await;
+    let document = watching.document("PR_STREAM_REFUSED_READ").await;
+    let attachment = watching.upload(document, "q.pdf", &pdf_of(MIB)).await;
+
+    watching.clear(attachment).await;
+
+    let response = watching.download(document, attachment).await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(watching.downloaded_events(document).await, 0);
+}
+
+// ---------------------------------------------------------------------------
+// #845 — the text parts, and a NUL in the file part
+// ---------------------------------------------------------------------------
+
+/// What a refusal is expected to say: its one detail's path, rule and code.
+fn refused_at(body: &Value, path: &str, rule: &str, code: &str) -> bool {
+    let details = body["error"]["details"].as_array();
+
+    details.is_some_and(|details| {
+        details.len() == 1
+            && details[0]["path"] == path
+            && details[0]["rule"] == rule
+            && details[0]["code"] == code
+    })
+}
+
+impl Watching {
+    /// Nothing was written for `document`: no object, no upload left open, no
+    /// row, no event and no audit row.
+    async fn nothing_written(&self, document: Uuid, what: &str) {
+        assert_eq!(self.ledger.puts.load(Ordering::SeqCst), 0, "{what}: a put");
+        assert_eq!(
+            self.ledger.completed.load(Ordering::SeqCst),
+            0,
+            "{what}: a completion"
+        );
+        self.ledger
+            .aborts_settled(self.ledger.opened.load(Ordering::SeqCst))
+            .await;
+        assert!(self.objects(document).await.is_empty(), "{what}: an object");
+        assert_eq!(self.incomplete().await, 0, "{what}: an upload left open");
+        assert_eq!(self.rows(document).await, 0, "{what}: a row");
+        assert_eq!(self.added_events(document).await, 0, "{what}: an event");
+        assert_eq!(
+            self.audited("Attachment.Added").await,
+            0,
+            "{what}: an audit row"
+        );
+    }
+
+    async fn audited(&self, event_type: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE event_type = $1")
+            .bind(event_type)
+            .fetch_one(&self.app.pool)
+            .await
+            .expect("a count")
+    }
+
+    async fn audited_on(&self, object: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE object_id = $1")
+            .bind(object)
+            .fetch_one(&self.app.pool)
+            .await
+            .expect("a count")
+    }
+
+    async fn downloaded_events(&self, document: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM activity_events \
+             WHERE event_type = 'Attachment.Downloaded' AND document_id = $1",
+        )
+        .bind(document)
+        .fetch_one(&self.app.pool)
+        .await
+        .expect("a count")
+    }
+}
+
+/// **A NUL is refused at its part's path before the object is written**, on
+/// the `put` road and the multipart road, and an upload an earlier `file` part
+/// opened is aborted. Seen red: 500 with an orphan object for `description`, 400
+/// for `categoryId`.
+///
+/// **A NUL in the file part's name or declared type never reaches the
+/// handler**: `multer` reads part headers with `httparse`, which refuses the
+/// byte, so the body is malformed and answers `FILE_REQUIRED` at `file` before
+/// anything is stored. That was so before #845 too; these cases hold that
+/// nothing is written.
+#[tokio::test]
+async fn a_nul_in_any_part_is_refused_before_anything_is_written_on_either_road() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let mut documents = 0;
+    let nul = ("pattern", "INVALID_CHARACTER");
+    let malformed = ("required", "FILE_REQUIRED");
+
+    for (road, size) in [("put", MIB), ("multipart", PART + MIB)] {
+        let file = pdf_of(size);
+
+        for (path, (rule, code), parts) in [
+            (
+                "description",
+                nul,
+                vec![
+                    Part::File("q.pdf", &file),
+                    Part::Text("description", "a\0b"),
+                ],
+            ),
+            (
+                "categoryId",
+                nul,
+                vec![Part::File("q.pdf", &file), Part::Text("categoryId", "\0")],
+            ),
+            (
+                "file",
+                malformed,
+                vec![
+                    Part::File("q.pdf", &file),
+                    Part::Typed("q\0.pdf", "application/pdf", &file),
+                ],
+            ),
+            (
+                "file",
+                malformed,
+                vec![Part::Typed("q.pdf", "application/pdf\0", &file)],
+            ),
+        ] {
+            documents += 1;
+
+            let document = watching
+                .document(&format!("PR_STREAM_NUL_{documents}"))
+                .await;
+            let (status, refused) = watching.post(document, multipart(&parts)).await;
+            let what = format!("{road} road, a NUL in {path} (case {documents})");
+
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{what}: {refused}"
+            );
+            assert!(refused_at(&refused, path, rule, code), "{what}: {refused}");
+            watching.nothing_written(document, &what).await;
+        }
+    }
+}
+
+/// **A text part is held to four bytes a character, whatever the cap.** A 25
+/// MiB part is refused having been read only as far as that. Seen red: the
+/// whole of it read, and a 25 MiB `description` stored.
+#[tokio::test]
+async fn an_over_long_text_part_is_refused_without_being_held() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let long = "a".repeat(LARGE);
+    let file = pdf_of(MIB);
+
+    for (path, code) in [
+        ("description", "DESCRIPTION_TOO_LONG"),
+        ("categoryId", "CATEGORY_ID_TOO_LONG"),
+    ] {
+        let document = watching
+            .document(&format!("PR_STREAM_LONG_{}", path.to_uppercase()))
+            .await;
+
+        watching.flow.reset();
+
+        let (status, refused) = watching
+            .post(
+                document,
+                multipart(&[Part::Text(path, &long), Part::File("q.pdf", &file)]),
+            )
+            .await;
+
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}: {refused}"
+        );
+        assert!(refused_at(&refused, path, "maxLength", code), "{refused}");
+        assert!(
+            watching.flow.total_read() <= 4 * FRAME as u64,
+            "{path}: {} bytes of the body were read",
+            watching.flow.total_read()
+        );
+        watching.nothing_written(document, path).await;
+    }
+}
+
+/// Characters as they were sent, not bytes and not after the trim, and the
+/// first fault in the body is the one answered.
+#[tokio::test]
+async fn a_text_part_is_counted_in_characters_and_the_first_fault_is_answered() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let file = pdf_of(1024);
+    let at_limit = "a".repeat(2_000);
+    let wide_at_limit = "\u{1F600}".repeat(2_000);
+    let wide_over = "\u{1F600}".repeat(2_001);
+    let one_over = "a".repeat(2_001);
+    let multibyte_over = format!("{at_limit}\u{e9}");
+    let padded_over = format!(" {} ", "a".repeat(1_999));
+    let nul_over = format!("\0{at_limit}");
+    let category_over = "a".repeat(101);
+    let mut documents = 0;
+
+    for accepted in [&at_limit, &wide_at_limit] {
+        documents += 1;
+
+        let document = watching
+            .document(&format!("PR_STREAM_CHARS_{documents}"))
+            .await;
+        let (status, body) = watching
+            .post(
+                document,
+                multipart(&[
+                    Part::File("q.pdf", &file),
+                    Part::Text("description", accepted),
+                ]),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["description"], accepted.as_str());
+    }
+
+    fn description(text: &str) -> Part<'_> {
+        Part::Text("description", text)
+    }
+
+    fn category(text: &str) -> Part<'_> {
+        Part::Text("categoryId", text)
+    }
+
+    for (parts, path, rule, code) in [
+        (
+            vec![description(&one_over)],
+            "description",
+            "maxLength",
+            "DESCRIPTION_TOO_LONG",
+        ),
+        (
+            vec![description(&wide_over)],
+            "description",
+            "maxLength",
+            "DESCRIPTION_TOO_LONG",
+        ),
+        (
+            vec![description(&multibyte_over)],
+            "description",
+            "maxLength",
+            "DESCRIPTION_TOO_LONG",
+        ),
+        (
+            vec![description(&padded_over)],
+            "description",
+            "maxLength",
+            "DESCRIPTION_TOO_LONG",
+        ),
+        (
+            vec![description(&nul_over)],
+            "description",
+            "maxLength",
+            "DESCRIPTION_TOO_LONG",
+        ),
+        (
+            vec![category(&category_over)],
+            "categoryId",
+            "maxLength",
+            "CATEGORY_ID_TOO_LONG",
+        ),
+        (
+            vec![description("a\0"), category(&category_over)],
+            "description",
+            "pattern",
+            "INVALID_CHARACTER",
+        ),
+        (
+            vec![Part::File("q.pdf", b""), description("a\0")],
+            "description",
+            "pattern",
+            "INVALID_CHARACTER",
+        ),
+    ] {
+        documents += 1;
+
+        let document = watching
+            .document(&format!("PR_STREAM_CHARS_{documents}"))
+            .await;
+        let mut parts = parts;
+
+        if !parts.iter().any(|part| matches!(part, Part::File(..))) {
+            parts.insert(0, Part::File("q.pdf", &file));
+        }
+
+        let (status, refused) = watching.post(document, multipart(&parts)).await;
+
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{code}: {refused}"
+        );
+        assert!(refused_at(&refused, path, rule, code), "{refused}");
+    }
+
+    // A short id that is not a uuid is the 400 it was.
+    let document = watching.document("PR_STREAM_CHARS_UUID").await;
+    let (status, refused) = watching
+        .post(
+            document,
+            multipart(&[Part::File("q.pdf", &file), category("not-a-uuid")]),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+}
+
+/// A read that fails inside a text part is answered as the read it is.
+#[tokio::test]
+async fn a_body_over_the_cap_inside_a_text_part_is_the_cap_refusal() {
+    let watching = watching(4 * 1024, |_| {}).await;
+    let document = watching.document("PR_STREAM_TEXT_CAP").await;
+    let (status, refused) = watching
+        .post(
+            document,
+            multipart(&[
+                Part::File("q.pdf", &pdf_of(1024)),
+                Part::Text("description", &"a".repeat(5_000)),
+            ]),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        refused_at(&refused, "file", "maxSize", "FILE_TOO_LARGE"),
+        "{refused}"
+    );
+}
+
+/// Runs `work` under a subscriber of its own, and hands back its answer and
+/// what it logged at `level` or above.
+async fn logged<T>(level: tracing::Level, work: impl Future<Output = T>) -> (T, String) {
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_ansi(false)
+        .with_writer(captured.clone())
+        .finish();
+
+    let answer = {
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        work.await
+    };
+    let log = String::from_utf8_lossy(&captured.0.lock().expect("the capture")).into_owned();
+
+    (answer, log)
 }
 
 /// What a test's own subscriber writes.

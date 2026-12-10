@@ -79,7 +79,7 @@ pub fn category_routes() -> Router<AppState> {
         (status = 403, description = "Missing attachment:create or document:read"),
         (status = 415, description = "The body is not multipart/form-data"),
         (status = 404, description = "No such document, or it is not one this caller may see"),
-        (status = 422, description = "No `file` part, an empty file, or a file name over the limit")
+        (status = 422, description = "No `file` part, an empty file, or a file name over the limit. A `description` over 2,000 characters (DESCRIPTION_TOO_LONG) or a `categoryId` over 100 (CATEGORY_ID_TOO_LONG), counted as sent; a NUL in either is INVALID_CHARACTER at that part's path. A NUL in the file part's name or declared type is a malformed body, FILE_REQUIRED. Each is refused before anything is stored (#845)")
     ),
     security(("bearer" = []))
 )]
@@ -164,6 +164,15 @@ async fn read_file_part(
                     .unwrap_or("application/octet-stream")
                     .to_owned();
 
+                // Both are stored on the row, so a NUL is refused here, before
+                // a byte of this part is read (#845). **Not reached today**:
+                // `multer`'s header parser refuses the byte first, and the body
+                // is malformed (`FILE_REQUIRED`). This holds the ruling if a
+                // parser ever lets one through.
+                if original_file_name.contains('\0') || declared_mime_type.contains('\0') {
+                    return Err(domain::nul_in_file_part());
+                }
+
                 // **The last `file` part wins**, so the one before it is over:
                 // dropping it here aborts what it had sent.
                 drop(file.take());
@@ -186,7 +195,8 @@ async fn read_file_part(
                 file = Some(incoming);
             }
             Some("description") => {
-                let text = field.text().await.unwrap_or_default();
+                let text =
+                    read_text_part(&mut field, &domain::DESCRIPTION, max_upload_bytes).await?;
 
                 // Absent rather than empty, so a form that always sends the
                 // field does not store a row of blanks — `normalize_comment`'s
@@ -203,7 +213,8 @@ async fn read_file_part(
             // malformed is the silent drop `extract`'s own header exists to
             // stop.
             Some("categoryId") => {
-                let text = field.text().await.unwrap_or_default();
+                let text =
+                    read_text_part(&mut field, &domain::CATEGORY_ID, max_upload_bytes).await?;
                 let trimmed = text.trim();
 
                 if !trimmed.is_empty() {
@@ -222,6 +233,43 @@ async fn read_file_part(
     file.category_id = category_id;
 
     Ok(file)
+}
+
+/// One text part, read a chunk at a time and never held past its byte bound
+/// ([#845]).
+///
+/// **Its refusals come before the object is written**, which is after the body,
+/// so a part that follows `file` is still in time: returning here drops the
+/// file, and dropping it aborts any upload it opened. In order: a failed read
+/// (as [`multipart_failure`] reads it, never swallowed), the length, then a NUL.
+/// The bytes are decoded as UTF-8, lossily, as `Field::text` decoded them.
+///
+/// [#845]: https://github.com/sujanto-gaws/kelir/issues/845
+async fn read_text_part(
+    field: &mut axum::extract::multipart::Field<'_>,
+    part: &domain::TextPart,
+    max_upload_bytes: usize,
+) -> Result<String, AppError> {
+    let mut bytes = Vec::new();
+
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|error| multipart_failure(error, max_upload_bytes))?
+    {
+        if bytes.len() + chunk.len() > part.byte_bound() {
+            return Err(part.too_long());
+        }
+
+        bytes.extend_from_slice(&chunk);
+    }
+
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+
+    match part.refusal(&text) {
+        Some(refusal) => Err(refusal),
+        None => Ok(text),
+    }
 }
 
 #[utoipa::path(
@@ -270,7 +318,7 @@ pub async fn list_attachments(
     responses(
         (status = 200, description = "The file", content_type = "application/octet-stream"),
         (status = 403, description = "Missing attachment:read or document:read"),
-        (status = 404, description = "No such document or attachment, or not one this caller may see"),
+        (status = 404, description = "No such document or attachment, or not one this caller may see; or a cleared attachment whose file is missing from the store, `Attachment file not found` (#1039)"),
         (status = 409, description = "The scan has not cleared this file: PENDING, INFECTED or FAILED")
     ),
     security(("bearer" = []))

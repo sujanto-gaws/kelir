@@ -851,9 +851,10 @@ async fn a_download_whose_object_cannot_be_read_records_no_download() {
         )
         .await;
 
+    // A 404 since #1039: the row is there and its file is not.
     assert_eq!(
         served.status,
-        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::NOT_FOUND,
         "the bytes could not be read, and the caller is told so"
     );
 

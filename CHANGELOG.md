@@ -33,6 +33,34 @@ a major version (release process §1).
   unreadable, as #974 meant; an unquoted label with no marker is still no
   label. No release record on `main` changes verdict.
 
+- **A store read that ends short no longer scans clean**
+  ([#846](https://github.com/sujanto-gaws/kelir/issues/846), FR-ATT-002).
+  The scan worker sent `clamd` the final frame for whatever the store had
+  sent, so a read that ended early with no error could be written `CLEAN`
+  for bytes never scanned. It now counts what it sends against the size the
+  store reported; a count short of it or past it sends no final frame, logs a
+  warning naming the attachment, the size and the count, and leaves the row
+  `PENDING` for the next pass. No API change.
+
+- **A download whose file is missing from the store answers 404, not 500**
+  ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039), FR-ATT-002).
+  A cleared attachment whose object is gone, as after a restore of the
+  database without the store, now answers `NOT_FOUND` with *Attachment file
+  not found*, distinct from an unknown attachment's *Attachment not found*,
+  and records no download. A store that refuses, fails or hangs is still
+  500 `INTERNAL`.
+
+- **An attachment's text parts are checked before its file is stored**
+  ([#845](https://github.com/sujanto-gaws/kelir/issues/845), FR-ATT-003,
+  FR-ATT-006). `description` is at most 2,000 characters and `categoryId` at
+  most 100, refused with 422 `DESCRIPTION_TOO_LONG` or `CATEGORY_ID_TOO_LONG`;
+  each is read a chunk at a time and refused past four bytes a character, so
+  neither is held up to the upload cap any longer. A NUL in either is 422
+  `INVALID_CHARACTER` at that part's path, where a NUL in `description`
+  answered 500 and left an orphan object. Every refusal comes before the
+  object is written. A NUL in the file part's name or declared type was and
+  is refused by the multipart parser, as a malformed body.
+
 - **The load test's harness runs unaided on a Linux host, and `two`'s steps
   read what they claim** ([#1086](https://github.com/sujanto-gaws/kelir/issues/1086),
   [#1087](https://github.com/sujanto-gaws/kelir/issues/1087),

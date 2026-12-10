@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::error::{AppError, ValidationDetail};
+use crate::utils::storable::nul_refusal;
 use crate::utils::text::is_blank_text;
 
 /// How far an attachment has got through the scanner (Database Schema §8.2).
@@ -283,6 +284,67 @@ pub fn file_name_too_long(length: usize) -> AppError {
     )])
 }
 
+/// A text part of an upload, and the most it may hold ([#845]).
+///
+/// **The limits are the API's own**: the columns are `TEXT`, and neither the
+/// SRS nor the Database Schema names a length. A character is a Unicode scalar
+/// value, as [`MAX_FILE_NAME`] counts, and the count is of the text as it was
+/// sent, before the trim.
+///
+/// [#845]: https://github.com/sujanto-gaws/kelir/issues/845
+pub struct TextPart {
+    pub path: &'static str,
+    code: &'static str,
+    limit: usize,
+}
+
+pub const DESCRIPTION: TextPart = TextPart {
+    path: "description",
+    code: "DESCRIPTION_TOO_LONG",
+    limit: 2_000,
+};
+
+pub const CATEGORY_ID: TextPart = TextPart {
+    path: "categoryId",
+    code: "CATEGORY_ID_TOO_LONG",
+    limit: 100,
+};
+
+impl TextPart {
+    /// The most raw bytes the part is read to before it is refused unread:
+    /// four a character, the most UTF-8 spends on one, so no text within the
+    /// limit is over it.
+    pub fn byte_bound(&self) -> usize {
+        4 * self.limit
+    }
+
+    pub fn too_long(&self) -> AppError {
+        AppError::validation(vec![ValidationDetail::new(
+            self.path,
+            "maxLength",
+            self.code,
+            format!("`{}` may be at most {} characters", self.path, self.limit),
+        )])
+    }
+
+    /// The length first and then a NUL, which PostgreSQL's `TEXT` cannot hold
+    /// and which would otherwise fail the row after the object is written.
+    pub fn refusal(&self, text: &str) -> Option<AppError> {
+        if text.chars().count() > self.limit {
+            return Some(self.too_long());
+        }
+
+        text.contains('\0')
+            .then(|| AppError::validation(vec![nul_refusal(self.path)]))
+    }
+}
+
+/// A NUL in the file part's name or declared type, refused at `file` for the
+/// reason [`TextPart::refusal`] refuses one.
+pub fn nul_in_file_part() -> AppError {
+    AppError::validation(vec![nul_refusal("file")])
+}
+
 /// The name to store the file under, which is never the name it arrived with.
 ///
 /// **`file_name` is derived and `original_file_name` is kept**, which is why
@@ -451,6 +513,58 @@ pub fn category_not_found() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn code_of(refusal: Option<AppError>) -> Option<String> {
+        refusal.map(|error| match error {
+            AppError::Validation { details } => {
+                format!(
+                    "{} {} {}",
+                    details[0].path, details[0].rule, details[0].code
+                )
+            }
+            other => format!("{other:?}"),
+        })
+    }
+
+    /// **Characters, counted as sent** (#845): four-byte ones count once, and
+    /// the spaces a trim would drop count.
+    #[test]
+    fn a_text_part_is_counted_in_characters_before_the_trim() {
+        let too_long = Some("description maxLength DESCRIPTION_TOO_LONG".to_owned());
+
+        assert_eq!(code_of(DESCRIPTION.refusal(&"a".repeat(2_000))), None);
+        assert_eq!(
+            code_of(DESCRIPTION.refusal(&"\u{1F600}".repeat(2_000))),
+            None
+        );
+        assert_eq!(code_of(DESCRIPTION.refusal(&"a".repeat(2_001))), too_long);
+        assert_eq!(
+            code_of(DESCRIPTION.refusal(&"\u{1F600}".repeat(2_001))),
+            too_long
+        );
+        assert_eq!(
+            code_of(DESCRIPTION.refusal(&format!(" {} ", "a".repeat(1_999)))),
+            too_long
+        );
+        assert_eq!(
+            code_of(CATEGORY_ID.refusal(&"a".repeat(101))),
+            Some("categoryId maxLength CATEGORY_ID_TOO_LONG".to_owned())
+        );
+        assert_eq!(code_of(CATEGORY_ID.refusal(&"a".repeat(100))), None);
+        assert_eq!("\u{1F600}".repeat(2_000).len(), DESCRIPTION.byte_bound());
+    }
+
+    #[test]
+    fn a_nul_is_refused_at_its_part_after_the_length() {
+        assert_eq!(
+            code_of(CATEGORY_ID.refusal("\0")),
+            Some("categoryId pattern INVALID_CHARACTER".to_owned())
+        );
+        assert_eq!(
+            code_of(DESCRIPTION.refusal(&format!("\0{}", "a".repeat(2_000)))),
+            Some("description maxLength DESCRIPTION_TOO_LONG".to_owned())
+        );
+    }
 
     #[test]
     fn a_link_that_is_not_http_is_refused_whatever_case_it_arrives_in() {

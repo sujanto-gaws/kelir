@@ -127,7 +127,7 @@ async fn scan_one(state: &AppState, host: &str, port: u16, attachment: &repo::Pe
         }
     };
 
-    match scanner::scan(host, port, object.stream).await {
+    match scanner::scan(host, port, object.stream, object.size).await {
         Ok(outcome) => {
             let status = match &outcome {
                 ScanOutcome::Clean => "CLEAN",
