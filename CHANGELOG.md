@@ -44,7 +44,8 @@ a major version (release process §1).
 
 - **A download whose file is missing from the store answers 404, not 500**
   ([#1039](https://github.com/sujanto-gaws/kelir/issues/1039), FR-ATT-002).
-  A cleared attachment whose object is gone, as after a restore of the
+  This fixes the `v1.0.0` known limitation *An attachment whose object is
+  missing answers 500, not 404*. A cleared attachment whose object is gone, as after a restore of the
   database without the store, now answers `NOT_FOUND` with *Attachment file
   not found*, distinct from an unknown attachment's *Attachment not found*,
   and records no download. A store that refuses, fails or hangs is still

@@ -73,7 +73,7 @@ pub fn category_routes() -> Router<AppState> {
 
 #[utoipa::path(
     post, path = "/api/v1/documents/{id}/attachments", tag = "attachment",
-    request_body(content = String, description = "multipart/form-data with a `file` part and an optional `description`", content_type = "multipart/form-data"),
+    request_body(content = String, description = "multipart/form-data with a `file` part, an optional `description` (at most 2,000 characters) and an optional `categoryId` (a uuid, at most 100 characters)", content_type = "multipart/form-data"),
     responses(
         (status = 200, description = "The stored attachment. `virusScanStatus` is PENDING and stays there until the scan runs", body = Attachment),
         (status = 403, description = "Missing attachment:create or document:read"),

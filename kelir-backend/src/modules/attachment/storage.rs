@@ -160,8 +160,12 @@ impl ObjectStorage {
     /// **Only the store's own *not found*.** A store that refuses the
     /// credential, fails, hangs past [`STORE_CALL_TIMEOUT`] or is not
     /// configured says nothing about the file, and is still the internal error.
+    /// The store's *not found* is any 404, so a bucket that does not exist
+    /// answers the same; the log names the bucket, and every upload fails at
+    /// once ([#1114]).
     ///
     /// [#1039]: https://github.com/sujanto-gaws/kelir/issues/1039
+    /// [#1114]: https://github.com/sujanto-gaws/kelir/issues/1114
     pub async fn get(&self, reference: &str) -> Result<StoredObject, AppError> {
         match self {
             Self::S3 { store, bucket } => {
