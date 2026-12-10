@@ -197,7 +197,8 @@ export function starterDefinition(): JwssDefinition {
  * What a condition may read: JWSS §6.1's condition context, which the engine
  * builds in full (`workflow/service/engine.rs`; #706, D-115 B).
  *
- * `document.documentTypeKey` is the document type's stored upper-case code,
+ * `document.documentTypeKey` is the document type's stored code, upper-case
+ * for a type created since #873 and possibly lower-case for one stored before;
  * `actor.roles` the acting user's role codes, and `actor.departmentId` their
  * department's id, or `null` when they have none. `actor.roles` is an array, so
  * it has no scalar type: a condition tests it with `in`, as
