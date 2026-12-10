@@ -2072,6 +2072,86 @@ async fn a_department_whose_only_task_is_cancelled_is_retired() {
     assert_eq!(retired.status, StatusCode::NO_CONTENT, "{}", retired.body);
 }
 
+/// **Each open task status blocks the delete, and each other status does
+/// not** ([#902] criteria 2 and 3). The open set is `CREATED`, `ASSIGNED` and
+/// `IN_PROGRESS`, the set `0025_workflow.sql`'s
+/// `uq_workflow_tasks_open_per_instance` calls open; `COMPLETED`, `DELEGATED`,
+/// `ESCALATED` and `CANCELLED` are not. One task offered within Finance is
+/// moved through every status in the row. An open one is refused with the
+/// task counted; a closed one retires the department, which is then restored
+/// in the row for the next status.
+///
+/// test-engineer, gate 6: **seen red** against the open set with `ASSIGNED`
+/// dropped, with `IN_PROGRESS` dropped, and with `DELEGATED` added (a 204 or a
+/// 409 where the other is asserted). The builder's tests held only the
+/// submitted task's own status, `COMPLETED` and `CANCELLED`.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn every_open_task_status_blocks_the_delete_and_no_other_does() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let finance = department(&app, "DEPT-FIN-STATUS", "Finance").await;
+    let workflow = publish_workflow(
+        &app,
+        &token,
+        department_workflow("wf_department_status", "DEPT-FIN-STATUS"),
+    )
+    .await;
+    let type_id = document_type(&app, &token, "PR_DEPT_STATUS", Some(workflow)).await;
+    approver(&app, "wf.status").await;
+
+    let id = draft(&app, &token, type_id).await;
+    assert_eq!(submit(&app, &token, id).await.status, StatusCode::OK);
+    let task = open_task_of(&app, id).await;
+    let uri = format!("/api/v1/organization/departments/{finance}");
+
+    for (status, open) in [
+        ("CREATED", true),
+        ("ASSIGNED", true),
+        ("IN_PROGRESS", true),
+        ("COMPLETED", false),
+        ("DELEGATED", false),
+        ("ESCALATED", false),
+        ("CANCELLED", false),
+    ] {
+        sqlx::query("UPDATE workflow_tasks SET status = $2 WHERE id = $1")
+            .bind(task)
+            .bind(status)
+            .execute(&app.pool)
+            .await
+            .expect("set the task's status");
+
+        let answered = app.send(Method::DELETE, &uri, Some(&token), None).await;
+
+        if open {
+            assert_eq!(
+                answered.status,
+                StatusCode::CONFLICT,
+                "{status}: an open task did not block the delete: {}",
+                answered.body
+            );
+            let message = answered.body["error"]["message"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(message.contains("1 open task(s)"), "{status}: {message}");
+        } else {
+            assert_eq!(
+                answered.status,
+                StatusCode::NO_CONTENT,
+                "{status}: a closed task blocked the delete: {}",
+                answered.body
+            );
+            sqlx::query("UPDATE departments SET deleted_at = NULL WHERE id = $1")
+                .bind(finance)
+                .execute(&app.pool)
+                .await
+                .expect("restore the department for the next status");
+        }
+    }
+}
+
 /// **The inbox and the decision answer the same question** (#225 AC2).
 ///
 /// A queue that lists work the API then refuses is its own defect, so the

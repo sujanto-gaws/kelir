@@ -841,6 +841,144 @@ async fn a_grant_committed_while_the_delete_waits_is_counted() {
     );
 }
 
+/// `user` granted `role` within `department` for the window `valid_from` ..
+/// `valid_to`, each a day offset from `current_date` (`None` is open-ended).
+async fn grant_for_days(
+    app: &TestApp,
+    user: Uuid,
+    role: Uuid,
+    department: Uuid,
+    valid_from: Option<i32>,
+    valid_to: Option<i32>,
+) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO user_roles (id, tenant_id, user_id, role_id, department_id, valid_from, valid_to)
+         VALUES ($1, $2, $3, $4, $5, current_date + $6, current_date + $7)",
+    )
+    .bind(id)
+    .bind(fixtures::SYSTEM_TENANT_ID)
+    .bind(user)
+    .bind(role)
+    .bind(department)
+    .bind(valid_from)
+    .bind(valid_to)
+    .execute(&app.pool)
+    .await
+    .expect("grant the role within the department");
+    id
+}
+
+/// **A grant that can no longer reach an inbox does not block the delete**
+/// ([#902] criterion 3; the grant filter `repo::dependents` documents): one
+/// whose `valid_to` has passed, and one of a deleted role. Each is scoped to
+/// the department and is otherwise live, so a filter that dropped the window
+/// or the role's liveness would count it and answer 409.
+///
+/// test-engineer, gate 6: **seen red** against the grant count with its
+/// `valid_to` condition removed, and again with the `roles.deleted_at`
+/// condition removed (`409 ... 1 live department-scoped role grant(s)`).
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn a_grant_that_has_expired_or_whose_role_is_deleted_does_not_block_the_delete() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (code, expired) in [
+        ("DEPT-GRANT-EXPIRED", true),
+        ("DEPT-GRANT-ROLE-GONE", false),
+    ] {
+        let id = department(&app, &token, code, None).await;
+        let role = fixtures::create_role_with_permissions(
+            &app.pool,
+            fixtures::SYSTEM_TENANT_ID,
+            &format!("{code}-ROLE"),
+            &["document:read"],
+        )
+        .await;
+        let user = plain_user(&app, &code.to_ascii_lowercase().replace('-', ".")).await;
+
+        if expired {
+            grant_for_days(&app, user, role, id, Some(-30), Some(-1)).await;
+        } else {
+            grant_for_days(&app, user, role, id, None, None).await;
+            sqlx::query("UPDATE roles SET deleted_at = now() WHERE id = $1")
+                .bind(role)
+                .execute(&app.pool)
+                .await
+                .expect("delete the role");
+        }
+
+        let retired = delete(&app, &token, id).await;
+        assert_eq!(
+            retired.status,
+            StatusCode::NO_CONTENT,
+            "{code}: a grant that reaches no inbox blocked the delete: {}",
+            retired.body
+        );
+        assert_eq!(deleted_audits(&app, id).await, 1, "{code}");
+    }
+}
+
+/// **A grant ending today, or starting later, still blocks the delete**
+/// ([#902] criterion 1): a grant counts while it can still reach an inbox,
+/// which one whose `valid_to` is today can (`valid_to >= current_date`, as
+/// the role resolver reads it) and one whose `valid_from` is ahead will.
+///
+/// test-engineer, gate 6: the boundary half of the window filter. Not red
+/// against the fix; held so the window is not narrowed to `valid_to >
+/// current_date` or widened by a `valid_from` condition unnoticed.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn a_grant_ending_today_or_starting_later_still_blocks_the_delete() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let id = department(&app, &token, "DEPT-GRANT-WINDOW", None).await;
+    let role = fixtures::create_role_with_permissions(
+        &app.pool,
+        fixtures::SYSTEM_TENANT_ID,
+        "DEPT-WINDOW-ROLE",
+        &["document:read"],
+    )
+    .await;
+    let user = plain_user(&app, "dept.window.holder").await;
+
+    for (window, valid_from, valid_to) in [
+        ("ending today", Some(-30), Some(0)),
+        ("starting later", Some(30), Some(60)),
+    ] {
+        let grant = grant_for_days(&app, user, role, id, valid_from, valid_to).await;
+
+        let refused = delete(&app, &token, id).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{window}: {}",
+            refused.body
+        );
+        let message = refused.body["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            message.contains("1 live department-scoped role grant(s)"),
+            "{window}: {message}"
+        );
+
+        sqlx::query("UPDATE user_roles SET deleted_at = now() WHERE id = $1")
+            .bind(grant)
+            .execute(&app.pool)
+            .await
+            .expect("revoke the grant");
+    }
+
+    assert_eq!(deleted_audits(&app, id).await, 0);
+    let retired = delete(&app, &token, id).await;
+    assert_eq!(retired.status, StatusCode::NO_CONTENT, "{}", retired.body);
+}
+
 #[tokio::test]
 async fn a_duplicate_department_code_is_a_conflict() {
     let app = TestApp::spawn().await;

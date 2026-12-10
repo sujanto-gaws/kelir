@@ -1902,3 +1902,213 @@ async fn a_draft_naming_a_department_being_deleted_waits_and_is_refused() {
         json!(department)
     );
 }
+
+/// **A draft naming a department takes `FOR KEY SHARE`, and nothing
+/// stronger** ([#906] criterion 8): it waits on a delete's `FOR UPDATE`, which
+/// the test above holds, and on nothing else that touches the department.
+///
+/// Two holders stand in for what may hold a department while a draft names
+/// it: another draft naming it (`FOR KEY SHARE`, as this check and the foreign
+/// key take), and an edit of the department's name in flight (an `UPDATE` of a
+/// non-key column, `FOR NO KEY UPDATE`). Under each, a create naming the
+/// department and an update re-sending it answer within a few seconds. A check
+/// taking `FOR UPDATE` would queue every draft of a department behind the
+/// others and behind its edits; one taking `FOR SHARE` would queue drafts
+/// behind its edits.
+///
+/// test-engineer, gate 6: **seen red** against
+/// `repo::lock_requested_department` taking `FOR UPDATE` and taking `FOR
+/// SHARE` in place of `FOR KEY SHARE` (the write timed out behind a holder).
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_naming_a_department_held_by_another_draft_or_an_edit_does_not_wait() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_DEPT_SHARED", None).await;
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-SHARED").await;
+
+    let kept = create(
+        &app,
+        &token,
+        json!({
+            "documentTypeId": type_id,
+            "title": "Named first",
+            "requestedForDepartmentId": department,
+        }),
+    )
+    .await;
+    assert_eq!(kept.status, StatusCode::CREATED, "{}", kept.body);
+    let uri = format!("/api/v1/documents/{}", id_of(&kept.body["data"]));
+
+    for (holding, statement) in [
+        (
+            "another draft",
+            "SELECT 1 FROM departments WHERE id = $1 FOR KEY SHARE",
+        ),
+        (
+            "an edit of the department",
+            "UPDATE departments SET name = name || ' (renamed)' WHERE id = $1",
+        ),
+    ] {
+        let mut holder = app.pool.begin().await.expect("a transaction");
+        sqlx::query(statement)
+            .bind(department)
+            .execute(&mut *holder)
+            .await
+            .expect("hold the department");
+
+        let within = std::time::Duration::from_secs(5);
+        let created = tokio::time::timeout(
+            within,
+            create(
+                &app,
+                &token,
+                json!({
+                    "documentTypeId": type_id,
+                    "title": "Named meanwhile",
+                    "requestedForDepartmentId": department,
+                }),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("under {holding}: the create waited on the department"));
+        assert_eq!(
+            created.status,
+            StatusCode::CREATED,
+            "under {holding}: {}",
+            created.body
+        );
+
+        let updated = tokio::time::timeout(
+            within,
+            app.put(
+                &uri,
+                Some(&token),
+                json!({ "title": "Re-sent meanwhile", "requestedForDepartmentId": department }),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("under {holding}: the update waited on the department"));
+        assert_eq!(
+            updated.status,
+            StatusCode::OK,
+            "under {holding}: {}",
+            updated.body
+        );
+
+        holder.rollback().await.expect("release the department");
+    }
+}
+
+/// **A draft waiting on a department's delete holds up no other draft**
+/// ([#906] criteria 1 and 8): the department is checked before the reference
+/// is allocated, so a create that waits on the delete's `FOR UPDATE` holds no
+/// numbering counter while it waits, and is refused with no bucket opened.
+///
+/// The holder locks the department `FOR UPDATE` and soft-deletes it,
+/// uncommitted, as the delete does. A create naming the department waits on
+/// it, which `pg_blocking_pids` shows. A create of another type, in the same
+/// numbering bucket and naming no department, then answers 201 at once. A
+/// check made after `allocate_reference` would hold the bucket's counter row
+/// while it waited, and every draft of the tenant that month would queue
+/// behind the department's delete. (Creates of the *same* type queue behind
+/// each other in any case: each holds its type's row `FOR UPDATE`.)
+///
+/// test-engineer, gate 6: **seen red** against `check_requested_for` moved
+/// after `allocate_reference` in `create_document` (the second create timed
+/// out behind the first).
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_waiting_on_a_department_delete_holds_up_no_other_draft() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_DEPT_QUEUE", None).await;
+    // Another type, because a create holds its type's row `FOR UPDATE`
+    // (`lock_pinned_form`), so creates of one type already queue behind each
+    // other; what is held here is the tenant's numbering counter, which every
+    // type shares.
+    let other_type = document_type(&app, &token, "PR_DEPT_QUEUE_OTHER", None).await;
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-QUEUE").await;
+
+    // The month's bucket exists before the race, so both creates update one
+    // counter row rather than each inserting its own.
+    let opened = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Opens the bucket" }),
+    )
+    .await;
+    assert_eq!(opened.status, StatusCode::CREATED, "{}", opened.body);
+    let before = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("read the backend's pid");
+    sqlx::query("SELECT 1 FROM departments WHERE id = $1 FOR UPDATE")
+        .bind(department)
+        .execute(&mut *holder)
+        .await
+        .expect("lock the department as the delete does");
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(department)
+        .execute(&mut *holder)
+        .await
+        .expect("delete it, uncommitted");
+
+    let waiting = {
+        let app = std::sync::Arc::clone(&app);
+        let token = token.clone();
+        tokio::spawn(async move {
+            create(
+                &app,
+                &token,
+                json!({
+                    "documentTypeId": type_id,
+                    "title": "Named during the delete",
+                    "requestedForDepartmentId": department,
+                }),
+            )
+            .await
+        })
+    };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while common::lock_wait(&app.pool, pid).await.is_none() {
+        assert!(
+            !waiting.is_finished(),
+            "the create finished without waiting on the delete"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the create was never seen waiting on the delete"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let other = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        create(
+            &app,
+            &token,
+            json!({ "documentTypeId": other_type, "title": "Names no department" }),
+        ),
+    )
+    .await
+    .expect("a draft naming no department queued behind the department's delete");
+    assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
+
+    holder.commit().await.expect("the delete commits");
+
+    let refused = waiting.await.expect("the create runs");
+    refused.assert_refused_at("requestedForDepartmentId", "NOT_FOUND");
+    let (documents, counters) = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+    assert_eq!(
+        (documents, counters),
+        (before.0 + 1, before.1),
+        "only the draft naming no department was written, in the open bucket"
+    );
+}
