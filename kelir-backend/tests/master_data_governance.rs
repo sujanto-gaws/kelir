@@ -1588,3 +1588,211 @@ async fn a_change_settled_inside_the_submit_is_audited() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// #1045 — a blank `description` or `externalId` is absent, on both sides
+// ---------------------------------------------------------------------------
+
+/// The three blank spellings #1045 names: empty, whitespace, and a lone
+/// U+200B, which `str::trim` keeps and `utils::text::non_blank` does not.
+const BLANKS: [&str; 3] = ["", "   ", "\u{200B}"];
+
+/// Each field a blank is absent in, with a visible other beside it.
+const BLANK_FIELDS: [(&str, &str); 2] =
+    [("description", "externalId"), ("externalId", "description")];
+
+/// A party with `description` and `externalId` stored, and a type governing
+/// it through `reviewer`'s approval.
+async fn described(app: &TestApp, token: &str, code: &str, reviewer: Uuid) -> (Uuid, Uuid) {
+    let key = format!("wf_{}", code.to_lowercase());
+    let workflow = publish_workflow(app, token, approval_workflow(&key, reviewer)).await;
+    let type_id = governed_type(app, token, code, workflow, Some("PARTY")).await;
+    let supplier = party(app, token, &code.replace('_', "-")).await;
+    let stored = app
+        .put(
+            &format!("/api/v1/master-data/parties/{supplier}"),
+            Some(token),
+            json!({ "description": "Kept", "externalId": "EXT-KEPT" }),
+        )
+        .await;
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
+    (type_id, supplier)
+}
+
+/// The party's stored `description` and `externalId`, by their API names.
+async fn stored_fields(app: &TestApp, supplier: Uuid) -> Value {
+    let (description, external_id): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT description, external_id FROM mdm_parties WHERE id = $1")
+            .bind(supplier)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the party");
+    json!({ "description": description, "externalId": external_id })
+}
+
+/// **A blank beside another field leaves the stored value** ([#1045] criteria
+/// 1 and 6): the other field is applied, the blank one keeps what was stored,
+/// and `ChangeApproved` names no move of it. Each blank spelling, on each of
+/// `description` and `externalId`.
+///
+/// **Seen red on main**: the approval wrote the blank over the stored value.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn a_blank_beside_another_field_leaves_the_stored_value() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-beside").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_BESIDE", reviewer.id).await;
+
+    for (blank_field, other) in BLANK_FIELDS {
+        for (round, blank) in BLANKS.into_iter().enumerate() {
+            let kept = stored_fields(&app, supplier).await[blank_field].clone();
+            let visible = format!("{other}-{round}");
+            let form_data = json!({ blank_field: blank, other: visible });
+            let document = change_document(&app, &token, type_id, supplier, form_data).await;
+            let submitted = submit(&app, &token, document).await;
+            assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+            decide(&app, &reviewer, document, "APPROVE").await;
+
+            let stored = stored_fields(&app, supplier).await;
+            assert_eq!(stored[blank_field], kept, "{blank_field} = {blank:?}");
+            assert_eq!(stored[other], visible.as_str(), "{blank_field} = {blank:?}");
+
+            let rows = trail(&app, &token, "PARTY", supplier).await;
+            let approved = rows.last().expect("the approval's row");
+            assert_eq!(approved["eventType"], "Party.ChangeApproved");
+            assert!(
+                approved["newValue"].get(blank_field).is_none()
+                    && approved["oldValue"].get(blank_field).is_none(),
+                "{blank_field} = {blank:?} moved in the approval: {approved}"
+            );
+        }
+    }
+}
+
+/// **A change of only a blank is refused when it is raised** ([#1045]
+/// criteria 2 and 6): 422 `CHANGE_EMPTY`, and the submit rolls back whole —
+/// the document stays `DRAFT`, the record is not parked, and no change or
+/// audit row is written.
+///
+/// **Seen red on main**: the submit answered 200 and parked the record.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn a_change_of_only_a_blank_is_refused_when_raised() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-alone").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_ALONE", reviewer.id).await;
+
+    for (blank_field, _) in BLANK_FIELDS {
+        for blank in BLANKS {
+            let form_data = json!({ blank_field: blank });
+            let document = change_document(&app, &token, type_id, supplier, form_data).await;
+            let refused = submit(&app, &token, document).await;
+            refused.assert_refused_at("formData", "CHANGE_EMPTY");
+
+            let status: String = sqlx::query_scalar("SELECT status FROM documents WHERE id = $1")
+                .bind(document)
+                .fetch_one(&app.pool)
+                .await
+                .expect("the document");
+            assert_eq!(status, "DRAFT", "{blank_field} = {blank:?}");
+        }
+    }
+
+    assert_eq!(record_status(&app, supplier).await, "DRAFT", "not parked");
+    let changes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mdm_change_requests WHERE entity_id = $1")
+            .bind(supplier)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the change rows");
+    assert_eq!(changes, 0, "no change row");
+    let rows = trail(&app, &token, "PARTY", supplier).await;
+    assert_eq!(
+        events(&rows),
+        ["Party.Created CREATE", "Party.Updated UPDATE"],
+        "no audit row from a refused raise"
+    );
+}
+
+/// **Visible text is stored trimmed** ([#1045] criteria 3 and 6), and an
+/// invisible character at its edge is kept, as `non_blank` keeps it.
+///
+/// **Seen red on main**: `"  new text  "` was stored as sent.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn a_visible_governed_value_is_stored_trimmed() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-trim").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_TRIM", reviewer.id).await;
+
+    let form_data = json!({ "description": "  new text  ", "externalId": " \u{200B}EXT-EDGE " });
+    let document = change_document(&app, &token, type_id, supplier, form_data.clone()).await;
+    let submitted = submit(&app, &token, document).await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    decide(&app, &reviewer, document, "APPROVE").await;
+
+    assert_eq!(
+        stored_fields(&app, supplier).await,
+        json!({ "description": "new text", "externalId": "\u{200B}EXT-EDGE" })
+    );
+    // Criterion 8: the document is not rewritten; the approver saw it as sent.
+    let stored: Value = sqlx::query_scalar("SELECT form_data_json FROM documents WHERE id = $1")
+        .bind(document)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the document");
+    assert_eq!(stored, form_data);
+}
+
+/// **A blank-only change raised before the fix answers 409 at approval, and
+/// its rejection completes** ([#1045] criterion 7, the product owner's ruling
+/// of 2026-12-10). The document is put in that state behind the product's
+/// back, since the product no longer raises one.
+///
+/// **Seen red on main**: the approval answered 200 and stored the blank.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn an_old_blank_only_change_is_refused_at_approval_and_rejects() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-old").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_OLD", reviewer.id).await;
+
+    let form_data = json!({ "description": "raised" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    let submitted = submit(&app, &token, document).await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    sqlx::query("UPDATE documents SET form_data_json = $2 WHERE id = $1")
+        .bind(document)
+        .bind(json!({ "description": "   " }))
+        .execute(&app.pool)
+        .await
+        .expect("the stored blank-only change");
+
+    let refused = decision(&app, &reviewer, document, "APPROVE").await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(message.contains("alter nothing"), "{message}");
+    assert!(open_task(&app, document).await.is_some(), "not stranded");
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+
+    decide(&app, &reviewer, document, "REJECT").await;
+    assert_eq!(record_status(&app, supplier).await, "DRAFT", "put back");
+    assert_eq!(stored_fields(&app, supplier).await["description"], "Kept");
+    let outcome: Option<String> =
+        sqlx::query_scalar("SELECT outcome FROM mdm_change_requests WHERE document_id = $1")
+            .bind(document)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the change row");
+    assert_eq!(outcome.as_deref(), Some("REFUSED"));
+}

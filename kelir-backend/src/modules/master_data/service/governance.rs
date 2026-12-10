@@ -594,13 +594,24 @@ async fn apply(
     // refusal: it was readable when it was raised, `mark_submitted` is the last
     // write to `form_data_json`, and an approval that cannot be applied is a
     // state this design says cannot happen. If it does, it says so.
+    //
+    // **One that reads and now alters nothing is a refusal** ([#1045]): a
+    // change of a blank alone, raised before a blank was read as absent. The
+    // approval is refused by name and the rejection, which never reads the
+    // change, completes.
+    //
+    // [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
     let proposed =
-        domain::read_change(change.entity, form_data).map_err(|error| AppError::Internal {
+        domain::parse_change(change.entity, form_data).map_err(|error| AppError::Internal {
             source: anyhow::anyhow!(
                 "document {} was approved carrying a change that no longer reads as one: {error:?}",
                 change.document_id
             ),
         })?;
+
+    if proposed.is_empty() {
+        return Err(domain::nothing_to_apply());
+    }
 
     let written = match proposed {
         domain::ProposedChange::Party(party) => {

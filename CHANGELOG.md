@@ -231,6 +231,21 @@ a major version (release process §1).
   warning naming the variable and the workflow, not the value. Publish is
   unchanged. JWSS R-28.
 
+- **A governed party change's blank `description` or `externalId` leaves
+  the stored value** ([#1045](https://github.com/sujanto-gaws/kelir/issues/1045),
+  FR-MDM-010, the product owner's rulings of 2026-12-10). This closes the
+  `[1.0.0]` note that a governed change's `description` was not covered. A
+  blank one, empty, whitespace or invisible alone (such as U+200B), was
+  applied at approval over the stored value. It is now absent, as on a
+  direct edit: beside another field, the other is applied and the blank one
+  is left as it is, and `Party.ChangeApproved` names no move of it. Visible
+  text is stored trimmed, with an invisible character at its edge kept.
+  **A change of a blank alone is now refused when it is raised**, at
+  submit, with 422 `CHANGE_EMPTY`, and the submit rolls back. One raised
+  before the upgrade answers 409 `CONFLICT` at approval, saying why, and
+  its rejection completes. The document's stored form data is not
+  rewritten. No migration.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening

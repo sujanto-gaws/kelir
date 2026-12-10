@@ -56,6 +56,7 @@ use uuid::Uuid;
 
 use super::RecordStatus;
 use crate::error::{AppError, ValidationDetail};
+use crate::utils::text::non_blank;
 
 /// Which record a change is about — the same two entities the document link
 /// resolves, named here so this module does not depend on the document's enum.
@@ -171,12 +172,21 @@ pub struct FacilityChange {
 
 impl ProposedChange {
     /// Whether it would write anything at all.
+    ///
+    /// **A blank `externalId` or `description` is absent** ([#1045]): it asks
+    /// [`non_blank`], as the normaliser in [`read_change`] does, so a change
+    /// the raise accepts is one the approval applies, and a change of a blank
+    /// alone is refused when it is raised rather than approved as nothing.
+    ///
+    /// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
     pub fn is_empty(&self) -> bool {
+        let absent = |value: &Option<String>| value.as_deref().and_then(non_blank).is_none();
+
         match self {
             Self::Party(change) => {
                 change.status_id.is_none()
-                    && change.external_id.is_none()
-                    && change.description.is_none()
+                    && absent(&change.external_id)
+                    && absent(&change.description)
                     && change.additional_attributes.is_none()
             }
             Self::Facility(change) => {
@@ -212,6 +222,29 @@ const UNSUPPORTED_KEYS: &[&str] = &[
 /// * a shape that is not an object, or a value of the wrong type;
 /// * a change that would write nothing, which is an approval nobody needs.
 pub fn read_change(entity: GovernedEntity, form_data: &Value) -> Result<ProposedChange, AppError> {
+    let change = parse_change(entity, form_data)?;
+
+    if change.is_empty() {
+        return Err(refusal(
+            "formData",
+            "required",
+            "CHANGE_EMPTY",
+            "this change would alter nothing; there is nothing for an approver to approve",
+        ));
+    }
+
+    Ok(change)
+}
+
+/// [`read_change`] without the emptiness refusal, for the approval, which
+/// answers an empty change with [`nothing_to_apply`] instead.
+///
+/// **A party's `externalId` and `description` are normalised here** as the
+/// direct edit normalises them ([#1045]): trimmed, and absent when
+/// [blank](non_blank), so a blank leaves the stored value as it is.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+pub fn parse_change(entity: GovernedEntity, form_data: &Value) -> Result<ProposedChange, AppError> {
     let Some(fields) = form_data.as_object() else {
         return Err(refusal(
             "formData",
@@ -247,25 +280,22 @@ pub fn read_change(entity: GovernedEntity, form_data: &Value) -> Result<Proposed
         )
     };
 
-    let change = match entity {
+    let present = |value: Option<String>| value.as_deref().and_then(non_blank).map(str::to_owned);
+
+    Ok(match entity {
         GovernedEntity::Party => {
-            ProposedChange::Party(serde_json::from_value(form_data.clone()).map_err(unreadable)?)
+            let change: PartyChange =
+                serde_json::from_value(form_data.clone()).map_err(unreadable)?;
+            ProposedChange::Party(PartyChange {
+                external_id: present(change.external_id),
+                description: present(change.description),
+                ..change
+            })
         }
         GovernedEntity::Facility => {
             ProposedChange::Facility(serde_json::from_value(form_data.clone()).map_err(unreadable)?)
         }
-    };
-
-    if change.is_empty() {
-        return Err(refusal(
-            "formData",
-            "required",
-            "CHANGE_EMPTY",
-            "this change would alter nothing; there is nothing for an approver to approve",
-        ));
-    }
-
-    Ok(change)
+    })
 }
 
 /// The refusal for a second change over a record that already has one.
@@ -315,6 +345,21 @@ pub fn moved_since_parked(status: Option<RecordStatus>) -> AppError {
          carries can no longer be applied to it; reject this document to close the task, and \
          raise the change again against the record as it now stands"
     ))
+}
+
+/// The refusal for an **approval** of a change that now alters nothing
+/// ([#1045]): one raised before a blank was read as absent, of a blank alone.
+///
+/// A 409 naming why, as [`moved_since_parked`] is, and for its reason: the
+/// approval cannot be applied, and the rejection is the way out, which
+/// `settle` completes because it never reads the change.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+pub fn nothing_to_apply() -> AppError {
+    AppError::conflict(
+        "this change would alter nothing: a blank value is read as no change, and the change \
+         this document carries holds nothing else; reject this document to close the task",
+    )
 }
 
 /// The refusal for a record whose status cannot take a change.
@@ -406,6 +451,51 @@ mod tests {
     #[test]
     fn a_change_that_would_write_nothing_is_refused() {
         assert!(read_change(GovernedEntity::Party, &json!({})).is_err());
+    }
+
+    /// **`is_empty` asks `non_blank`** ([#1045] criterion 4), on a change
+    /// built without the normaliser, so this side is held on its own. Red with
+    /// `is_empty` back on `is_none`.
+    ///
+    /// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+    #[test]
+    fn a_change_of_only_a_blank_is_empty() {
+        for blank in ["", "   ", "\u{200B}"] {
+            let description = ProposedChange::Party(PartyChange {
+                description: Some(blank.to_owned()),
+                ..PartyChange::default()
+            });
+            let external_id = ProposedChange::Party(PartyChange {
+                external_id: Some(blank.to_owned()),
+                ..PartyChange::default()
+            });
+
+            assert!(description.is_empty(), "{blank:?}");
+            assert!(external_id.is_empty(), "{blank:?}");
+        }
+    }
+
+    /// **The normaliser asks `non_blank`** ([#1045] criteria 1, 3 and 4): a
+    /// blank is absent and visible text is trimmed, an invisible edge kept.
+    /// Red with the normaliser removed from `parse_change`.
+    ///
+    /// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+    #[test]
+    fn a_blank_is_read_as_absent_and_visible_text_trimmed() {
+        for blank in ["", "   ", "\u{200B}"] {
+            let ProposedChange::Party(change) = parse_change(
+                GovernedEntity::Party,
+                &json!({ "description": blank, "externalId": "  \u{200B}SUP-1 " }),
+            )
+            .expect("a change") else {
+                panic!("a party's change");
+            };
+
+            assert_eq!(change.description, None, "{blank:?}");
+            assert_eq!(change.external_id.as_deref(), Some("\u{200B}SUP-1"));
+        }
+
+        assert!(read_change(GovernedEntity::Party, &json!({ "externalId": " " })).is_err());
     }
 
     #[test]
