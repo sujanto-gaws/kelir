@@ -3292,6 +3292,198 @@ async fn a_body_over_the_cap_inside_a_text_part_is_the_cap_refusal() {
     );
 }
 
+impl Watching {
+    /// What the upload answers to `head` followed by a body that never ends,
+    /// or `None` if after `patience` it is still waiting for more of it.
+    async fn answer_to_a_stalled_body(
+        &self,
+        document: Uuid,
+        head: Vec<u8>,
+        patience: Duration,
+    ) -> Option<(StatusCode, Value)> {
+        let body = Body::from_stream(
+            stream::iter([Ok::<_, std::io::Error>(Bytes::from(head))]).chain(stream::pending()),
+        );
+
+        tokio::time::timeout(patience, self.post_body(document, body))
+            .await
+            .ok()
+    }
+
+    /// Posts `body` as it is, frames and all.
+    async fn post_body(&self, document: Uuid, body: Body) -> (StatusCode, Value) {
+        let answered = self
+            .app
+            .router()
+            .oneshot(request(
+                Method::POST,
+                &format!("/api/v1/documents/{document}/attachments"),
+                &self.token,
+                multipart_type(),
+                body,
+            ))
+            .await
+            .expect("the router answers");
+        let status = answered.status();
+        let bytes = to_bytes(answered.into_body(), usize::MAX)
+            .await
+            .expect("the answer");
+
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}
+
+/// **The byte bound is four a character, exactly** (#845 AC4): a text part
+/// whose bytes reach the bound is still read, and one byte past it is refused
+/// there, without waiting for the rest of the body. The body never ends, so
+/// only a bound held as the bytes arrive can answer it. Mutation-tested: a
+/// bound of `4 × limit + 1` or `5 × limit`, or one checked before the chunk is
+/// counted, waits on the first case; `4 × limit − 1` or `3 × limit` answers
+/// the second.
+#[tokio::test]
+async fn a_text_part_is_refused_one_byte_past_its_byte_bound_and_not_at_it() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let mut documents = 0;
+
+    for (path, code, bound) in [
+        ("description", "DESCRIPTION_TOO_LONG", 8_000),
+        ("categoryId", "CATEGORY_ID_TOO_LONG", 400),
+    ] {
+        for held in [bound + 1, bound] {
+            documents += 1;
+
+            let document = watching
+                .document(&format!("PR_STREAM_BOUND_{documents}"))
+                .await;
+            let mut head =
+                format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{path}\"\r\n\r\n")
+                    .into_bytes();
+
+            head.extend_from_slice("a".repeat(held).as_bytes());
+
+            let patience = Duration::from_secs(if held > bound { 10 } else { 2 });
+            let answer = watching
+                .answer_to_a_stalled_body(document, head, patience)
+                .await;
+
+            if held > bound {
+                let (status, refused) =
+                    answer.unwrap_or_else(|| panic!("{path}: {held} bytes held, no answer"));
+
+                assert_eq!(
+                    status,
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{path}: {refused}"
+                );
+                assert!(refused_at(&refused, path, "maxLength", code), "{refused}");
+                watching
+                    .nothing_written(document, &format!("{path} past its bound"))
+                    .await;
+            } else {
+                assert!(
+                    answer.is_none(),
+                    "{path}: {held} bytes, within the bound, were refused unread: {answer:?}"
+                );
+            }
+        }
+    }
+}
+
+/// **A text part's refusal comes before a missing file part** (#845 AC8):
+/// parts are judged in arrival order, and the file's own refusals, `file`
+/// being absent among them, come after the body. Mutation-tested: a text
+/// refusal held back until the file part is found answers `FILE_REQUIRED`.
+#[tokio::test]
+async fn a_text_part_refusal_comes_before_a_missing_file_part() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let category_over = "a".repeat(101);
+    let mut documents = 0;
+
+    for (part, path, rule, code) in [
+        (
+            Part::Text("description", "a\0b"),
+            "description",
+            "pattern",
+            "INVALID_CHARACTER",
+        ),
+        (
+            Part::Text("categoryId", &category_over),
+            "categoryId",
+            "maxLength",
+            "CATEGORY_ID_TOO_LONG",
+        ),
+    ] {
+        documents += 1;
+
+        let document = watching
+            .document(&format!("PR_STREAM_NO_FILE_{documents}"))
+            .await;
+        let (status, refused) = watching.post(document, multipart(&[part])).await;
+
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{code}: {refused}"
+        );
+        assert!(refused_at(&refused, path, rule, code), "{refused}");
+    }
+}
+
+/// **A body that ends inside a text part is a malformed body, answered as
+/// one** (#845 AC8, AC9), and nothing is stored. The read error comes before
+/// the part's own refusals, so the NUL in what did arrive is not what is
+/// answered. The part's bytes arrive in one frame and the body ends after it,
+/// so the handler has them before the read fails. Mutation-tested: a text
+/// part's read error taken as the end of the part answers `INVALID_CHARACTER`.
+#[tokio::test]
+async fn a_body_that_ends_inside_a_text_part_is_malformed_and_stores_nothing() {
+    let watching = watching(ROOMY, |_| {}).await;
+    let file = pdf_of(1024);
+    let mut documents = 0;
+
+    for path in ["description", "categoryId"] {
+        documents += 1;
+
+        let document = watching
+            .document(&format!("PR_STREAM_CUT_TEXT_{documents}"))
+            .await;
+        let mut body = multipart(&[Part::File("q.pdf", &file)]);
+
+        // The closing boundary goes, and a text part starts and never ends.
+        body.truncate(body.len() - format!("--{BOUNDARY}--\r\n").len());
+        body.extend_from_slice(
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{path}\"\r\n\r\na\0b")
+                .as_bytes(),
+        );
+
+        let ending = stream::once(async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+
+            Ok::<_, std::io::Error>(Bytes::new())
+        });
+        let body = Body::from_stream(
+            stream::iter([Ok::<_, std::io::Error>(Bytes::from(body))]).chain(ending),
+        );
+        let (status, refused) = watching.post_body(document, body).await;
+
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path}: {refused}"
+        );
+        assert!(
+            refused_at(&refused, "file", "required", "FILE_REQUIRED"),
+            "{path}: {refused}"
+        );
+        watching
+            .nothing_written(document, &format!("a body cut inside {path}"))
+            .await;
+    }
+}
+
 /// Runs `work` under a subscriber of its own, and hands back its answer and
 /// what it logged at `level` or above.
 async fn logged<T>(level: tracing::Level, work: impl Future<Output = T>) -> (T, String) {
