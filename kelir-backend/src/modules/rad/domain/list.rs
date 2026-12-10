@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::error::{AppError, ValidationDetail};
 use crate::response::Pagination;
 use crate::utils::serde::present_or_absent;
-use crate::utils::text::is_blank_text;
+use crate::utils::text::{is_blank_text, non_blank};
 
 /// Longest `listKey` §5.6 holds — `list_key VARCHAR(64)`.
 pub const MAX_LIST_KEY_LENGTH: usize = 64;
@@ -23,6 +23,14 @@ pub const MAX_LIST_KEY_LENGTH: usize = 64;
 pub const MAX_TITLE_LENGTH: usize = 200;
 /// Longest `columnKey` / `filterKey` §5.7–§5.8 hold — `VARCHAR(64)`.
 pub const MAX_KEY_LENGTH: usize = 64;
+/// Longest column `dataType`, `format` and `width` §5.7 holds — each
+/// `VARCHAR(40)` ([#972]). Counted in characters on the trimmed value, which is
+/// what is stored; a blank one is absent, stored NULL and not counted.
+///
+/// [#972]: https://github.com/sujanto-gaws/kelir/issues/972
+pub const MAX_DATA_TYPE_LENGTH: usize = 40;
+pub const MAX_FORMAT_LENGTH: usize = 40;
+pub const MAX_WIDTH_LENGTH: usize = 40;
 
 /// The page-size window `ck_rad_lists_page_size` enforces.
 ///
@@ -294,6 +302,23 @@ fn check_columns(columns: &[ListColumnInput], details: &mut Vec<ValidationDetail
             true,
             details,
         );
+
+        for (name, value, max) in [
+            ("dataType", &column.data_type, MAX_DATA_TYPE_LENGTH),
+            ("format", &column.format, MAX_FORMAT_LENGTH),
+            ("width", &column.width, MAX_WIDTH_LENGTH),
+        ] {
+            // Blank is absent (#797), stored NULL, so it is not counted.
+            if let Some(value) = value.as_deref().and_then(non_blank) {
+                bounded(
+                    value,
+                    &format!("columns.{index}.{name}"),
+                    max,
+                    false,
+                    details,
+                );
+            }
+        }
 
         let key = column.column_key.trim();
 
@@ -583,5 +608,153 @@ mod tests {
         .expect("parses");
 
         assert!(parsed.is_sortable);
+    }
+
+    // -- A column's dataType, format and width (#972) -----------------------
+
+    /// Writes one optional field of a column.
+    type Setter = fn(&mut ListColumnInput, String);
+
+    /// Each optional column field, its wire name and its bound.
+    fn optional_fields() -> [(&'static str, usize, Setter); 3] {
+        [
+            ("dataType", MAX_DATA_TYPE_LENGTH, |c, v| {
+                c.data_type = Some(v)
+            }),
+            ("format", MAX_FORMAT_LENGTH, |c, v| c.format = Some(v)),
+            ("width", MAX_WIDTH_LENGTH, |c, v| c.width = Some(v)),
+        ]
+    }
+
+    /// A create whose second column holds `value` in the field `set` writes.
+    fn with_second(set: Setter, value: &str) -> CreateListRequest {
+        let mut request = create();
+        let mut offender = column("amount");
+        set(&mut offender, value.to_owned());
+        request.columns = vec![column("code"), offender];
+        request
+    }
+
+    #[test]
+    fn each_optional_column_bound_is_the_stored_width() {
+        assert_eq!(MAX_DATA_TYPE_LENGTH, 40);
+        assert_eq!(MAX_FORMAT_LENGTH, 40);
+        assert_eq!(MAX_WIDTH_LENGTH, 40);
+    }
+
+    /// **#972 criteria 1, 3 and 7.** 40 characters, multi-byte ones included,
+    /// pass; 41 are one `TOO_LONG` at the field's own path, in `label`'s words.
+    #[test]
+    fn an_optional_column_field_is_bounded_at_forty_characters() {
+        for (name, max, set) in optional_fields() {
+            for unit in ["x", "é", "字"] {
+                let at = unit.repeat(max);
+                assert!(
+                    validate_create_list(&with_second(set, &at)).is_ok(),
+                    "{name} of {max} {unit}"
+                );
+
+                let over = unit.repeat(max + 1);
+                let refused =
+                    details(validate_create_list(&with_second(set, &over)).expect_err("refused"));
+                let path = format!("columns.1.{name}");
+
+                assert_eq!(refused.len(), 1, "{name}: {refused:?}");
+                assert_eq!(refused[0].path, path);
+                assert_eq!(refused[0].rule, "maxLength");
+                assert_eq!(refused[0].code, "TOO_LONG");
+                assert_eq!(
+                    refused[0].message,
+                    format!("{path} must be at most 40 characters")
+                );
+            }
+        }
+    }
+
+    /// **#972 criterion 4.** The count is on the trimmed value, which is what
+    /// is stored.
+    #[test]
+    fn an_optional_column_field_is_counted_after_the_trim() {
+        for (name, max, set) in optional_fields() {
+            let padded = format!("  {}\t ", "x".repeat(max));
+            assert!(
+                validate_create_list(&with_second(set, &padded)).is_ok(),
+                "{name}"
+            );
+
+            let over = format!(" {}", "x".repeat(max + 1));
+            assert!(
+                validate_create_list(&with_second(set, &over)).is_err(),
+                "{name}"
+            );
+        }
+    }
+
+    /// **#972 criterion 5.** A blank value is absent, so it is not counted,
+    /// however many characters of nothing it holds.
+    #[test]
+    fn a_blank_optional_column_field_is_not_counted() {
+        for (name, max, set) in optional_fields() {
+            for blank in [
+                String::new(),
+                "   ".to_owned(),
+                "\u{200B}".to_owned(),
+                " ".repeat(max + 1),
+                "\u{200B}".repeat(max + 1),
+            ] {
+                assert!(
+                    validate_create_list(&with_second(set, &blank)).is_ok(),
+                    "{name} {blank:?}"
+                );
+            }
+        }
+    }
+
+    /// **#972 criteria 2 and 6.** Every offender in one refusal, in column
+    /// order, on update as on create, beside a duplicate key.
+    #[test]
+    fn every_over_long_column_field_is_reported_at_once() {
+        let long = "x".repeat(41);
+        let mut first = column("code");
+        first.data_type = Some(long.clone());
+        first.format = Some(long.clone());
+        first.width = Some(long.clone());
+        let mut second = column("code");
+        second.format = Some(long.clone());
+        let columns = vec![first, second];
+
+        let mut request = create();
+        request.columns = columns.clone();
+        let update = UpdateListRequest {
+            title: None,
+            entity_id: None,
+            default_sort: None,
+            page_size: None,
+            status: None,
+            columns: Some(columns),
+            filters: None,
+        };
+
+        for refused in [
+            validate_create_list(&request).expect_err("refused"),
+            validate_update_list(&update).expect_err("refused"),
+        ] {
+            let told: Vec<(String, String)> = details(refused)
+                .into_iter()
+                .map(|detail| (detail.path, detail.code))
+                .collect();
+
+            assert_eq!(
+                told,
+                [
+                    ("columns.0.dataType", "TOO_LONG"),
+                    ("columns.0.format", "TOO_LONG"),
+                    ("columns.0.width", "TOO_LONG"),
+                    ("columns.1.format", "TOO_LONG"),
+                    ("columns.1.columnKey", "DUPLICATE"),
+                ]
+                .map(|(path, code)| (path.to_owned(), code.to_owned()))
+            );
+        }
     }
 }

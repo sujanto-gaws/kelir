@@ -301,7 +301,7 @@ async fn get_list(
     responses(
         (status = 201, description = "Created", body = ListDefinition),
         (status = 409, description = "That listKey is already in use"),
-        (status = 422, description = "Validation failed. A blank listKey or title, or a blank columnKey, filterKey or label of a column or filter, is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797)")
+        (status = 422, description = "Validation failed. A blank listKey or title, or a blank columnKey, filterKey or label of a column or filter, is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797). A column's dataType, format and width are each at most 40 characters, counted on the trimmed value that is stored, or TOO_LONG (#972); one sent blank is absent: it is not checked, is stored NULL and reads back null")
     ),
     security(("bearer" = []))
 )]
@@ -321,7 +321,7 @@ async fn create_list(
     responses(
         (status = 200, description = "Updated; a collection that is sent replaces the stored set", body = ListDefinition),
         (status = 404, description = "No such list definition"),
-        (status = 422, description = "Validation failed. A title, columnKey, filterKey or label sent blank is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797)")
+        (status = 422, description = "Validation failed. A title, columnKey, filterKey or label sent blank is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797). A column's dataType, format and width are each at most 40 characters, counted on the trimmed value that is stored, or TOO_LONG (#972); one sent blank is absent: it is not checked, is stored NULL and reads back null")
     ),
     security(("bearer" = []))
 )]

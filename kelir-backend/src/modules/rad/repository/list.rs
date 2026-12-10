@@ -11,6 +11,7 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use crate::utils::search::like_contains;
+use crate::utils::text::non_blank;
 
 use crate::modules::rad::domain::list::FilterType;
 use crate::modules::rad::domain::{
@@ -396,10 +397,10 @@ pub async fn replace_columns(
             list_id,
             column.column_key.trim(),
             column.label.trim(),
-            column.data_type.as_deref(),
-            column.format.as_deref(),
+            column.data_type.as_deref().and_then(non_blank),
+            column.format.as_deref().and_then(non_blank),
             column.is_sortable,
-            column.width.as_deref(),
+            column.width.as_deref().and_then(non_blank),
             index as i32,
             actor,
         )

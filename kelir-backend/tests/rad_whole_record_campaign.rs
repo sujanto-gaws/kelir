@@ -93,12 +93,12 @@ const WHOLE_RECORD_MESSAGE: &str = "A `var` in this `calculate` names no field, 
      whole record, and a publish cannot see which fields it depends on. Name each field it needs \
      as a path of its own (JFSS S12.2).";
 
-/// `engine.rs`'s `COMPUTED_PATH_MESSAGE` (#822), also private.
+/// `engine.rs`'s `COMPUTED_PATH_MESSAGE` (#822), also private, as #947
+/// reworded it to claim no loop.
 const COMPUTED_PATH_MESSAGE: &str = "A `var`, `missing` or `missing_some` in this expression \
      works out the path it reads as it runs, or climbs out of its scope to read it, so a publish \
-     cannot see what it reads: the order this form's fields are evaluated in takes no account of \
-     it, and a loop through it goes unseen. Write each path as a string, with any default beside \
-     it; an iterator's body reads only its element (JFSS S12.2).";
+     cannot see what it reads. Write each path as a string, with any default beside it; an \
+     iterator's body reads only its element (JFSS S12.2).";
 
 fn number_field(key: &str) -> Value {
     json!({
