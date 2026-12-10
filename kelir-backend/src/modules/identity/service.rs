@@ -815,15 +815,19 @@ fn duplicate_role_to_conflict(error: sqlx::Error) -> AppError {
 /// row, taken first, so they queue there; their key-share locks do not
 /// conflict with each other.
 ///
-/// **What a later change to a delete must keep.** [#902] will make
-/// `delete_department` refuse over grants and tasks scoped to the department.
-/// Its order must stay department → dependents, and what it reads after the
-/// department lock must be plain reads, or locks that conflict with nothing a
-/// user's write holds: no lock on a `users` row (an edit holds it
-/// `FOR NO KEY UPDATE` while it waits on the department), and no `FOR UPDATE`
-/// or `FOR NO KEY UPDATE` on a `roles` row (a user's write holds it
-/// `FOR KEY SHARE` after the department, and so would wait on the delete while
-/// the delete waited on it). The same holds for `delete_role`.
+/// **What a change to a delete must keep.** Since [#902],
+/// `delete_department` also refuses over live grants and open tasks scoped to
+/// the department, counted in the same `dependents` read, whose plain reads
+/// join `users` and `roles`. Its order stays department → dependents, and what
+/// it reads after the department lock must stay plain reads, or locks that
+/// conflict with nothing a user's write holds: no lock on a `users` row (an
+/// edit holds it `FOR NO KEY UPDATE` while it waits on the department), and
+/// no `FOR UPDATE` or `FOR NO KEY UPDATE` on a `roles` row (a user's write
+/// holds it `FOR KEY SHARE` after the department, and so would wait on the
+/// delete while the delete waited on it). The same holds for `delete_role`.
+/// `tests/identity_users.rs`'s
+/// `a_department_delete_and_a_user_edit_with_roles_never_deadlock` holds the
+/// two together, in both orders.
 ///
 /// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
 /// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
