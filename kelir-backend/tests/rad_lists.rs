@@ -578,3 +578,31 @@ async fn every_over_long_column_field_is_in_one_refusal() {
         );
     }
 }
+
+/// **#972 criterion 4, at the shared bound.** `bounded` counts the trimmed
+/// value for every field it guards, not only the three #972 added: a column's
+/// `columnKey` and `label`, padded past their bounds of 64 and 200, are stored
+/// trimmed and so are accepted. The three new fields reach `bounded` already
+/// trimmed by `non_blank`, so they cannot show a count taken before the trim;
+/// these two can.
+#[tokio::test]
+async fn a_padded_column_key_and_label_at_their_bounds_are_accepted_trimmed() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let key = "k".repeat(64);
+    let label = "x".repeat(200);
+
+    let created = create_list(
+        &app,
+        &token,
+        json!({
+            "listKey": "padded-bounds",
+            "title": "Padded",
+            "columns": [{"columnKey": format!(" {key}\t"), "label": format!("  {label} ")}]
+        }),
+    )
+    .await;
+
+    assert_eq!(created["columns"][0]["columnKey"], key.as_str());
+    assert_eq!(created["columns"][0]["label"], label.as_str());
+}
