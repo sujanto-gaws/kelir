@@ -132,6 +132,14 @@ pub async fn create_document(
         check_entity(&mut transaction, tenant_id, entity).await?;
     }
 
+    check_requested_for(
+        &mut transaction,
+        tenant_id,
+        request.requested_for_department_id,
+        request.requested_for_facility_id,
+    )
+    .await?;
+
     // The server's answer, never the client's — see the module documentation.
     let form_data = secure(
         &pinned,
@@ -289,6 +297,17 @@ pub async fn update_document(
     if let Some(Some(entity)) = entity_change {
         check_entity(&mut transaction, tenant_id, entity).await?;
     }
+
+    // Checked whenever the request names one, unchanged or not: the update
+    // writes what it is sent, so naming a department that has since been
+    // deleted is naming it again (#902). Clearing names nothing.
+    check_requested_for(
+        &mut transaction,
+        tenant_id,
+        request.requested_for_department_id.flatten(),
+        request.requested_for_facility_id.flatten(),
+    )
+    .await?;
 
     let form_data = match &request.form_data {
         Some(submitted) => {
@@ -664,6 +683,57 @@ async fn check_entity(
     )]))
 }
 
+/// Refuses a requested department that is not a live department of the
+/// caller's tenant, and a requested facility that is not a facility of it
+/// ([#906], [#902]), holding each `FOR KEY SHARE` until the write commits.
+///
+/// The foreign keys carry no tenant, so before this check another tenant's
+/// department or facility was stored and echoed back. The refusal is the 422
+/// an id that does not exist gets, and says nothing about another tenant's
+/// rows: a caller learns only that the id is not one of theirs. A deleted
+/// department of the caller's own tenant is refused the same way, by the
+/// product owner's ruling on #902; a deleted facility is not, as
+/// [`repo::lock_requested_facility`] says.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+async fn check_requested_for(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    department: Option<Uuid>,
+    facility: Option<Uuid>,
+) -> Result<(), AppError> {
+    let mut details = Vec::new();
+
+    if let Some(department) = department {
+        if !repo::lock_requested_department(transaction, tenant_id, department).await? {
+            details.push(ValidationDetail::new(
+                "requestedForDepartmentId",
+                "reference",
+                "NOT_FOUND",
+                format!("no department {department} in this tenant"),
+            ));
+        }
+    }
+
+    if let Some(facility) = facility {
+        if !repo::lock_requested_facility(transaction, tenant_id, facility).await? {
+            details.push(ValidationDetail::new(
+                "requestedForFacilityId",
+                "reference",
+                "NOT_FOUND",
+                format!("no facility {facility} in this tenant"),
+            ));
+        }
+    }
+
+    if details.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::validation(details))
+    }
+}
+
 fn empty_object() -> Value {
     json!({})
 }
@@ -715,9 +785,10 @@ fn insert_error(error: sqlx::Error) -> AppError {
         sqlx::Error::Database(database) if database.is_unique_violation() => {
             AppError::conflict("a document with this reference already exists")
         }
-        // A department or facility that does not exist arrives as a foreign-key
-        // violation: unlike the entity link, they are not polymorphic and the
-        // constraint is the check. A 422 naming the field beats a 500.
+        // A department or facility is checked, tenant and all, and held
+        // before the insert (`check_requested_for`, #906), so this is not
+        // reached through either. It stays for a reference added later without
+        // a check of its own: a 422 beats a 500.
         sqlx::Error::Database(database) if database.is_foreign_key_violation() => {
             AppError::validation(vec![ValidationDetail::new(
                 "requestedForDepartmentId",

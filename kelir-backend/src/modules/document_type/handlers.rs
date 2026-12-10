@@ -142,8 +142,8 @@ async fn get_type(
     post, path = "/api/v1/document-types", tag = "document-type",
     request_body = CreateDocumentTypeRequest,
     responses(
-        (status = 201, description = "Created", body = DocumentType),
-        (status = 409, description = "That typeCode is already in use"),
+        (status = 201, description = "Created. typeCode is trimmed and upper-cased in ASCII before it is stored and returned (#873); a type stored before that may be lower-case and is returned as stored", body = DocumentType),
+        (status = 409, description = "CONFLICT: a live type of the tenant already has this typeCode once both are upper-cased in ASCII, so PO is refused while po exists and the other way round (#873)"),
         (status = 422, description = "Validation failed, or a binding names something that does not exist. A blank typeCode or name is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797)")
     ),
     security(("bearer" = []))

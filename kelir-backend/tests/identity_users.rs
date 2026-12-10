@@ -1773,6 +1773,229 @@ async fn a_department_delete_waits_on_a_placement_in_flight() {
     }
 }
 
+/// The table locks `pid` holds or waits for on `users` and `roles`, as
+/// `(table, mode)`. A `SELECT` that only reads takes `AccessShareLock`; one
+/// that locks rows, `FOR KEY SHARE` up to `FOR UPDATE`, takes `RowShareLock`
+/// on the table for as long as it holds them, and a write `RowExclusiveLock`.
+/// A row lock on either table therefore shows here as a mode other than
+/// `AccessShareLock`, and so does a wait on one of their rows (`tuple`).
+async fn locks_on_users_and_roles(app: &TestApp, pid: i32) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT c.relname::text, l.mode FROM pg_locks l
+         JOIN pg_class c ON c.oid = l.relation
+         WHERE l.pid = $1 AND c.relname IN ('users', 'roles')
+         ORDER BY 1, 2",
+    )
+    .bind(pid)
+    .fetch_all(&app.pool)
+    .await
+    .expect("read pg_locks")
+}
+
+/// Fails if `locks`, a delete's, hold or wait for anything on `users` or
+/// `roles` beyond a plain read's `AccessShareLock`.
+fn assert_reads_only(locks: &[(String, String)], when: &str) {
+    assert!(
+        locks.iter().all(|(_, mode)| mode == "AccessShareLock"),
+        "the department delete took a row lock on users or roles {when}: {locks:?}"
+    );
+}
+
+/// A response that is not a 500: a deadlock (`40P01`) aborts one of the two
+/// transactions, and the API answers that as a server error.
+fn assert_not_deadlocked(response: &common::TestResponse, what: &str) {
+    assert_ne!(
+        response.status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{what} answered 500, as a deadlock (40P01) does: {}",
+        response.body
+    );
+    assert!(
+        !response
+            .body
+            .to_string()
+            .to_lowercase()
+            .contains("deadlock"),
+        "{what} reports a deadlock: {}",
+        response.body
+    );
+}
+
+/// **Plan 23 §4 *Conflicts*: [#902]'s department delete against [#911]'s user
+/// edit, both through the API, in both orders, never deadlock.** The edit
+/// sets `departmentId` and `roleIds`, so it takes the user's row `FOR NO KEY
+/// UPDATE`, then the department and its roles `FOR KEY SHARE`. The delete
+/// takes the department `FOR UPDATE`, then counts its dependents with plain
+/// reads that join `users` and `roles`.
+///
+/// - **The delete first**, held mid-count: the holder takes `workflow_tasks`
+///   away, the last table the count reads, so the delete has opened `users`
+///   and `roles` and waits there holding the department. The edit comes in
+///   and waits on the department, holding its user's row. Released, the
+///   delete reads on: it counts the user already in the department and
+///   answers 409, then the edit answers 200; or, for a user moving in, it
+///   counts none and answers 204, then the edit finds the department deleted
+///   and answers 422.
+/// - **The edit first**, held at its write to `users` with its department and
+///   roles locked: the delete waits on the department, and once the edit
+///   commits counts the user it placed and answers 409.
+///
+/// While the delete waits and while it holds, `pg_locks` shows it on `users`
+/// and `roles` with `AccessShareLock` alone: no row lock on either.
+///
+/// **Seen red** with `dependents` counting users through `FOR UPDATE`, `FOR
+/// KEY SHARE` on users, or a `FOR UPDATE` on roles: mid-count, `pg_locks`
+/// showed the delete on that table with `RowShareLock`. With that check
+/// set aside, the `FOR UPDATE` on users deadlocked in the delete-first round:
+/// the delete waited on the user's row the edit held while the edit waited on
+/// the department, Postgres broke the cycle with `40P01`, and the edit
+/// answered 500. The `FOR KEY SHARE` on users and the `FOR UPDATE` on roles
+/// close no cycle with this edit, which is why the `pg_locks` check is here.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_department_delete_and_a_user_edit_with_roles_never_deadlock() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let home = department(&app, "B2J-HOME").await;
+    let first_role = grantable_role(&app, "B2J_FIRST").await;
+    let second_role = grantable_role(&app, "B2J_SECOND").await;
+
+    // The delete first: a user already in the department, and one moving in.
+    for (what, already_in) in [
+        ("an edit of a user in the department", true),
+        ("an edit moving a user in", false),
+    ] {
+        let suffix = if already_in { "IN" } else { "MOVING" };
+        let leaving = department(&app, &format!("B2J-LEAVING-{suffix}")).await;
+        let username = format!("b2j.delete.first.{}", suffix.to_lowercase());
+        let from = if already_in { leaving } else { home };
+        let user = placed_user(&app, &token, &username, from, &[first_role]).await;
+
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("LOCK TABLE workflow_tasks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holding)
+            .await
+            .expect("hold the workflow tasks");
+        let deleting = spawn_delete(
+            &app,
+            &token,
+            format!("/api/v1/organization/departments/{leaving}"),
+        );
+        let (deleter, counting) = held_up(&app, holder_pid, &deleting, "the delete").await;
+        let awaited: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname::text FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+             WHERE l.pid = $1 AND NOT l.granted",
+        )
+        .bind(deleter)
+        .fetch_all(&app.pool)
+        .await
+        .expect("read what the delete waits for");
+        assert!(
+            counting.contains("AS \"children!\"") && awaited == ["workflow_tasks"],
+            "the delete was held somewhere other than its count's open tasks: \
+             {awaited:?} in {counting}"
+        );
+        let mid_count = locks_on_users_and_roles(&app, deleter).await;
+        assert_eq!(
+            mid_count
+                .iter()
+                .map(|(table, _)| table.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            ["roles", "users"].into(),
+            "the delete was held before its count opened users and roles: {mid_count:?}"
+        );
+        assert_reads_only(&mid_count, "mid-count");
+
+        let body = json!({ "departmentId": leaving, "roleIds": [second_role] });
+        let editing = spawn_edit(&app, &token, user, body);
+        let (_, waiting) = held_up(&app, deleter, &editing, what).await;
+        assert!(
+            waiting.contains("departments") && waiting.contains("FOR KEY SHARE"),
+            "{what} waited somewhere other than its department read: {waiting}"
+        );
+        assert_reads_only(
+            &locks_on_users_and_roles(&app, deleter).await,
+            &format!("with {what} waiting on it"),
+        );
+        holding
+            .rollback()
+            .await
+            .expect("release the workflow tasks");
+
+        let deleted = answer(deleting, "the delete").await;
+        let edited = answer(editing, what).await;
+        assert_not_deadlocked(&deleted, "the delete");
+        assert_not_deadlocked(&edited, what);
+
+        if already_in {
+            assert_refused(&deleted, StatusCode::CONFLICT, "CONFLICT", "the delete");
+            assert_eq!(edited.status, StatusCode::OK, "{what}: {}", edited.body);
+            assert!(department_is_live(&app, leaving).await);
+            assert_eq!(grants_of(&app, user).await, [second_role], "{what}");
+        } else {
+            assert_no_content(&deleted, "the delete");
+            assert_eq!(
+                placed_details(&edited),
+                [detail("departmentId", "exists", "NOT_FOUND")],
+                "{what} was placed in a department deleted while it waited"
+            );
+            assert!(!department_is_live(&app, leaving).await);
+            assert_eq!(grants_of(&app, user).await, [first_role], "{what}");
+        }
+        assert_eq!(department_of(&app, &username).await, Some(Some(from)));
+    }
+
+    // The edit first, holding its user, department and role locks.
+    let target = department(&app, "B2J-TARGET").await;
+    let username = "b2j.edit.first";
+    let user = placed_user(&app, &token, username, home, &[first_role]).await;
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("LOCK TABLE users IN SHARE MODE")
+        .execute(&mut *holding)
+        .await
+        .expect("hold the users");
+    let body = json!({ "departmentId": target, "roleIds": [second_role] });
+    let editing = spawn_edit(&app, &token, user, body);
+    let (editor, statement) = held_up(&app, holder_pid, &editing, "the edit").await;
+    assert!(
+        statement.contains("users"),
+        "the edit waited somewhere other than its write to users: {statement}"
+    );
+    let deleting = spawn_delete(
+        &app,
+        &token,
+        format!("/api/v1/organization/departments/{target}"),
+    );
+    let (deleter, locking) = held_up(&app, editor, &deleting, "the delete").await;
+    assert!(
+        locking.contains("departments") && locking.contains("FOR UPDATE"),
+        "the delete waited on the edit somewhere other than its department lock: {locking}"
+    );
+    assert_reads_only(
+        &locks_on_users_and_roles(&app, deleter).await,
+        "waiting on the edit",
+    );
+    holding.rollback().await.expect("release the users");
+
+    let edited = answer(editing, "the edit").await;
+    let deleted = answer(deleting, "the delete").await;
+    assert_not_deadlocked(&edited, "the edit");
+    assert_not_deadlocked(&deleted, "the delete");
+    assert_eq!(edited.status, StatusCode::OK, "the edit: {}", edited.body);
+    assert_refused(
+        &deleted,
+        StatusCode::CONFLICT,
+        "CONFLICT",
+        "a department deleted from under the edit",
+    );
+    assert_eq!(department_of(&app, username).await, Some(Some(target)));
+    assert_eq!(grants_of(&app, user).await, [second_role]);
+    assert!(department_is_live(&app, target).await);
+}
+
 /// **[#911] criteria 1, 2 and 8: a department that is not live in the
 /// tenant is refused on create and on edit, before anything is written; an
 /// `INACTIVE` one is not.** Unknown, soft-deleted and another tenant's

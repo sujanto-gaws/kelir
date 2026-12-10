@@ -1400,3 +1400,715 @@ async fn another_tenants_caller_cannot_transition_this_tenants_document() {
         "a refused cross-tenant transition moved it"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #906 and #902 — the requested department and facility are the caller's own
+// ---------------------------------------------------------------------------
+
+/// A department of `tenant`, inserted directly, returning its id.
+async fn department_of(app: &TestApp, tenant: Uuid, code: &str) -> Uuid {
+    let id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO departments (id, tenant_id, department_code, name) VALUES ($1, $2, $3, $3)",
+    )
+    .bind(id)
+    .bind(tenant)
+    .bind(code)
+    .execute(&app.pool)
+    .await
+    .expect("insert the department");
+
+    id
+}
+
+/// A facility of `tenant`, inserted directly, returning its id.
+async fn facility_of(app: &TestApp, tenant: Uuid, code: &str) -> Uuid {
+    let id = Uuid::now_v7();
+
+    sqlx::query(
+        "INSERT INTO mdm_facilities (id, tenant_id, facility_code, name) VALUES ($1, $2, $3, $3)",
+    )
+    .bind(id)
+    .bind(tenant)
+    .bind(code)
+    .execute(&app.pool)
+    .await
+    .expect("insert the facility");
+
+    id
+}
+
+/// A second tenant, and a caller in it who may make a document type and every
+/// document write there. Returns the tenant's id and the caller's token.
+///
+/// The document permissions matter for the reason [`foreign_caller`] gives:
+/// without them the refusal under test is never reached.
+async fn second_tenant(app: &TestApp, tenant_code: &str, username: &str) -> (Uuid, String) {
+    let tenant = fixtures::create_tenant(&app.pool, tenant_code, "Another Customer").await;
+
+    let role = fixtures::create_role_with_permissions(
+        &app.pool,
+        tenant,
+        "DOC-AND-TYPES",
+        &[
+            "document:create",
+            "document:read",
+            "document:update",
+            "document-type:create",
+            "document-type:read",
+        ],
+    )
+    .await;
+
+    fixtures::create_user(
+        &app.pool,
+        tenant,
+        username,
+        &format!("{username}@example.test"),
+        common::ADMIN_PASSWORD,
+        &[role],
+    )
+    .await;
+
+    let token = app
+        .sign_in_to(tenant_code, username, common::ADMIN_PASSWORD)
+        .await;
+
+    (tenant, token)
+}
+
+/// Asserts that a caller may name `own` in `field` and may not name `foreign`,
+/// on create and on update, and that the refused update left the draft as it
+/// was.
+///
+/// `own` being accepted is what makes the refusal mean something: a check that
+/// refused every id would pass the refusing half alone.
+async fn only_the_callers_own(
+    app: &TestApp,
+    token: &str,
+    type_id: Uuid,
+    field: &str,
+    own: Uuid,
+    foreign: Uuid,
+) {
+    let refused = create(
+        app,
+        token,
+        json!({ "documentTypeId": type_id, "title": "Theirs", field: foreign }),
+    )
+    .await;
+    refused.assert_refused_at(field, "NOT_FOUND");
+
+    let accepted = create(
+        app,
+        token,
+        json!({ "documentTypeId": type_id, "title": "Ours", field: own }),
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::CREATED, "{}", accepted.body);
+    assert_eq!(accepted.body["data"][field], json!(own));
+
+    let id = id_of(&accepted.body["data"]);
+    let uri = format!("/api/v1/documents/{id}");
+
+    app.put(&uri, Some(token), json!({ field: foreign }))
+        .await
+        .assert_refused_at(field, "NOT_FOUND");
+
+    let read = app.get(&uri, Some(token)).await;
+    assert_eq!(
+        read.body["data"][field],
+        json!(own),
+        "the refused update moved {field}: {}",
+        read.body
+    );
+
+    // Clearing it names nothing, and is not refused.
+    let cleared = app.put(&uri, Some(token), json!({ field: null })).await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert_eq!(cleared.body["data"][field], Value::Null);
+}
+
+/// **A draft cannot name another tenant's department, in either direction**
+/// ([#906]).
+///
+/// `documents.requested_for_department_id` references `departments (id)` with
+/// no tenant in the key, so before the fix the foreign key was the only check
+/// and any tenant's department passed it: create and update answered 2xx and
+/// echoed the foreign id back. Each tenant's caller is tried against the
+/// other's department, so a check that compared against one fixed tenant would
+/// fail one direction.
+///
+/// **Seen red** before the fix: `201 Created` where the 422 is asserted.
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_cannot_name_another_tenants_department() {
+    let app = TestApp::spawn_with(|config| config.multi_tenant = true).await;
+    let ours = app
+        .sign_in_to("SYSTEM", common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await;
+    let (tenant, theirs) = second_tenant(&app, "TNT-DOC-DEPT", "doc.dept.other").await;
+
+    let our_department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-OURS").await;
+    let their_department = department_of(&app, tenant, "DOC-DEPT-THEIRS").await;
+
+    let our_type = document_type(&app, &ours, "PR_DEPT_OURS", None).await;
+    let their_type = document_type(&app, &theirs, "PR_DEPT_THEIRS", None).await;
+
+    only_the_callers_own(
+        &app,
+        &ours,
+        our_type,
+        "requestedForDepartmentId",
+        our_department,
+        their_department,
+    )
+    .await;
+    only_the_callers_own(
+        &app,
+        &theirs,
+        their_type,
+        "requestedForDepartmentId",
+        their_department,
+        our_department,
+    )
+    .await;
+}
+
+/// **Nor another tenant's facility** ([#906]): `requested_for_facility_id`
+/// references `mdm_facilities (id)` with no tenant in the key either, which is
+/// the same gap.
+///
+/// **Seen red** before the fix: `201 Created` where the 422 is asserted.
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_cannot_name_another_tenants_facility() {
+    let app = TestApp::spawn_with(|config| config.multi_tenant = true).await;
+    let ours = app
+        .sign_in_to("SYSTEM", common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await;
+    let (tenant, theirs) = second_tenant(&app, "TNT-DOC-FAC", "doc.fac.other").await;
+
+    let our_facility = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-OURS").await;
+    let their_facility = facility_of(&app, tenant, "DOC-FAC-THEIRS").await;
+
+    let our_type = document_type(&app, &ours, "PR_FAC_OURS", None).await;
+    let their_type = document_type(&app, &theirs, "PR_FAC_THEIRS", None).await;
+
+    only_the_callers_own(
+        &app,
+        &ours,
+        our_type,
+        "requestedForFacilityId",
+        our_facility,
+        their_facility,
+    )
+    .await;
+    only_the_callers_own(
+        &app,
+        &theirs,
+        their_type,
+        "requestedForFacilityId",
+        their_facility,
+        our_facility,
+    )
+    .await;
+}
+
+/// **A draft cannot name a deleted department of its own tenant** ([#902],
+/// the product owner's ruling of 2026-12-09, which is #906's deferred half).
+///
+/// A soft-deleted department is one no read returns, and its delete counts no
+/// document, so naming one on a draft would store a reference the department
+/// surface answers 404 for. An `INACTIVE` department is not deleted, and is
+/// still accepted.
+///
+/// **Seen red** before the fix: `201 Created` where the 422 is asserted.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn a_draft_cannot_name_a_deleted_department() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_DEPT_GONE", None).await;
+
+    let live = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-LIVE").await;
+    let gone = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-GONE").await;
+    let inactive = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-IDLE").await;
+
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(gone)
+        .execute(&app.pool)
+        .await
+        .expect("delete the department");
+    sqlx::query("UPDATE departments SET status = 'INACTIVE' WHERE id = $1")
+        .bind(inactive)
+        .execute(&app.pool)
+        .await
+        .expect("deactivate the department");
+
+    only_the_callers_own(
+        &app,
+        &token,
+        type_id,
+        "requestedForDepartmentId",
+        live,
+        gone,
+    )
+    .await;
+
+    let idle = create(
+        &app,
+        &token,
+        json!({
+            "documentTypeId": type_id,
+            "title": "For an inactive department",
+            "requestedForDepartmentId": inactive,
+        }),
+    )
+    .await;
+    assert_eq!(idle.status, StatusCode::CREATED, "{}", idle.body);
+}
+
+/// Documents and reference counters of `tenant`, as a pair: what a refused
+/// create must leave as it found.
+async fn written_rows(app: &TestApp, tenant: Uuid) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*) FROM documents WHERE tenant_id = $1),
+                (SELECT count(*) FROM document_ref_sequences WHERE tenant_id = $1)",
+    )
+    .bind(tenant)
+    .fetch_one(&app.pool)
+    .await
+    .expect("count the written rows")
+}
+
+/// The refusal's one detail, with the id it names replaced by `<id>`, so two
+/// refusals of different ids can be compared whole.
+fn refusal_shape(response: &common::TestResponse, id: Uuid) -> Value {
+    let mut body = response.body.clone();
+    let details = body["error"]["details"]
+        .as_array()
+        .expect("details")
+        .clone();
+    assert_eq!(details.len(), 1, "exactly one detail: {}", response.body);
+    let message = details[0]["message"].as_str().unwrap_or_default();
+    body["error"]["details"][0]["message"] = json!(message.replace(&id.to_string(), "<id>"));
+    json!({ "status": response.status.as_u16(), "body": body })
+}
+
+/// **Another tenant's department or facility is refused exactly as an id
+/// that names nothing, and the refusal writes nothing** ([#906] criteria 1, 3
+/// and 4).
+///
+/// Each field is tried with another tenant's id and with a fresh id no row
+/// has, on create and on update. The two answers are compared whole, the id
+/// in the message aside: the same status, code, one detail at the field, the
+/// same rule and wording. A refused create stores no document and opens no
+/// reference counter.
+///
+/// **Seen red** before the fix: the foreign ids answered 201 and 200.
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_foreign_reference_is_refused_as_one_that_names_nothing() {
+    let app = TestApp::spawn_with(|config| config.multi_tenant = true).await;
+    let token = app
+        .sign_in_to("SYSTEM", common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await;
+    let other = fixtures::create_tenant(&app.pool, "TNT-DOC-SHAPE", "Another Customer").await;
+
+    let type_id = document_type(&app, &token, "PR_REF_SHAPE", None).await;
+    let draft = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Kept" }),
+    )
+    .await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    let uri = format!("/api/v1/documents/{}", id_of(&draft.body["data"]));
+
+    for (field, foreign) in [
+        (
+            "requestedForDepartmentId",
+            department_of(&app, other, "DOC-SHAPE-DEPT").await,
+        ),
+        (
+            "requestedForFacilityId",
+            facility_of(&app, other, "DOC-SHAPE-FAC").await,
+        ),
+    ] {
+        let nothing = Uuid::now_v7();
+        let before = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+
+        let foreign_create = create(
+            &app,
+            &token,
+            json!({ "documentTypeId": type_id, "title": "Theirs", field: foreign }),
+        )
+        .await;
+        let nothing_create = create(
+            &app,
+            &token,
+            json!({ "documentTypeId": type_id, "title": "Nobody's", field: nothing }),
+        )
+        .await;
+        foreign_create.assert_refused_at(field, "NOT_FOUND");
+        assert_eq!(
+            refusal_shape(&foreign_create, foreign),
+            refusal_shape(&nothing_create, nothing),
+            "{field}: create"
+        );
+        assert_eq!(
+            written_rows(&app, fixtures::SYSTEM_TENANT_ID).await,
+            before,
+            "{field}: a refused create wrote a document or a counter"
+        );
+
+        let foreign_update = app.put(&uri, Some(&token), json!({ field: foreign })).await;
+        let nothing_update = app.put(&uri, Some(&token), json!({ field: nothing })).await;
+        foreign_update.assert_refused_at(field, "NOT_FOUND");
+        assert_eq!(
+            refusal_shape(&foreign_update, foreign),
+            refusal_shape(&nothing_update, nothing),
+            "{field}: update"
+        );
+    }
+}
+
+/// **A draft naming a department its delete holds waits, and then is
+/// refused** ([#906] criterion 8, [#902] criterion 7), on create and on an
+/// update that sends the department it already names.
+///
+/// The holder plays the delete: it locks the department `FOR UPDATE` and
+/// soft-deletes it, uncommitted. A create naming it, and an update re-sending
+/// the department a draft already names, each wait on the holder, which
+/// `pg_blocking_pids` shows. The holder commits; each then reads the
+/// department again, finds it deleted, and answers 422 at the field, and the
+/// draft still names what it named. The other ordering, the draft first, is
+/// the delete waiting on the draft's `FOR KEY SHARE`, which
+/// `organization_departments.rs`'s grant race stages for the same lock.
+///
+/// **Seen red** before the fix: the create waited on its foreign key check and
+/// then answered 201, and the update did not wait at all and answered 200,
+/// since a foreign key is not checked when its value does not change.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_naming_a_department_being_deleted_waits_and_is_refused() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_DEPT_RACE", None).await;
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-RACE").await;
+
+    let kept = create(
+        &app,
+        &token,
+        json!({
+            "documentTypeId": type_id,
+            "title": "Named before the delete",
+            "requestedForDepartmentId": department,
+        }),
+    )
+    .await;
+    assert_eq!(kept.status, StatusCode::CREATED, "{}", kept.body);
+    let uri = format!("/api/v1/documents/{}", id_of(&kept.body["data"]));
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("read the backend's pid");
+    sqlx::query("SELECT 1 FROM departments WHERE id = $1 FOR UPDATE")
+        .bind(department)
+        .execute(&mut *holder)
+        .await
+        .expect("lock the department as the delete does");
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(department)
+        .execute(&mut *holder)
+        .await
+        .expect("delete it, uncommitted");
+
+    let creating = {
+        let app = std::sync::Arc::clone(&app);
+        let token = token.clone();
+        tokio::spawn(async move {
+            create(
+                &app,
+                &token,
+                json!({
+                    "documentTypeId": type_id,
+                    "title": "Named during the delete",
+                    "requestedForDepartmentId": department,
+                }),
+            )
+            .await
+        })
+    };
+    let updating = {
+        let app = std::sync::Arc::clone(&app);
+        let token = token.clone();
+        let uri = uri.clone();
+        tokio::spawn(async move {
+            app.put(
+                &uri,
+                Some(&token),
+                json!({ "title": "Re-sent", "requestedForDepartmentId": department }),
+            )
+            .await
+        })
+    };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(pid)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read pg_blocking_pids");
+        if waiting >= 2 {
+            break;
+        }
+        assert!(
+            !creating.is_finished() && !updating.is_finished(),
+            "a draft write finished without waiting on the delete"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the draft writes were never both seen waiting"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    holder.commit().await.expect("the delete commits");
+
+    let created = creating.await.expect("the create runs");
+    created.assert_refused_at("requestedForDepartmentId", "NOT_FOUND");
+    let updated = updating.await.expect("the update runs");
+    updated.assert_refused_at("requestedForDepartmentId", "NOT_FOUND");
+
+    let read = app.get(&uri, Some(&token)).await;
+    assert_eq!(read.body["data"]["title"], "Named before the delete");
+    assert_eq!(
+        read.body["data"]["requestedForDepartmentId"],
+        json!(department)
+    );
+}
+
+/// **A draft naming a department takes `FOR KEY SHARE`, and nothing
+/// stronger** ([#906] criterion 8): it waits on a delete's `FOR UPDATE`, which
+/// the test above holds, and on nothing else that touches the department.
+///
+/// Two holders stand in for what may hold a department while a draft names
+/// it: another draft naming it (`FOR KEY SHARE`, as this check and the foreign
+/// key take), and an edit of the department's name in flight (an `UPDATE` of a
+/// non-key column, `FOR NO KEY UPDATE`). Under each, a create naming the
+/// department and an update re-sending it answer within a few seconds. A check
+/// taking `FOR UPDATE` would queue every draft of a department behind the
+/// others and behind its edits; one taking `FOR SHARE` would queue drafts
+/// behind its edits.
+///
+/// test-engineer, gate 6: **seen red** against
+/// `repo::lock_requested_department` taking `FOR UPDATE` and taking `FOR
+/// SHARE` in place of `FOR KEY SHARE` (the write timed out behind a holder).
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_naming_a_department_held_by_another_draft_or_an_edit_does_not_wait() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_DEPT_SHARED", None).await;
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-SHARED").await;
+
+    let kept = create(
+        &app,
+        &token,
+        json!({
+            "documentTypeId": type_id,
+            "title": "Named first",
+            "requestedForDepartmentId": department,
+        }),
+    )
+    .await;
+    assert_eq!(kept.status, StatusCode::CREATED, "{}", kept.body);
+    let uri = format!("/api/v1/documents/{}", id_of(&kept.body["data"]));
+
+    for (holding, statement) in [
+        (
+            "another draft",
+            "SELECT 1 FROM departments WHERE id = $1 FOR KEY SHARE",
+        ),
+        (
+            "an edit of the department",
+            "UPDATE departments SET name = name || ' (renamed)' WHERE id = $1",
+        ),
+    ] {
+        let mut holder = app.pool.begin().await.expect("a transaction");
+        sqlx::query(statement)
+            .bind(department)
+            .execute(&mut *holder)
+            .await
+            .expect("hold the department");
+
+        let within = std::time::Duration::from_secs(5);
+        let created = tokio::time::timeout(
+            within,
+            create(
+                &app,
+                &token,
+                json!({
+                    "documentTypeId": type_id,
+                    "title": "Named meanwhile",
+                    "requestedForDepartmentId": department,
+                }),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("under {holding}: the create waited on the department"));
+        assert_eq!(
+            created.status,
+            StatusCode::CREATED,
+            "under {holding}: {}",
+            created.body
+        );
+
+        let updated = tokio::time::timeout(
+            within,
+            app.put(
+                &uri,
+                Some(&token),
+                json!({ "title": "Re-sent meanwhile", "requestedForDepartmentId": department }),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("under {holding}: the update waited on the department"));
+        assert_eq!(
+            updated.status,
+            StatusCode::OK,
+            "under {holding}: {}",
+            updated.body
+        );
+
+        holder.rollback().await.expect("release the department");
+    }
+}
+
+/// **A draft waiting on a department's delete holds up no other draft**
+/// ([#906] criteria 1 and 8): the department is checked before the reference
+/// is allocated, so a create that waits on the delete's `FOR UPDATE` holds no
+/// numbering counter while it waits, and is refused with no bucket opened.
+///
+/// The holder locks the department `FOR UPDATE` and soft-deletes it,
+/// uncommitted, as the delete does. A create naming the department waits on
+/// it, which `pg_blocking_pids` shows. A create of another type, in the same
+/// numbering bucket and naming no department, then answers 201 at once. A
+/// check made after `allocate_reference` would hold the bucket's counter row
+/// while it waited, and every draft of the tenant that month would queue
+/// behind the department's delete. (Creates of the *same* type queue behind
+/// each other in any case: each holds its type's row `FOR UPDATE`.)
+///
+/// test-engineer, gate 6: **seen red** against `check_requested_for` moved
+/// after `allocate_reference` in `create_document` (the second create timed
+/// out behind the first).
+///
+/// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+#[tokio::test]
+async fn a_draft_waiting_on_a_department_delete_holds_up_no_other_draft() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_DEPT_QUEUE", None).await;
+    // Another type, because a create holds its type's row `FOR UPDATE`
+    // (`lock_pinned_form`), so creates of one type already queue behind each
+    // other; what is held here is the tenant's numbering counter, which every
+    // type shares.
+    let other_type = document_type(&app, &token, "PR_DEPT_QUEUE_OTHER", None).await;
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-DEPT-QUEUE").await;
+
+    // The month's bucket exists before the race, so both creates update one
+    // counter row rather than each inserting its own.
+    let opened = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Opens the bucket" }),
+    )
+    .await;
+    assert_eq!(opened.status, StatusCode::CREATED, "{}", opened.body);
+    let before = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("read the backend's pid");
+    sqlx::query("SELECT 1 FROM departments WHERE id = $1 FOR UPDATE")
+        .bind(department)
+        .execute(&mut *holder)
+        .await
+        .expect("lock the department as the delete does");
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(department)
+        .execute(&mut *holder)
+        .await
+        .expect("delete it, uncommitted");
+
+    let waiting = {
+        let app = std::sync::Arc::clone(&app);
+        let token = token.clone();
+        tokio::spawn(async move {
+            create(
+                &app,
+                &token,
+                json!({
+                    "documentTypeId": type_id,
+                    "title": "Named during the delete",
+                    "requestedForDepartmentId": department,
+                }),
+            )
+            .await
+        })
+    };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while common::lock_wait(&app.pool, pid).await.is_none() {
+        assert!(
+            !waiting.is_finished(),
+            "the create finished without waiting on the delete"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the create was never seen waiting on the delete"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let other = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        create(
+            &app,
+            &token,
+            json!({ "documentTypeId": other_type, "title": "Names no department" }),
+        ),
+    )
+    .await
+    .expect("a draft naming no department queued behind the department's delete");
+    assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
+
+    holder.commit().await.expect("the delete commits");
+
+    let refused = waiting.await.expect("the create runs");
+    refused.assert_refused_at("requestedForDepartmentId", "NOT_FOUND");
+    let (documents, counters) = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+    assert_eq!(
+        (documents, counters),
+        (before.0 + 1, before.1),
+        "only the draft naming no department was written, in the open bucket"
+    );
+}

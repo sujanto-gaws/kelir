@@ -237,7 +237,7 @@ async fn update_department(
     responses(
         (status = 204, description = "Retired; the department is soft-deleted"),
         (status = 404, description = "No such department"),
-        (status = 409, description = "Sub-departments, users or employee profiles still point at it")
+        (status = 409, description = "CONFLICT, refused while something still names it, and the message counts each kind: first live sub-departments, users (users.department_id) or employee profiles; then live department-scoped role grants (user_roles.department_id: not deleted, not past valid_to, of a live role and user) or open tasks (workflow_tasks.candidate_department_id, status CREATED, ASSIGNED or IN_PROGRESS) (#902). Revoke or move the grants and decide or reassign the tasks first. A published workflow revision or a document naming it does not refuse the delete")
     ),
     security(("bearer" = []))
 )]

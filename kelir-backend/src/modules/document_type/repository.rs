@@ -402,6 +402,80 @@ pub async fn lock_bindable_list(
     Ok(row.is_some())
 }
 
+/// Serialises the creation of one `type_code` within a tenant, whatever its
+/// case, for the rest of the transaction ([#873]).
+///
+/// **Why a lock and not the index.** `uq_document_types_tenant_id_type_code`
+/// compares codes as stored, so `PO` and `po` are two codes to it, and the
+/// ruling of 2026-12-10 forbids two live types differing only in case with no
+/// migration and no index change. [`live_type_code_twin`] reads the case twin;
+/// two creates of `po` and `PO` that each read before either inserted would
+/// both find none. This transaction-scoped advisory lock, keyed on the tenant
+/// and the code as it will be stored (upper-cased), makes the second wait until
+/// the first commits or rolls back, and its read then sees the first's row and
+/// answers the 409. Two creates through this code both store the upper-cased
+/// form, so the index would also refuse the second; the lock is what makes the
+/// case-insensitive check itself sound rather than leaning on that, and the
+/// index stays the backstop.
+/// Creates of different codes, and of one code in different tenants, hash to
+/// different keys and do not wait on each other; a hash collision costs a
+/// little waiting and no correctness.
+///
+/// Two-argument form under its own class, as `lock_department_hierarchy`
+/// explains, so it cannot meet the bootstrap's single-argument lock or another
+/// class. It is taken before any row lock the create takes, and nothing else
+/// takes it, so it closes no cycle.
+///
+/// [#873]: https://github.com/sujanto-gaws/kelir/issues/873
+pub async fn lock_type_code(
+    connection: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    stored_code: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock($1, hashtext($2::text))",
+        TYPE_CODE_LOCK_CLASS,
+        format!("{tenant_id}:{stored_code}")
+    )
+    .execute(connection)
+    .await
+    .map(|_| ())
+}
+
+/// Lock class for [`lock_type_code`]. The ASCII of `DTYP`, carrying no meaning
+/// beyond being unlikely to collide with another class.
+const TYPE_CODE_LOCK_CLASS: i32 = 0x4454_5950;
+
+/// Whether a live type of the tenant has `stored_code` once its own code is
+/// upper-cased in ASCII: the same code, or a case twin of it ([#873]).
+///
+/// `translate` rather than `upper()`, because [`super::domain::normalized_type_code`]
+/// upper-cases ASCII only and `upper()` follows the database's collation. A
+/// lower-case row stored before the fix is found by its upper-cased form, and
+/// is not changed. Read under [`lock_type_code`].
+///
+/// [#873]: https://github.com/sujanto-gaws/kelir/issues/873
+pub async fn live_type_code_twin(
+    connection: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    stored_code: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM document_types
+            WHERE tenant_id = $1 AND deleted_at IS NULL
+              AND translate(type_code, 'abcdefghijklmnopqrstuvwxyz',
+                                       'ABCDEFGHIJKLMNOPQRSTUVWXYZ') = $2
+        ) AS "taken!"
+        "#,
+        tenant_id,
+        stored_code
+    )
+    .fetch_one(connection)
+    .await
+}
+
 pub async fn insert_type<'e, E: PgExecutor<'e>>(
     executor: E,
     document_type: &NewDocumentType<'_>,

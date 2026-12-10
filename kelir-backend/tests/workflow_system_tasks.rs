@@ -2331,3 +2331,67 @@ async fn a_renamed_types_documents_route_on_its_unchanged_code() {
         "[start, resubmission, decision]: a renamed type's documents did not route on its code"
     );
 }
+
+/// Rewrites a type's stored code to `code`, as a type created before #873
+/// could have stored it: in lower case.
+async fn stored_before_873(app: &TestApp, type_id: Uuid, code: &str) {
+    sqlx::query("UPDATE document_types SET type_code = $2 WHERE id = $1")
+        .bind(type_id)
+        .bind(code)
+        .execute(&app.pool)
+        .await
+        .expect("store the code as it was before #873");
+}
+
+/// **#873 c4: a lower-case code stored before the fix reaches a condition
+/// and a guard as stored.** Creates upper-case codes since #873; a row stored
+/// before keeps its spelling, and `document.documentTypeKey` and a guard's
+/// `documentTypeKey` are that spelling, not an upper-cased one.
+///
+/// Not red before the fix: nothing then upper-cased a read either. Held so a
+/// read-side upper-casing is a deliberate change.
+#[tokio::test]
+async fn a_lower_case_code_stored_before_873_reaches_conditions_and_guards_as_stored() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.key.legacy").await;
+
+    let routed = publish_workflow(
+        &app,
+        &admin,
+        routed_everywhere(
+            "routed_by_legacy_key",
+            json!({ "==": [{ "var": "document.documentTypeKey" }, "legacy_keyed"] }),
+        ),
+    )
+    .await;
+    let keyed = document_type(&app, &admin, "LEGACY_KEYED", routed).await;
+    stored_before_873(&app, keyed, "legacy_keyed").await;
+
+    assert_eq!(
+        route_through_every_caller(&app, &token, &token, keyed).await,
+        MATCHED_EVERYWHERE,
+        "[start, resubmission, decision]: the stored lower-case key did not reach the condition"
+    );
+
+    let guarded = publish_workflow(
+        &app,
+        &admin,
+        workflow_ending_in_done(
+            "legacy_guard_key",
+            guard_refusing_when(
+                json!({ "!=": [{ "var": "documentTypeKey" }, "legacy_guarded"] }),
+                "TYPE_KEY_WRONG",
+            ),
+        ),
+    )
+    .await;
+    let type_id = document_type(&app, &admin, "LEGACY_GUARDED", guarded).await;
+    stored_before_873(&app, type_id, "legacy_guarded").await;
+    let document = draft(&app, &token, type_id, 100).await;
+    submit(&app, &token, document).await;
+
+    let decided = approve(&app, &token, document).await;
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+    assert_eq!(state_of(&app, document).await, "DONE");
+}

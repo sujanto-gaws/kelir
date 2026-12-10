@@ -5419,3 +5419,277 @@ async fn a_stale_dialog_save_leaves_a_status_form_and_list_changed_since_alone()
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// #873 — a typeCode is upper-cased on create, and no two live types of a
+// tenant differ only in case
+// ---------------------------------------------------------------------------
+
+/// Creates a type through the API with `typeCode` sent as `code`.
+async fn create_coded(app: &TestApp, token: &str, code: &str) -> common::TestResponse {
+    app.send(
+        Method::POST,
+        "/api/v1/document-types",
+        Some(token),
+        Some(json!({ "typeCode": code, "name": format!("Type {code}") })),
+    )
+    .await
+}
+
+/// A type row written straight to the table with `code` exactly as given: how
+/// a lower-case code stored before #873 looks.
+async fn stored_as_is(app: &TestApp, tenant: Uuid, code: &str, deleted: bool) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO document_types (id, tenant_id, type_code, name, deleted_at)
+         VALUES ($1, $2, $3, $3, CASE WHEN $4 THEN now() END)",
+    )
+    .bind(id)
+    .bind(tenant)
+    .bind(code)
+    .bind(deleted)
+    .execute(&app.pool)
+    .await
+    .expect("store the type as it is");
+    id
+}
+
+async fn stored_code(app: &TestApp, id: Uuid) -> String {
+    sqlx::query_scalar("SELECT type_code FROM document_types WHERE id = $1")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read the stored code")
+}
+
+/// **#873 c1, c2: a `typeCode` is trimmed, then upper-cased, and stored,
+/// returned and audited in that form.**
+///
+/// **Seen red** before the fix: `purchase_order` was stored and returned as
+/// sent.
+#[tokio::test]
+async fn a_type_code_is_stored_upper_cased_and_audited_so() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    for (sent, stored) in [
+        ("purchase_order", "PURCHASE_ORDER"),
+        ("  Mixed_Case_Order ", "MIXED_CASE_ORDER"),
+    ] {
+        let created = create_coded(&app, &token, sent).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        assert_eq!(created.body["data"]["typeCode"], stored, "{}", created.body);
+
+        let id = id_of(&created.body["data"]);
+        assert_eq!(stored_code(&app, id).await, stored);
+
+        let audited: Value = sqlx::query_scalar(
+            "SELECT new_value_json FROM audit_events
+             WHERE event_type = 'DocumentType.Created' AND object_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read the audit record");
+        assert_eq!(audited["typeCode"], stored, "{audited}");
+    }
+}
+
+/// **#873 c3: upper-casing is ASCII only, and the 64-character limit holds for
+/// the stored form.** A letter outside ASCII is left as sent: `straße` is
+/// stored `STRAßE`, not `STRASSE`, which would be another code. Sixty-four
+/// letters are accepted and stored upper-cased; sixty-five are `TOO_LONG`.
+///
+/// The API has never refused a letter outside ASCII, and this does not start
+/// to: no pattern is checked on `typeCode` (DTDS §2's pattern is the
+/// aggregate's lower-case key, not this field).
+///
+/// **Seen red** before the fix: the codes came back lower-case.
+#[tokio::test]
+async fn a_type_code_is_upper_cased_in_ascii_only_within_its_limit() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let accented = create_coded(&app, &token, "straße").await;
+    assert_eq!(accented.status, StatusCode::CREATED, "{}", accented.body);
+    assert_eq!(accented.body["data"]["typeCode"], "STRAßE");
+
+    let longest = create_coded(&app, &token, &"t".repeat(64)).await;
+    assert_eq!(longest.status, StatusCode::CREATED, "{}", longest.body);
+    assert_eq!(longest.body["data"]["typeCode"], "T".repeat(64));
+
+    let too_long = create_coded(&app, &token, &"u".repeat(65)).await;
+    assert_refused_at(&too_long, "typeCode", "TOO_LONG", "65 letters");
+}
+
+/// **#873 c5: a create colliding in case with a live type of the tenant is a
+/// 409, either way round; a deleted type and another tenant's do not
+/// collide.**
+///
+/// `po` is stored as it would have been before the fix. `PO` and `po` are each
+/// refused against it, with the message an exact duplicate gets. `Inv` exists
+/// upper-cased through the API, and `inv` is refused against it. A deleted
+/// `gone` does not refuse `GONE`, and another tenant may create `po`.
+///
+/// **Seen red** before the fix: `PO` answered 201 beside the stored `po`, the
+/// index comparing codes as stored.
+#[tokio::test]
+async fn a_case_twin_of_a_live_type_is_a_conflict() {
+    let app = TestApp::spawn_with(|config| config.multi_tenant = true).await;
+    let token = app
+        .sign_in_to("SYSTEM", common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await;
+
+    let legacy = stored_as_is(&app, fixtures::SYSTEM_TENANT_ID, "po", false).await;
+    stored_as_is(&app, fixtures::SYSTEM_TENANT_ID, "gone", true).await;
+
+    for sent in ["PO", "po", " Po "] {
+        let refused = create_coded(&app, &token, sent).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{sent}: {}",
+            refused.body
+        );
+        assert_eq!(refused.error_code(), Some("CONFLICT"));
+        assert_eq!(
+            refused.body["error"]["message"],
+            "a document type with this typeCode already exists"
+        );
+    }
+    assert_eq!(
+        stored_code(&app, legacy).await,
+        "po",
+        "the stored row moved"
+    );
+
+    let upper = create_coded(&app, &token, "INV").await;
+    assert_eq!(upper.status, StatusCode::CREATED, "{}", upper.body);
+    let lower = create_coded(&app, &token, "inv").await;
+    assert_eq!(lower.status, StatusCode::CONFLICT, "{}", lower.body);
+
+    let revived = create_coded(&app, &token, "GONE").await;
+    assert_eq!(revived.status, StatusCode::CREATED, "{}", revived.body);
+
+    // Another tenant's `po` is not a twin of this one's.
+    let tenant = fixtures::create_tenant(&app.pool, "TNT-TYPE-CASE", "Another Customer").await;
+    let role = fixtures::create_role_with_permissions(
+        &app.pool,
+        tenant,
+        "TYPE-MAKER",
+        &["document-type:create", "document-type:read"],
+    )
+    .await;
+    fixtures::create_user(
+        &app.pool,
+        tenant,
+        "type.case.other",
+        "type.case.other@example.test",
+        common::ADMIN_PASSWORD,
+        &[role],
+    )
+    .await;
+    let theirs = app
+        .sign_in_to("TNT-TYPE-CASE", "type.case.other", common::ADMIN_PASSWORD)
+        .await;
+    let elsewhere = create_coded(&app, &theirs, "po").await;
+    assert_eq!(elsewhere.status, StatusCode::CREATED, "{}", elsewhere.body);
+    assert_eq!(elsewhere.body["data"]["typeCode"], "PO");
+}
+
+/// **#873 c6: two concurrent creates of `po` and `PO` in one tenant: exactly
+/// one 201, the other 409.** Each round races a fresh pair, and the stored rows
+/// are counted afterwards: one per pair, upper-cased.
+///
+/// **Seen red** before the fix: both answered 201 and both were stored.
+#[tokio::test]
+async fn concurrent_case_twins_create_exactly_one_type() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+
+    for round in 0..5 {
+        let lower = format!("race_{round}");
+        let upper = lower.to_ascii_uppercase();
+
+        let (first, second) = tokio::join!(
+            create_coded(&app, &token, &lower),
+            create_coded(&app, &token, &upper)
+        );
+
+        let mut statuses = [first.status, second.status];
+        statuses.sort();
+        assert_eq!(
+            statuses,
+            [StatusCode::CREATED, StatusCode::CONFLICT],
+            "round {round}: {} / {}",
+            first.body,
+            second.body
+        );
+
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT type_code FROM document_types
+             WHERE upper(type_code) = $1 AND deleted_at IS NULL",
+        )
+        .bind(&upper)
+        .fetch_all(&app.pool)
+        .await
+        .expect("read the stored codes");
+        assert_eq!(stored, vec![upper.clone()], "round {round}");
+    }
+}
+
+/// **#873 c7: `typeCode` cannot change on update.** `PUT` takes no
+/// `typeCode` (the request denies unknown fields), so an update sending one is
+/// refused and the stored code stays.
+///
+/// Not red before the fix: the code was already immutable. Held so a later
+/// change that lets an update carry it must decide the case rules for it.
+#[tokio::test]
+async fn an_update_cannot_change_the_type_code() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let created = create_coded(&app, &token, "FIXED_CODE").await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = id_of(&created.body["data"]);
+
+    let refused = put_type(&app, &token, id, json!({ "typeCode": "fixed_code" })).await;
+    assert!(
+        refused.status.is_client_error(),
+        "an update carried typeCode: {}",
+        refused.body
+    );
+    assert_eq!(stored_code(&app, id).await, "FIXED_CODE");
+}
+
+/// **#873 c4: a lower-case code stored before the fix is left as it is, and
+/// read as stored.** Upper-casing a new code reaches no stored row, and
+/// `GET /document-types` and `GET /document-types/{id}` return the stored
+/// spelling.
+///
+/// Not red before the fix: nothing then changed a stored row either. Held so
+/// a backfill or a read-side upper-casing is a deliberate change.
+#[tokio::test]
+async fn a_lower_case_code_stored_before_the_fix_reads_as_stored() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let legacy = stored_as_is(&app, fixtures::SYSTEM_TENANT_ID, "legacy_lower", false).await;
+    let created = create_coded(&app, &token, "new_upper").await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+
+    let read = read_type(&app, &token, legacy).await;
+    assert_eq!(read["typeCode"], "legacy_lower", "{read}");
+
+    let listed = app
+        .send(
+            Method::GET,
+            "/api/v1/document-types?search=legacy",
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body["data"][0]["typeCode"], "legacy_lower");
+    assert_eq!(stored_code(&app, legacy).await, "legacy_lower");
+}

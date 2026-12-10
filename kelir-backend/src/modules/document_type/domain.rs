@@ -450,6 +450,23 @@ fn check_workflows(workflows: &[WorkflowBinding], details: &mut Vec<ValidationDe
     }
 }
 
+/// The `type_code` a create stores: the sent `typeCode` trimmed, then
+/// upper-cased in ASCII ([#873], the product owner's ruling in plan 23 §8).
+///
+/// **ASCII only**, so `purchase_order` and `Purchase_Order` are both stored
+/// `PURCHASE_ORDER`, and a letter outside ASCII is left as sent: a locale's
+/// upper-casing would make the stored code depend on the server's collation
+/// and could change its length. ASCII upper-casing changes no length, so the
+/// 64-character limit [`validate_create`] checks on the trimmed input is the
+/// limit on the stored form. A type stored before the fix keeps its code as it
+/// was, lower-case included; an update cannot carry `typeCode` at all
+/// ([`UpdateDocumentTypeRequest`]).
+///
+/// [#873]: https://github.com/sujanto-gaws/kelir/issues/873
+pub fn normalized_type_code(sent: &str) -> String {
+    sent.trim().to_ascii_uppercase()
+}
+
 pub fn validate_create(request: &CreateDocumentTypeRequest) -> Result<(), AppError> {
     let mut details = Vec::new();
 
@@ -593,6 +610,26 @@ mod tests {
             AppError::Validation { details } => details,
             other => panic!("expected a validation error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_type_code_is_trimmed_then_upper_cased() {
+        assert_eq!(normalized_type_code("purchase_order"), "PURCHASE_ORDER");
+        assert_eq!(normalized_type_code("  Purchase_Order\t"), "PURCHASE_ORDER");
+        assert_eq!(normalized_type_code("PO"), "PO");
+    }
+
+    #[test]
+    fn a_type_code_is_upper_cased_in_ascii_only() {
+        // `ß` would become `SS` and `ı` would become `I` under Unicode rules,
+        // changing the length or colliding with an ASCII code.
+        assert_eq!(normalized_type_code("straße_ı"), "STRAßE_ı");
+        assert_eq!(normalized_type_code("pö"), "Pö");
+        let longest = "t".repeat(MAX_TYPE_CODE_LENGTH);
+        assert_eq!(
+            normalized_type_code(&longest).chars().count(),
+            MAX_TYPE_CODE_LENGTH
+        );
     }
 
     #[test]

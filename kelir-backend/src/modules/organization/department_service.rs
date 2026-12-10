@@ -260,6 +260,40 @@ pub async fn update_department(
     Ok(after)
 }
 
+/// Retires a department, refusing while something still names it.
+///
+/// **Refusals, in order, each a 409 `CONFLICT`.** First live sub-departments,
+/// users and employee profiles (#28); then live department-scoped role grants
+/// and open tasks (#902). Each message counts what it found. A published
+/// workflow revision or a document naming the department does not refuse it.
+///
+/// **The lock order, and why it closes no cycle with a user's write** ([#902]
+/// criterion 8, against [#911]'s `identity::service::check_references`). This
+/// takes the department `FOR UPDATE` (`lock_for_delete`) and then reads only:
+/// `find_department` and `dependents` are plain `SELECT`s, which wait on no row
+/// lock, even where `dependents` joins `users` and `roles` to tell a live grant
+/// from a dead one. The only write after the lock is `soft_delete` of the
+/// department row it already holds. So once it holds the department it takes
+/// **no lock on a `users` row** (a user's edit holds its row `FOR NO KEY
+/// UPDATE` while it waits on the department) and **no `FOR UPDATE` or `FOR NO
+/// KEY UPDATE` on a `roles` row** (a user's write holds its roles `FOR KEY
+/// SHARE` after the department). It waits on nothing once it has its one lock,
+/// so between it and any writer the wait-for graph has at most one edge, on the
+/// department row, and no cycle. A change that adds a lock after
+/// `lock_for_delete` must keep this.
+///
+/// **What each writer naming the department takes**, so a delete and a writer
+/// do not interleave (#902 criterion 7): a grant insert (`user_roles`) and a
+/// task creation (`workflow_tasks`) take `FOR KEY SHARE` on the department
+/// through their foreign key checks; a user's write and a draft's requested
+/// department take it explicitly before writing (#911, #906); a workflow
+/// publish takes it for each department its definition names (#764). Each
+/// conflicts with `FOR UPDATE`: a writer that locked first commits before the
+/// delete counts, and is counted; one that arrives later waits, and then finds
+/// the department deleted (the engine resolves only a live department, #763).
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
 pub async fn delete_department(
     state: &AppState,
     caller: &Authenticated,
@@ -276,9 +310,11 @@ pub async fn delete_department(
     // workflow publish holds each department its definition names `FOR KEY
     // SHARE` until it commits, and this `FOR UPDATE` conflicts with that. A
     // publish in flight makes this wait, and the delete then goes on: no
-    // delete is refused over a revision naming the department, which is
-    // #902's. A publish arriving while this holds the lock waits, and then
-    // finds the department gone and is refused as `DEPARTMENT_NOT_LIVE`.
+    // delete is refused over a revision naming the department, and #902's
+    // ruling left that so. A publish arriving while this holds the lock waits,
+    // and then finds the department gone and is refused as
+    // `DEPARTMENT_NOT_LIVE`. A draft naming the department as its requested
+    // department holds it `FOR KEY SHARE` the same way (#906).
     if !repo::lock_for_delete(&mut transaction, tenant_id, id).await? {
         return Err(AppError::not_found("Department"));
     }
@@ -293,7 +329,7 @@ pub async fn delete_department(
     // about what to move first.
     let dependents = repo::dependents(&mut *transaction, tenant_id, id).await?;
 
-    if dependents.any() {
+    if dependents.any_placed() {
         return Err(AppError::conflict(format!(
             "`{}` still has {} sub-department(s), {} user(s) and {} employee \
              profile(s) pointing at it; move or reassign them first, or set the \
@@ -302,6 +338,21 @@ pub async fn delete_department(
             dependents.children,
             dependents.users,
             dependents.employee_profiles
+        )));
+    }
+
+    // **A grant or an open task naming it is refused the same way** (#902,
+    // the product owner's ruling of 2026-12-09): a 409, as for users, checked
+    // after the references above so their message comes first. Left behind, a
+    // grant would hold a role in a department no read returns, and an open
+    // task would be offered within one. See `repo::dependents` for what
+    // counts, and this function's documentation for the lock order.
+    if dependents.any_working() {
+        return Err(AppError::conflict(format!(
+            "`{}` still has {} live department-scoped role grant(s) and {} \
+             open task(s) naming it; revoke the grants or move them to another \
+             department, and decide or reassign the tasks, first",
+            before.department_code, dependents.role_grants, dependents.open_tasks
         )));
     }
 
