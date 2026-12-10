@@ -199,14 +199,15 @@ pub async fn update_facility(
     let tenant_id = caller.tenant_id();
     let actor = Some(caller.user_id());
 
-    let before = repo::find_facility(&state.pool, tenant_id, id)
+    let hint = repo::find_facility(&state.pool, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::not_found("Facility"))?;
 
-    validate_update_facility(&request, &before.facility_id)?;
+    validate_update_facility(&request, &hint.facility_id)?;
 
-    // The same refusal `update_party` makes, for the same reason (#255 AC1).
-    governance::refuse_if_awaiting_approval(before.record_status_id)?;
+    // The same refusal `update_party` makes, for the same reason (#255 AC1):
+    // early on the hint, and again under the row lock below (#1062).
+    governance::refuse_if_awaiting_approval(hint.record_status_id)?;
 
     // Both references resolve on the pool, before the transaction opens, so
     // this call holds one connection at a time (coding standard §2.5, #118).
@@ -233,9 +234,25 @@ pub async fn update_facility(
     // legal, and the pair closed a loop neither could see on its own.
     let mut transaction = state.pool.begin().await?;
 
-    if let Some(Some(parent_id)) = parent {
+    if let Some(Some(_)) = parent {
         repo::lock_facility_hierarchy(&mut transaction, tenant_id).await?;
+    }
 
+    // **The authority is the locked row** ([#1062], D-60), as in
+    // `update_party`: the refusal and the audit `old_value` rest on the row
+    // this transaction writes, not on the hint. The advisory lock above, then
+    // this row, which is `delete_facility`'s order; `FOR NO KEY UPDATE` is the
+    // `UPDATE`'s own lock, and does not conflict with the `FOR KEY SHARE` a
+    // document's facility reference takes.
+    //
+    // [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+    let before = repo::lock_facility_row(&mut transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Facility"))?;
+
+    governance::refuse_if_awaiting_approval(before.record_status_id)?;
+
+    if let Some(Some(parent_id)) = parent {
         // Re-read under the lock, for the same reason a create does (#137): the
         // resolve above ran on the pool, and a delete since then would put this
         // facility under one that is gone.

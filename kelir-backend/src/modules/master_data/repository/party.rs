@@ -229,6 +229,48 @@ pub async fn lock_party(
     }))
 }
 
+/// [`find_party`] under `FOR NO KEY UPDATE`, for a direct edit that decides
+/// and audits on the row it then writes
+/// ([#1062](https://github.com/sujanto-gaws/kelir/issues/1062)).
+///
+/// **`FOR NO KEY UPDATE`, not [`lock_party`]'s `FOR UPDATE`**: it is the lock
+/// the edit's own `UPDATE` takes, so it adds no conflict the edit did not
+/// already have. `FOR UPDATE` conflicts with the `FOR KEY SHARE` a
+/// relationship's foreign keys take on both parties, so two edits each naming
+/// the other would deadlock under it.
+pub async fn lock_party_row(
+    connection: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<Option<PartyRow>, sqlx::Error> {
+    let row = sqlx::query!(
+        r#"
+        SELECT id, party_code, party_type, status, record_status, external_id,
+               description, attributes_json, created_at, updated_at
+        FROM mdm_parties
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        FOR NO KEY UPDATE
+        "#,
+        tenant_id,
+        id
+    )
+    .fetch_optional(connection)
+    .await?;
+
+    Ok(row.map(|row| PartyRow {
+        id: row.id,
+        party_code: row.party_code,
+        party_type: PartyType::from_db(&row.party_type),
+        status: PartyStatusCode::from_db(&row.status),
+        record_status: RecordStatus::from_db(&row.record_status),
+        external_id: row.external_id,
+        description: row.description,
+        attributes_json: row.attributes_json,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    }))
+}
+
 pub async fn find_party(
     executor: impl PgExecutor<'_>,
     tenant_id: Uuid,

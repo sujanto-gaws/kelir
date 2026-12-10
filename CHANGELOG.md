@@ -246,6 +246,20 @@ a major version (release process §1).
   its rejection completes. The document's stored form data is not
   rewritten. No migration.
 
+- **A direct party or facility edit checks *awaiting approval* on the row it
+  locks** ([#1062](https://github.com/sujanto-gaws/kelir/issues/1062),
+  FR-MDM-010, FR-AUD-002). `PUT /api/v1/master-data/parties/{id}` and
+  `PUT /api/v1/master-data/facilities/{id}` read the record on the pool,
+  checked it there, and updated with no status predicate, so a governed
+  change parked in between did not stop the edit, and the audit row's
+  `old_value`, a party's status-change flag and its status-history row could
+  describe a row another edit had already replaced. Each edit now reads the
+  record again inside its transaction under `FOR NO KEY UPDATE`, the lock
+  its `UPDATE` already took, and refuses with the same 409 `CONFLICT`, or
+  answers 404 for a record deleted in between, from that read. Two party
+  edits naming each other in a relationship do not deadlock. A request that
+  does not race behaves as before. No migration.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening

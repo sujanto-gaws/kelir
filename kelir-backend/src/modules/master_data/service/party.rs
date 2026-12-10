@@ -261,11 +261,11 @@ pub async fn update_party(
 
     let tenant_id = caller.tenant_id();
     let actor = Some(caller.user_id());
-    let before = repo::find_party(&state.pool, tenant_id, id)
+    let hint = repo::find_party(&state.pool, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::not_found("Party"))?;
 
-    validate_update_party(&request, &before.party_code, before.party_type)?;
+    validate_update_party(&request, &hint.party_code, hint.party_type)?;
 
     // **A record with a change awaiting approval is not edited directly**
     // (FR-MDM-010, [#255](https://github.com/sujanto-gaws/kelir/issues/255) AC1,
@@ -275,7 +275,10 @@ pub async fn update_party(
     //
     // A governed change that could be overtaken by a direct edit would be a
     // governance nobody has to use.
-    governance::refuse_if_awaiting_approval(before.record_status)?;
+    //
+    // Early, on the hint, and again under the row lock below, which is the
+    // check that counts (#1062).
+    governance::refuse_if_awaiting_approval(hint.record_status)?;
 
     let relationships_from = match &request.relationships_from {
         Some(inputs) => Some(
@@ -312,6 +315,21 @@ pub async fn update_party(
 
     let empty = json!({});
     let mut transaction = state.pool.begin().await?;
+
+    // **The authority is the locked row** ([#1062], D-60). The pool read above
+    // is a hint for the early 404, 422 and 409, as `role.rs` reads it; a
+    // change parked or an edit committed since then is seen here, so the
+    // refusal, `status_changed`, the history row and the audit `old_value`
+    // all rest on the row this transaction writes. `FOR NO KEY UPDATE`, the
+    // `UPDATE`'s own lock, is why two edits naming each other in a
+    // relationship do not deadlock: see `repo::lock_party_row`.
+    //
+    // [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+    let before = repo::lock_party_row(&mut transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Party"))?;
+
+    governance::refuse_if_awaiting_approval(before.record_status)?;
 
     let updated = repo::update_party_fields(
         &mut *transaction,
