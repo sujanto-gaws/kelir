@@ -172,6 +172,22 @@ a major version (release process §1).
   it names, and submit refuses a foreign department as it did since #763. No
   migration.
 
+- **A draft no longer names a deleted facility**
+  ([#1112](https://github.com/sujanto-gaws/kelir/issues/1112), FR-DOC-001 and
+  002, FR-MDM-004, the product owner's ruling of 2026-12-10).
+  `POST /api/v1/documents` and `PUT /api/v1/documents/{id}` accepted a
+  soft-deleted facility of the caller's own tenant as
+  `requestedForFacilityId`. It is now a 422 `VALIDATION_ERROR` with one
+  `NOT_FOUND` detail at that field, the answer an id that names nothing, another
+  tenant's facility and a deleted department get, and a refused create writes
+  nothing. A facility at any `record_status`, `INACTIVE` and `ARCHIVED`
+  included, is still accepted. The facility delete already locks the row
+  `FOR UPDATE` before it soft-deletes, so a draft and the delete do not
+  interleave: a draft that comes second waits and is refused, and a delete
+  that comes second waits and goes through. A draft stored before the delete
+  keeps the facility and still submits; an update that leaves the field out or
+  clears it checks nothing. No migration.
+
 - **A department a live grant or an open task names is not deleted**
   ([#902](https://github.com/sujanto-gaws/kelir/issues/902), FR-ORG-002, the
   product owner's ruling of 2026-12-09).

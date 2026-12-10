@@ -683,20 +683,20 @@ async fn check_entity(
     )]))
 }
 
-/// Refuses a requested department that is not a live department of the
-/// caller's tenant, and a requested facility that is not a facility of it
-/// ([#906], [#902]), holding each `FOR KEY SHARE` until the write commits.
+/// Refuses a requested department or facility that is not a live one of the
+/// caller's tenant ([#906], [#902], [#1112]), holding each `FOR KEY SHARE`
+/// until the write commits.
 ///
 /// The foreign keys carry no tenant, so before this check another tenant's
 /// department or facility was stored and echoed back. The refusal is the 422
 /// an id that does not exist gets, and says nothing about another tenant's
 /// rows: a caller learns only that the id is not one of theirs. A deleted
-/// department of the caller's own tenant is refused the same way, by the
-/// product owner's ruling on #902; a deleted facility is not, as
-/// [`repo::lock_requested_facility`] says.
+/// department or a deleted facility of the caller's own tenant is refused the
+/// same way, by the product owner's rulings on #902 and #1112.
 ///
 /// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
 /// [#906]: https://github.com/sujanto-gaws/kelir/issues/906
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
 async fn check_requested_for(
     transaction: &mut sqlx::PgTransaction<'_>,
     tenant_id: Uuid,

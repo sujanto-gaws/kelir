@@ -2112,3 +2112,496 @@ async fn a_draft_waiting_on_a_department_delete_holds_up_no_other_draft() {
         "only the draft naming no department was written, in the open bucket"
     );
 }
+
+// ---------------------------------------------------------------------------
+// #1112 — a soft-deleted facility is refused, race-free
+// ---------------------------------------------------------------------------
+
+/// Sets a facility's column, as a fixture: `deleted_at` or `record_status`.
+async fn set_facility(app: &TestApp, id: Uuid, assignment: &str) {
+    sqlx::query(&format!(
+        "UPDATE mdm_facilities SET {assignment} WHERE id = $1"
+    ))
+    .bind(id)
+    .execute(&app.pool)
+    .await
+    .expect("set the facility's column");
+}
+
+/// What a document stores as its requested facility, read from the column.
+async fn stored_facility(app: &TestApp, document: Uuid) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT requested_for_facility_id FROM documents WHERE id = $1")
+        .bind(document)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read the requested facility")
+}
+
+/// A transaction on its own connection, and that connection's backend pid.
+async fn holder_of(app: &TestApp) -> (sqlx::PgTransaction<'static>, i32) {
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("read the backend's pid");
+    (holder, pid)
+}
+
+/// Waits until `waiters` backends are blocked by `blocker`, failing if a task
+/// finishes first or they are not all seen within ten seconds. Returns the pid
+/// of one waiter.
+async fn wait_on<T>(
+    app: &TestApp,
+    blocker: i32,
+    waiters: i64,
+    tasks: &[&tokio::task::JoinHandle<T>],
+    what: &str,
+) -> i32 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (count, pid): (i64, Option<i32>) = sqlx::query_as(
+            "SELECT count(*), min(pid) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(blocker)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read pg_blocking_pids");
+        if count >= waiters {
+            return pid.expect("a waiter");
+        }
+        assert!(
+            tasks.iter().all(|task| !task.is_finished()),
+            "{what} finished without waiting"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} was never seen waiting"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// **A draft cannot name a deleted facility of its own tenant** ([#1112]
+/// criteria 1 and 2, the product owner's ruling of 2026-12-10).
+///
+/// Refused on create and on update as an id that names nothing and another
+/// tenant's facility are, the id aside, and with a deleted department's rule
+/// and code. A refused create writes no document and opens no counter; a
+/// deleted department and facility together are two details. Live is
+/// `deleted_at IS NULL` and nothing else: an `INACTIVE` and an `ARCHIVED`
+/// facility are accepted.
+///
+/// **Seen red** before the fix: `201 Created` where the 422 is asserted.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_draft_cannot_name_a_deleted_facility() {
+    let app = TestApp::spawn_with(|config| config.multi_tenant = true).await;
+    let token = app
+        .sign_in_to("SYSTEM", common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await;
+    let other = fixtures::create_tenant(&app.pool, "TNT-DOC-FAC-GONE", "Another").await;
+    let type_id = document_type(&app, &token, "PR_FAC_GONE", None).await;
+    let field = "requestedForFacilityId";
+
+    let live = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-LIVE").await;
+    let gone = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-GONE").await;
+    set_facility(&app, gone, "deleted_at = now()").await;
+
+    let before = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+    let body = |id: Uuid| json!({ "documentTypeId": type_id, "title": "Gone", field: id });
+    let refused = create(&app, &token, body(gone)).await;
+    refused.assert_refused_at(field, "NOT_FOUND");
+    assert_eq!(
+        written_rows(&app, fixtures::SYSTEM_TENANT_ID).await,
+        before,
+        "a refused create wrote a document or a counter"
+    );
+
+    let foreign = facility_of(&app, other, "DOC-FAC-THEIRS-GONE").await;
+    for (what, id) in [("nothing", Uuid::now_v7()), ("another tenant's", foreign)] {
+        let answer = create(&app, &token, body(id)).await;
+        assert_eq!(
+            refusal_shape(&refused, gone),
+            refusal_shape(&answer, id),
+            "a deleted facility is answered unlike {what}"
+        );
+    }
+
+    let department = department_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-GONE-D").await;
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(department)
+        .execute(&app.pool)
+        .await
+        .expect("delete the department");
+    let mut both = body(gone);
+    both["requestedForDepartmentId"] = json!(department);
+    let both = create(&app, &token, both).await;
+    both.assert_refused_at("requestedForDepartmentId", "NOT_FOUND");
+    both.assert_refused_at(field, "NOT_FOUND");
+    let details = both.body["error"]["details"].as_array().expect("details");
+    assert_eq!(details.len(), 2, "{}", both.body);
+    assert_eq!(details[0]["rule"], details[1]["rule"], "{}", both.body);
+
+    // The update half, and the accepted half that gives the refusal meaning.
+    only_the_callers_own(&app, &token, type_id, field, live, gone).await;
+
+    for status in ["INACTIVE", "ARCHIVED"] {
+        let held = facility_of(
+            &app,
+            fixtures::SYSTEM_TENANT_ID,
+            &format!("DOC-FAC-{status}"),
+        )
+        .await;
+        set_facility(&app, held, &format!("record_status = '{status}'")).await;
+        let accepted = create(&app, &token, body(held)).await;
+        assert_eq!(
+            accepted.status,
+            StatusCode::CREATED,
+            "{status}: {}",
+            accepted.body
+        );
+    }
+}
+
+/// **Delete first: a draft naming the facility waits, then is refused**
+/// ([#1112] criteria 4a and 4c), on create and on an update re-sending the
+/// facility a draft already names.
+///
+/// The holder plays `delete_facility`: the row `FOR UPDATE`, then the soft
+/// delete, uncommitted. Both writes wait on it; once it commits, each answers
+/// 422 at the field, the create stores nothing, and the draft keeps the
+/// facility it named.
+///
+/// **Seen red** before the fix: after the wait the create answered 201,
+/// finding the row with `deleted_at` set.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_draft_naming_a_facility_being_deleted_waits_and_is_refused() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_FAC_RACE", None).await;
+    let facility = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-RACE").await;
+    let body = move |title: &str| json!({ "documentTypeId": type_id, "title": title, "requestedForFacilityId": facility });
+
+    let kept = create(&app, &token, body("Named before the delete")).await;
+    assert_eq!(kept.status, StatusCode::CREATED, "{}", kept.body);
+    let kept_id = id_of(&kept.body["data"]);
+    let uri = format!("/api/v1/documents/{kept_id}");
+    let before = written_rows(&app, fixtures::SYSTEM_TENANT_ID).await;
+
+    let (mut holder, pid) = holder_of(&app).await;
+    sqlx::query("SELECT 1 FROM mdm_facilities WHERE id = $1 FOR UPDATE")
+        .bind(facility)
+        .execute(&mut *holder)
+        .await
+        .expect("lock the facility as the delete does");
+    set_facility_in(&mut holder, facility).await;
+
+    let creating = {
+        let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+        tokio::spawn(async move { create(&app, &token, body("Named during the delete")).await })
+    };
+    let updating = {
+        let (app, token, uri) = (std::sync::Arc::clone(&app), token.clone(), uri.clone());
+        let resent = json!({ "title": "Re-sent", "requestedForFacilityId": facility });
+        tokio::spawn(async move { app.put(&uri, Some(&token), resent).await })
+    };
+    wait_on(&app, pid, 2, &[&creating, &updating], "a draft write").await;
+
+    holder.commit().await.expect("the delete commits");
+
+    let created = creating.await.expect("the create runs");
+    created.assert_refused_at("requestedForFacilityId", "NOT_FOUND");
+    let updated = updating.await.expect("the update runs");
+    updated.assert_refused_at("requestedForFacilityId", "NOT_FOUND");
+
+    assert_eq!(written_rows(&app, fixtures::SYSTEM_TENANT_ID).await, before);
+    let read = app.get(&uri, Some(&token)).await;
+    assert_eq!(read.body["data"]["title"], "Named before the delete");
+    assert_eq!(stored_facility(&app, kept_id).await, Some(facility));
+}
+
+/// The holder's soft delete, uncommitted.
+async fn set_facility_in(holder: &mut sqlx::PgTransaction<'static>, facility: Uuid) {
+    sqlx::query("UPDATE mdm_facilities SET deleted_at = now() WHERE id = $1")
+        .bind(facility)
+        .execute(&mut **holder)
+        .await
+        .expect("delete it, uncommitted");
+}
+
+/// **Draft first: the facility's delete waits for it, then goes through**
+/// ([#1112] criterion 4b). The draft is real: a create naming the facility
+/// passes its check, holding the facility `FOR KEY SHARE`, and is then held at
+/// the tenant's numbering counter, which the holder locks. The real
+/// `DELETE /master-data/facilities/{id}` then waits on the draft. Once the
+/// holder lets the draft go, it answers 201 naming the facility and the delete
+/// 204, and the draft keeps its reference.
+///
+/// **Seen red** against `delete_facility` with `lock_record_status` removed
+/// (the delete did not wait: its soft delete's `FOR NO KEY UPDATE` does not
+/// conflict with `FOR KEY SHARE`) and with it moved after
+/// `soft_delete_facility` (the lock then read its own deleted row as gone, so
+/// it locked nothing and the delete again did not wait).
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_facility_delete_waits_for_a_draft_naming_it() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_FAC_FIRST", None).await;
+    let facility = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-FIRST").await;
+
+    // The month's bucket exists, so the draft waits on its counter row.
+    let opened = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Opens the bucket" }),
+    )
+    .await;
+    assert_eq!(opened.status, StatusCode::CREATED, "{}", opened.body);
+
+    let (mut holder, pid) = holder_of(&app).await;
+    sqlx::query("SELECT 1 FROM document_ref_sequences WHERE tenant_id = $1 FOR UPDATE")
+        .bind(fixtures::SYSTEM_TENANT_ID)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the numbering counter");
+
+    let creating = {
+        let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+        tokio::spawn(async move {
+            create(
+                &app,
+                &token,
+                json!({ "documentTypeId": type_id, "title": "First", "requestedForFacilityId": facility }),
+            )
+            .await
+        })
+    };
+    let draft = wait_on(&app, pid, 1, &[&creating], "the create").await;
+
+    let deleting = {
+        let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+        let uri = format!("/api/v1/master-data/facilities/{facility}");
+        tokio::spawn(async move { app.delete(&uri, Some(&token)).await })
+    };
+    wait_on(&app, draft, 1, &[&deleting], "the delete").await;
+
+    holder.rollback().await.expect("release the counter");
+
+    let created = creating.await.expect("the create runs");
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let deleted = deleting.await.expect("the delete runs");
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    assert_eq!(
+        stored_facility(&app, id_of(&created.body["data"])).await,
+        Some(facility)
+    );
+}
+
+/// **A draft naming a facility waits on its delete and on nothing else**
+/// ([#1112] criterion 3): not on another draft naming it (`FOR KEY SHARE`), not
+/// on an edit of the facility in flight (`FOR NO KEY UPDATE`), and not on the
+/// per-tenant facility hierarchy lock, which the draft path never takes.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_draft_naming_a_facility_waits_on_nothing_but_its_delete() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_FAC_SHARED", None).await;
+    let facility = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-SHARED").await;
+
+    for (holding, statement) in [
+        (
+            "another draft",
+            "SELECT 1 FROM mdm_facilities WHERE id = $1 FOR KEY SHARE",
+        ),
+        (
+            "an edit of the facility",
+            "UPDATE mdm_facilities SET name = name || ' (renamed)' WHERE id = $1",
+        ),
+        (
+            "the hierarchy lock",
+            "SELECT pg_advisory_xact_lock(x'46435459'::int, hashtext(tenant_id::text))
+             FROM mdm_facilities WHERE id = $1",
+        ),
+    ] {
+        let (mut holder, _) = holder_of(&app).await;
+        sqlx::query(statement)
+            .bind(facility)
+            .execute(&mut *holder)
+            .await
+            .expect("hold the facility");
+
+        let created = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            create(
+                &app,
+                &token,
+                json!({ "documentTypeId": type_id, "title": "Meanwhile", "requestedForFacilityId": facility }),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("under {holding}: the create waited on the facility"));
+        assert_eq!(
+            created.status,
+            StatusCode::CREATED,
+            "under {holding}: {}",
+            created.body
+        );
+
+        holder.rollback().await.expect("release the facility");
+    }
+}
+
+/// **A stored draft keeps a facility deleted after it, and submits** ([#1112]
+/// criterion 5). Nothing is backfilled. An update that leaves the facility out
+/// or clears it checks nothing; one that names the deleted id again is refused.
+/// Submit reads no facility, so the draft submits still naming it.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_draft_keeps_a_facility_deleted_after_it_and_submits() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = numbered_type(&app, &token, "PR_FAC_KEPT").await;
+    let facility = facility_of(&app, fixtures::SYSTEM_TENANT_ID, "DOC-FAC-KEPT").await;
+
+    let mut drafts = Vec::new();
+    for title in ["Submitted", "Cleared"] {
+        let created = create(
+            &app,
+            &token,
+            json!({
+                "documentTypeId": type_id,
+                "title": title,
+                "formData": { "subject": title },
+                "requestedForFacilityId": facility,
+            }),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        drafts.push(id_of(&created.body["data"]));
+    }
+
+    let uri = format!("/api/v1/master-data/facilities/{facility}");
+    let deleted = app.delete(&uri, Some(&token)).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+
+    let uri = format!("/api/v1/documents/{}", drafts[0]);
+    let left_out = app
+        .put(&uri, Some(&token), json!({ "title": "Retitled" }))
+        .await;
+    assert_eq!(left_out.status, StatusCode::OK, "{}", left_out.body);
+    assert_eq!(
+        left_out.body["data"]["requestedForFacilityId"],
+        json!(facility)
+    );
+
+    app.put(
+        &uri,
+        Some(&token),
+        json!({ "requestedForFacilityId": facility }),
+    )
+    .await
+    .assert_refused_at("requestedForFacilityId", "NOT_FOUND");
+
+    let submission = format!("{uri}/submission");
+    let submitted = app
+        .send(Method::POST, &submission, Some(&token), None)
+        .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    assert_eq!(submitted.body["data"]["status"], "SUBMITTED");
+    assert_eq!(stored_facility(&app, drafts[0]).await, Some(facility));
+
+    let uri = format!("/api/v1/documents/{}", drafts[1]);
+    let cleared = app
+        .put(
+            &uri,
+            Some(&token),
+            json!({ "requestedForFacilityId": null }),
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert_eq!(stored_facility(&app, drafts[1]).await, None);
+}
+
+/// **A mixed round on one tenant answers only what each write may answer**
+/// ([#1112] criterion 4d): per round, a create and an update naming a
+/// facility, its delete, and a re-parenting of another facility under it, all
+/// at once. Each answers 201, 200, 204, 409 or 422 within the timeout: no
+/// deadlock and no wait that does not end.
+///
+/// [#1112]: https://github.com/sujanto-gaws/kelir/issues/1112
+#[tokio::test]
+async fn a_mixed_round_of_drafts_and_facility_writes_ends_in_known_answers() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let type_id = document_type(&app, &token, "PR_FAC_MIXED", None).await;
+    let draft = create(
+        &app,
+        &token,
+        json!({ "documentTypeId": type_id, "title": "Mixed" }),
+    )
+    .await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    let uri = format!("/api/v1/documents/{}", id_of(&draft.body["data"]));
+    let facilities = "/api/v1/master-data/facilities";
+
+    for round in 0..10 {
+        let code = format!("MIX-{round:02}");
+        let target = facility_of(&app, fixtures::SYSTEM_TENANT_ID, &code).await;
+        let moved = facility_of(
+            &app,
+            fixtures::SYSTEM_TENANT_ID,
+            &format!("MIX-M-{round:02}"),
+        )
+        .await;
+        let named = json!({ "documentTypeId": type_id, "title": "Mixed", "requestedForFacilityId": target });
+        let (target_uri, moved_uri) = (
+            format!("{facilities}/{target}"),
+            format!("{facilities}/{moved}"),
+        );
+
+        let answers = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::join!(
+                create(&app, &token, named),
+                app.put(
+                    &uri,
+                    Some(&token),
+                    json!({ "requestedForFacilityId": target })
+                ),
+                app.delete(&target_uri, Some(&token)),
+                app.put(
+                    &moved_uri,
+                    Some(&token),
+                    json!({ "parentFacilityId": code }),
+                ),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: a write did not finish"));
+
+        for response in [&answers.0, &answers.1, &answers.2, &answers.3] {
+            assert!(
+                matches!(
+                    response.status,
+                    StatusCode::CREATED
+                        | StatusCode::OK
+                        | StatusCode::NO_CONTENT
+                        | StatusCode::CONFLICT
+                        | StatusCode::UNPROCESSABLE_ENTITY
+                ),
+                "round {round}: answered {}: {}",
+                response.status,
+                response.body
+            );
+        }
+    }
+}

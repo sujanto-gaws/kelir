@@ -1407,3 +1407,64 @@ async fn a_retired_owner_is_not_shown_as_an_owner() {
         listed.body
     );
 }
+
+// ---------------------------------------------------------------------------
+// #1112 — a draft naming a facility holds it `FOR KEY SHARE`
+// ---------------------------------------------------------------------------
+
+/// **Only the delete waits on a draft naming a facility** (#1112 criterion 3).
+///
+/// The holder plays a draft: the facility `FOR KEY SHARE`, uncommitted. A
+/// create of a child under it and a re-parenting under it read the parent with
+/// a plain read under the hierarchy lock and take no row lock on it, and an
+/// edit of the facility takes `FOR NO KEY UPDATE`, so each answers at once. A
+/// row lock added to `facility_is_live` would queue them behind every draft
+/// naming the parent. The delete, which locks the row `FOR UPDATE`, is the one
+/// that waits: `documents.rs` stages both orders of that race.
+#[tokio::test]
+async fn a_facility_write_other_than_its_delete_does_not_wait_on_a_draft() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let parent = create_ok(&app, &token, building("HELD-P", "Held")).await;
+    let moved = create_ok(&app, &token, building("HELD-M", "Moved")).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    sqlx::query("SELECT 1 FROM mdm_facilities WHERE id = $1 FOR KEY SHARE")
+        .bind(parent)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the facility as a draft does");
+
+    let within = std::time::Duration::from_secs(5);
+    let mut child = building("HELD-C", "Child");
+    child["parentFacilityId"] = json!("HELD-P");
+    let writes = [
+        (
+            "a child's create",
+            Method::POST,
+            FACILITIES.to_owned(),
+            child,
+        ),
+        (
+            "a re-parenting",
+            Method::PUT,
+            format!("{FACILITIES}/{moved}"),
+            json!({ "parentFacilityId": "HELD-P" }),
+        ),
+        (
+            "an edit",
+            Method::PUT,
+            format!("{FACILITIES}/{parent}"),
+            json!({ "name": "Renamed" }),
+        ),
+    ];
+    for (what, method, uri, body) in writes {
+        let write = app.send(method, &uri, Some(&token), Some(body));
+        let answer = tokio::time::timeout(within, write)
+            .await
+            .unwrap_or_else(|_| panic!("{what} waited on a draft naming the facility"));
+        assert!(answer.status.is_success(), "{what}: {}", answer.body);
+    }
+
+    holder.rollback().await.expect("release the facility");
+}
