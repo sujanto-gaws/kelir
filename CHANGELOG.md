@@ -12,6 +12,27 @@ a major version (release process §1).
 
 ### Fixed
 
+- **The commit check no longer reads a session line quoted in a longer
+  fence as the commit's own**
+  ([#973](https://github.com/sujanto-gaws/kelir/issues/973)). CI tooling
+  only. `scripts/check-commit-messages.sh` closed a fence on any fence line,
+  so a four-backtick fence quoting a three-backtick block, a backtick fence
+  quoting a tilde one, or a close with text after it left the quoted lines
+  outside any fence, and a
+  `Claude-Session:` line there passed for the commit's own. A fence now closes,
+  as CommonMark has it, only on a line of its opener's character, at least as
+  long, with nothing after it but spaces or tabs; it still opens on any fence
+  line. No commit message on `main` changes verdict.
+
+- **Rule 10 refuses a block-quoted follow-ups label with no list marker**
+  ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)). Test tooling
+  only. `releases_are_independently_verified.rs` still asked a quoted line for
+  a list marker, so `> **Follow-ups filed:** one:` was no label at all, and a
+  record with a clean label above it passed with an unfiled row under the
+  quote. A quoted label is now one with or without a marker, and is
+  unreadable, as #974 meant; an unquoted label with no marker is still no
+  label. No release record on `main` changes verdict.
+
 - **The load test's harness runs unaided on a Linux host, and `two`'s steps
   read what they claim** ([#1086](https://github.com/sujanto-gaws/kelir/issues/1086),
   [#1087](https://github.com/sujanto-gaws/kelir/issues/1087),
