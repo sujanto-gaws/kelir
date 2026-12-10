@@ -56,8 +56,8 @@ a major version (release process §1).
   *Direction*.
 
 - **A layout's `conditional` and a display's `calculate` are edited in the
-  form builder** ([#830](https://github.com/sujanto-gaws/kelir/issues/830)).
-  This fixes the `v1.0.0` known limitation *A refused layout `conditional`
+  form builder** ([#830](https://github.com/sujanto-gaws/kelir/issues/830),
+  FR-RAD-013). This fixes the `v1.0.0` known limitation *A refused layout `conditional`
   cannot be edited in the form builder*. Since
   [#822](https://github.com/sujanto-gaws/kelir/issues/822) a publish can
   refuse either, and the properties panel showed the refusal with no
@@ -70,7 +70,8 @@ a major version (release process §1).
   as loaded.
 - **A number too large for JSON is no longer saved as `null` from the logic
   builder's raw JSON box**
-  ([#861](https://github.com/sujanto-gaws/kelir/issues/861)). `JSON.parse`
+  ([#861](https://github.com/sujanto-gaws/kelir/issues/861), FR-RAD-013).
+  `JSON.parse`
   reads `1e400` as `Infinity`, which `JSON.stringify` writes as `null`, so a
   condition typed as `{"!": 1e400}` was stored as `{"!": null}`, which is true
   where the rule meant false. The box now treats a value holding a non-finite
