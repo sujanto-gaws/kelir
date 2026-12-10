@@ -180,6 +180,28 @@ a major version (release process §1).
   transaction-scoped advisory lock on the tenant and the upper-cased code
   serialises the check.
 
+- **An automatic step's guard and condition read the status of the state the
+  step leaves** ([#758](https://github.com/sujanto-gaws/kelir/issues/758),
+  FR-WF-015). This fixes the `v1.0.0` known limitation *a workflow guard's
+  `currentStatus` is not its own transition's source*. A guard on an `AUTO`
+  transition was given, as `currentStatus`, the status the decision that
+  reached the service state started from, and an `AUTO` transition's
+  `condition` read the same value as `document.status`, on every hop of a
+  chain. Both now read the `mapsToDocumentStatus` of the transition's source
+  state, hop by hop, so a guard or condition written against that status
+  holds where it was refused or not taken. A decided transition's `condition`
+  still reads the status before the decision. JWSS R-27.
+
+- **A workflow variable whose `source` answers a value its `dataType` cannot
+  hold no longer stops the submit**
+  ([#824](https://github.com/sujanto-gaws/kelir/issues/824), FR-WF-014). An
+  object into a `STRING`, or a `null` into a `NUMBER` from a form field left
+  empty, refused the whole submit as `WRONG_VARIABLE_TYPE`, which no publish
+  check can see. The instance now starts with that variable unset and the
+  others stored, a condition reads it as `null`, and the backend logs a
+  warning naming the variable and the workflow, not the value. Publish is
+  unchanged. JWSS R-28.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening
