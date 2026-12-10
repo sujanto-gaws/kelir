@@ -242,9 +242,11 @@ async fn read_file_part(
 /// so a part that follows `file` is still in time: returning here drops the
 /// file, and dropping it aborts any upload it opened. In order: a failed read
 /// (as [`multipart_failure`] reads it, never swallowed), the length, then a NUL.
-/// The bytes are decoded as UTF-8, lossily, as `Field::text` decoded them.
+/// The bytes are decoded as UTF-8, lossily, as `Field::text` did for a part
+/// with no `charset`; a declared charset is not honoured ([#1116]).
 ///
 /// [#845]: https://github.com/sujanto-gaws/kelir/issues/845
+/// [#1116]: https://github.com/sujanto-gaws/kelir/issues/1116
 async fn read_text_part(
     field: &mut axum::extract::multipart::Field<'_>,
     part: &domain::TextPart,
