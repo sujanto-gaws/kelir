@@ -25,6 +25,9 @@ UUID='1d834a2a-7eed-483a-84d2-149758e94129'
 CLAUDE='Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>'
 FENCE='```'
 LONG_FENCE='````'
+# Whitespace a probe needs where an editor would strip it, written by name.
+SPACES='  '
+TAB=$'\t'
 
 failures=0
 
@@ -36,6 +39,21 @@ probe() {
   git -C "${REPO}" checkout -q --detach "${BASE}"
   git -C "${REPO}" -c user.name=probe -c user.email=probe@example.com \
     commit -q --allow-empty -F - <<< "${title}
+
+${body}"
+
+  judge "${expected}" "${name}"
+}
+
+# probe_verbatim <refused|accepted> <name> <body>: probe's commit, kept as
+# written. git's own cleanup drops the spaces and tabs that end a line, so a
+# shape that needs them needs this.
+probe_verbatim() {
+  local expected="$1" name="$2" body="$3"
+
+  git -C "${REPO}" checkout -q --detach "${BASE}"
+  git -C "${REPO}" -c user.name=probe -c user.email=probe@example.com \
+    commit -q --allow-empty --cleanup=verbatim -F - <<< "test: probe
 
 ${body}"
 
@@ -357,6 +375,51 @@ Written by hand."
 probe accepted "C4 a plain fence closed by a longer line" "${FENCE}text
 quoted
 ${LONG_FENCE}
+
+Claude-Session: ${UUID}
+
+${CLAUDE}"
+# #973's gate-6 mutation campaign: each shape C2's neighbour, so a close not
+# recognised leaves the session line in a fence never closed. C6 seen red with
+# the closer's indent not stripped, the opener's not stripped, and a closer
+# looked for only at column 0; C7 with spaces alone stripped from the closer,
+# from the opener, and a closer looked for behind spaces alone; C8 with nothing
+# allowed after a close, and tabs alone; C9 with nothing allowed, and spaces
+# alone.
+probe accepted "C6 an indented longer fence closed at its indent" "- the range:
+  ${LONG_FENCE}md
+  ${FENCE}
+  quoted
+  ${FENCE}
+  ${LONG_FENCE}
+
+Claude-Session: ${UUID}
+
+${CLAUDE}"
+probe accepted "C7 a tab-indented longer fence closed at its indent" "- the range:
+${TAB}${LONG_FENCE}md
+${TAB}${FENCE}
+${TAB}quoted
+${TAB}${FENCE}
+${TAB}${LONG_FENCE}
+
+Claude-Session: ${UUID}
+
+${CLAUDE}"
+probe_verbatim accepted "C8 a close with spaces after it" "${LONG_FENCE}md
+${FENCE}
+quoted
+${FENCE}
+${LONG_FENCE}${SPACES}
+
+Claude-Session: ${UUID}
+
+${CLAUDE}"
+probe_verbatim accepted "C9 a close with a tab after it" "${LONG_FENCE}md
+${FENCE}
+quoted
+${FENCE}
+${LONG_FENCE}${TAB}
 
 Claude-Session: ${UUID}
 

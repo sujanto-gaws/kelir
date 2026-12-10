@@ -7092,3 +7092,37 @@ fn a_block_quoted_label_changes_nothing_else() {
         read_aftermath(&later_section)
     );
 }
+
+/// **A block quote indented one to three spaces is still a block quote**, so a
+/// bare label inside it is `Unreadable` too
+/// ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064); #974's "any
+/// indent"). Alone, it is read as a quoted label; after a paragraph that ends a
+/// clean label's list, it is found there and not passed over. Seen green with
+/// the indent before `>` left on the line, which made each no label at all.
+#[test]
+fn an_indented_block_quoted_label_with_no_marker_is_unreadable() {
+    let mut misread = Vec::new();
+    for quoted in [
+        " > **Follow-ups filed:** none",
+        "   >**Follow-ups filed:** one:",
+        "  > > **Follow-ups filed:** none",
+    ] {
+        let alone = record_with_follow_ups(quoted);
+        let blocks = follow_up_block(&alone);
+        if blocks != vec![(String::new(), Vec::new())] {
+            misread.push((quoted, format!("alone, blocks {blocks:?}")));
+        }
+
+        let after_a_paragraph = record_with_follow_ups(&format!(
+            "- **Follow-ups filed:** none\n\nThe rows below were quoted.\n{quoted}"
+        ));
+        let verdict = read_aftermath(&after_a_paragraph);
+        if verdict != Aftermath::Unreadable {
+            misread.push((quoted, format!("after a paragraph, {verdict:?}")));
+        }
+    }
+    assert!(
+        misread.is_empty(),
+        "#1064: an indented quoted label (label, how it was read): {misread:?}"
+    );
+}
