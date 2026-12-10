@@ -79,6 +79,32 @@ a major version (release process §1).
   the expression keeps its last valid value, as the visual number input
   already did.
 
+- **A user is no longer placed in a department deleted under the placement's
+  check** ([#911](https://github.com/sujanto-gaws/kelir/issues/911),
+  FR-IDM-008, FR-ORG-002). This fixes the seventh of `[1.0.0]`'s nine
+  planned fixes left open, under *Known limitations*. A user's create and
+  edit read the department on the pool, with no lock, and wrote the user
+  afterwards; the foreign key reads no `deleted_at`, so a delete that landed
+  in between left the user committed, with a 201 or a 200, in a deleted
+  department. The department is now read `FOR KEY SHARE` in the user's
+  transaction, before the write. A delete that locked it first is waited on,
+  answers 204, and the user request is refused with a 422 at `departmentId`
+  and writes nothing; a delete that comes second waits for the user, counts
+  it, and answers 409. An `INACTIVE` department is still accepted.
+
+- **A role id that names no live role of the tenant is refused with a 422 at
+  `roleIds.N`** ([#996](https://github.com/sujanto-gaws/kelir/issues/996),
+  FR-IDM-001 to 003), on `POST /identity/users` and
+  `PUT /identity/users/{id}`, before anything is written. An unknown role id,
+  or another tenant's, reached the `user_roles` foreign keys and answered 500
+  `INTERNAL_ERROR`; a soft-deleted role was granted, a row that neither the
+  answer nor the audit showed. Each such id is reported at its own index,
+  `exists`/`NOT_FOUND`, after an unknown department. The roles found are held
+  `FOR KEY SHARE` until the user commits, so a role delete that locked first
+  leaves the grant refused, one that comes second waits for it, and two
+  grants of one role do not wait on each other. A body without `roleIds`
+  checks no role, and `roleIds: []` clears the grants as before.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening

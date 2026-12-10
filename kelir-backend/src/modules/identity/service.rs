@@ -4,11 +4,11 @@
 use uuid::Uuid;
 
 use super::domain::{
-    open_tasks_refusal, published_definitions_refusal, validate_create_role, validate_create_user,
-    validate_password_value, validate_update_role, validate_update_user, with_staffing,
-    CreateRoleRequest, CreateUserRequest, Permission, RevokeReason, Role, RoleQuery, TokenSubject,
-    UpdateRoleRequest, UpdateUserRequest, User, UserQuery, UserStatus, ROLE_HAS_OPEN_TASKS,
-    ROLE_NAMED_BY_PUBLISHED_DEFINITION,
+    check_user_references, open_tasks_refusal, published_definitions_refusal, validate_create_role,
+    validate_create_user, validate_password_value, validate_update_role, validate_update_user,
+    with_staffing, CreateRoleRequest, CreateUserRequest, Permission, RevokeReason, Role, RoleQuery,
+    TokenSubject, UpdateRoleRequest, UpdateUserRequest, User, UserQuery, UserStatus,
+    ROLE_HAS_OPEN_TASKS, ROLE_NAMED_BY_PUBLISHED_DEFINITION,
 };
 use super::repository as repo;
 use crate::error::{AppError, ValidationDetail};
@@ -102,14 +102,19 @@ pub async fn create_user(
             source: anyhow::anyhow!("password hashing task failed: {error}"),
         })??;
 
-    // The department is checked before anything is written. Without this the
-    // reference reaches the foreign key and a caller who mistyped a UUID gets a
-    // 500 rather than a 422 naming the field (FR-IDM-008, decision D-8).
-    check_department(&state.pool, tenant_id, request.department_id).await?;
-
     // The user and its role grants are one unit: a user created without the
     // roles that were asked for would silently have no access.
     let mut transaction = state.pool.begin().await?;
+
+    // The department and roles are checked, and held, in this transaction
+    // before anything is written (#911, #996): see `check_references`.
+    check_references(
+        &mut transaction,
+        tenant_id,
+        request.department_id,
+        Some(&request.role_ids),
+    )
+    .await?;
 
     repo::insert_user(
         &mut *transaction,
@@ -188,13 +193,14 @@ pub async fn update_user(
 
     // Only a department the caller is *setting* is checked, and only when it
     // names one. `Some(None)` clears the column and has nothing to resolve.
-    // Checked after the user is found, as it was before the read moved into
-    // the transaction: an unknown user is a 404 whatever department the body
-    // names.
-    check_department(
-        &mut *transaction,
+    // Likewise the roles, only when they are being replaced. Checked after the
+    // user is found, as it was before the read moved into the transaction: an
+    // unknown user is a 404 whatever department or roles the body names.
+    check_references(
+        &mut transaction,
         tenant_id,
         request.department_id.flatten(),
+        request.role_ids.as_deref(),
     )
     .await?;
 
@@ -767,37 +773,80 @@ fn duplicate_role_to_conflict(error: sqlx::Error) -> AppError {
     }
 }
 
-/// Refuses a department reference that names nothing in this tenant.
+/// Refuses a department or role reference that names nothing live in this
+/// tenant, and holds what it found until the user's transaction ends.
 ///
 /// **The edge decision D-8 left to identity** — FR-IDM-008 is re-scoped to
 /// exactly this, the user-to-department assignment, while the department entity
-/// itself belongs to the organization module (#28).
+/// itself belongs to the organization module (#28). The roles are the same
+/// edge's other half ([#996]).
 ///
-/// Checked here rather than left to the foreign key, because the foreign key
-/// answers with a 500 that names a constraint. It is also not a substitute for
-/// the constraint: this read and the insert are not one transaction, so a
-/// department deleted in between is still caught by the key — as a 500, but a
-/// correct one, and the window is a rare administrative race rather than the
-/// ordinary case of a mistyped id.
-async fn check_department(
-    executor: impl sqlx::PgExecutor<'_>,
+/// Checked here rather than left to the foreign keys, because a key answers
+/// with a 500 that names a constraint, and because a key does not read
+/// `deleted_at`: a soft-deleted department or role satisfies it. Each read is
+/// `FOR KEY SHARE`, in the transaction that writes the user, and the reads come
+/// before the write ([#911]). A department or role delete takes `FOR UPDATE`
+/// first, which conflicts with that lock. So a delete that locked first makes
+/// the read wait and then not find the row, and the request is refused with a
+/// 422; a delete that arrives second waits until the user commits. Before
+/// #911 the department was read on the pool with no lock, and a delete that
+/// landed between the read and the write left the user committed, with a 201,
+/// in a deleted department, which the key let through.
+///
+/// **The order of locks, and why it closes no cycle** ([#911] criterion 7).
+/// A user's write takes, in this order: the user's row `FOR NO KEY UPDATE`
+/// (an edit's, `lock_user_for_edit`; a create's row is new and nobody else's),
+/// then the department `FOR KEY SHARE`, then the roles `FOR KEY SHARE`, in id
+/// order, then writes `users` and `user_roles`, whose foreign keys ask for the
+/// same key-share locks it already holds. Against it:
+///
+/// - `organization::department_service::delete_department` takes the
+///   department `FOR UPDATE` (`lock_for_delete`), then counts its dependents
+///   with plain reads, which wait on no row lock, then soft-deletes the row it
+///   holds.
+/// - `delete_role` takes the role `FOR UPDATE` (`lock_role_for_delete`), then
+///   counts open tasks and published definitions with plain reads, then
+///   soft-deletes the row it holds.
+///
+/// Each delete holds one row lock and, once it has it, waits on nothing; the
+/// only wait between a delete and a user's write is one of them on the
+/// other's department or role row. A wait-for graph with one edge between two
+/// transactions has no cycle. Two user writes conflict only on one user's
+/// row, taken first, so they queue there; their key-share locks do not
+/// conflict with each other.
+///
+/// **What a later change to a delete must keep.** [#902] will make
+/// `delete_department` refuse over grants and tasks scoped to the department.
+/// Its order must stay department → dependents, and what it reads after the
+/// department lock must be plain reads, or locks that conflict with nothing a
+/// user's write holds: no lock on a `users` row (an edit holds it
+/// `FOR NO KEY UPDATE` while it waits on the department), and no `FOR UPDATE`
+/// or `FOR NO KEY UPDATE` on a `roles` row (a user's write holds it
+/// `FOR KEY SHARE` after the department, and so would wait on the delete while
+/// the delete waited on it). The same holds for `delete_role`.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+async fn check_references(
+    transaction: &mut sqlx::PgConnection,
     tenant_id: Uuid,
     department_id: Option<Uuid>,
+    role_ids: Option<&[Uuid]>,
 ) -> Result<(), AppError> {
-    let Some(department_id) = department_id else {
-        return Ok(());
+    let department_live = match department_id {
+        Some(id) => department_repo::lock_live_department(&mut *transaction, tenant_id, id).await?,
+        None => true,
     };
 
-    if department_repo::department_is_live(executor, tenant_id, department_id).await? {
-        return Ok(());
-    }
+    let live_role_ids = match role_ids {
+        Some(ids) if !ids.is_empty() => {
+            repo::lock_live_roles(&mut *transaction, tenant_id, ids).await?
+        }
+        _ => Vec::new(),
+    };
 
-    Err(AppError::validation(vec![ValidationDetail::new(
-        "departmentId",
-        "exists",
-        "NOT_FOUND",
-        "No department with that id in this tenant",
-    )]))
+    check_user_references(department_live, role_ids, &live_role_ids)
 }
 
 fn is_unique_violation(error: &sqlx::Error) -> bool {

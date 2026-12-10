@@ -1444,3 +1444,1137 @@ async fn the_audited_roles_are_the_stored_set_in_role_code_order() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// #911: a department deleted under a user's placement
+// ---------------------------------------------------------------------------
+
+/// A transaction on its own connection, and that connection's backend pid,
+/// for a test to hold a lock with and to find who waits on it.
+async fn holder(app: &TestApp) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+    let mut holder = app.pool.begin().await.expect("begin the holder");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("read the holder's pid");
+    (holder, pid)
+}
+
+/// The pid and statement of the request `blocker` holds up, polled until
+/// there is one. A request that answers first was never made to wait, and
+/// fails here saying so.
+async fn held_up(
+    app: &TestApp,
+    blocker: i32,
+    running: &tokio::task::JoinHandle<common::TestResponse>,
+    what: &str,
+) -> (i32, String) {
+    let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+    loop {
+        if let Some(blocked) = common::lock_wait(&app.pool, blocker).await {
+            return blocked;
+        }
+        assert!(!running.is_finished(), "{what} finished without waiting");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what} was never seen waiting"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// `token`'s request, spawned so that it can wait on a lock: a POST of `body`
+/// to the users, or a PUT of it to the user `edit` names.
+fn spawn_placement(
+    app: &std::sync::Arc<TestApp>,
+    token: &str,
+    edit: Option<Uuid>,
+    body: serde_json::Value,
+) -> tokio::task::JoinHandle<common::TestResponse> {
+    let (app, token) = (std::sync::Arc::clone(app), token.to_owned());
+    tokio::spawn(async move {
+        match edit {
+            Some(id) => {
+                let uri = format!("/api/v1/identity/users/{id}");
+                app.put(&uri, Some(&token), body).await
+            }
+            None => app.post("/api/v1/identity/users", Some(&token), body).await,
+        }
+    })
+}
+
+/// The department of the user by that username: `None` when there is no
+/// such user, `Some(None)` when they are in none.
+async fn department_of(app: &TestApp, username: &str) -> Option<Option<Uuid>> {
+    sqlx::query_scalar("SELECT department_id FROM users WHERE username = $1")
+        .bind(username)
+        .fetch_optional(&app.pool)
+        .await
+        .expect("read the user's department")
+}
+
+/// The body that places a user in `department`: a whole create payload for
+/// `username`, or, for an edit, the department alone.
+fn placement(edit: Option<Uuid>, username: &str, department: Uuid) -> serde_json::Value {
+    match edit {
+        Some(_) => json!({ "departmentId": department }),
+        None => {
+            let mut body = payload(username);
+            body["departmentId"] = json!(department);
+            body
+        }
+    }
+}
+
+/// `token`'s DELETE of `uri`, spawned so that it can wait on a lock.
+fn spawn_delete(
+    app: &std::sync::Arc<TestApp>,
+    token: &str,
+    uri: String,
+) -> tokio::task::JoinHandle<common::TestResponse> {
+    let (app, token) = (std::sync::Arc::clone(app), token.to_owned());
+    tokio::spawn(async move { app.delete(&uri, Some(&token)).await })
+}
+
+/// `running`'s answer, failing the test if it never comes.
+async fn answer(
+    running: tokio::task::JoinHandle<common::TestResponse>,
+    what: &str,
+) -> common::TestResponse {
+    tokio::time::timeout(common::gate::PATIENCE, running)
+        .await
+        .unwrap_or_else(|_| panic!("{what} never answered"))
+        .unwrap_or_else(|error| panic!("{what} panicked: {error}"))
+}
+
+/// A `204 No Content`: no body, so no envelope.
+fn assert_no_content(response: &common::TestResponse, what: &str) {
+    assert_eq!(
+        response.status,
+        StatusCode::NO_CONTENT,
+        "{what}: {}",
+        response.body
+    );
+    assert!(
+        response.body.is_null() || response.body == json!(""),
+        "{what} answered a body: {}",
+        response.body
+    );
+}
+
+/// The error envelope `{success: false, error: {code, message, details}}`.
+fn assert_refused(response: &common::TestResponse, status: StatusCode, code: &str, what: &str) {
+    assert_eq!(response.status, status, "{what}: {}", response.body);
+    assert_eq!(
+        response.body["success"],
+        json!(false),
+        "{what}: {}",
+        response.body
+    );
+    assert_eq!(
+        response.error_code(),
+        Some(code),
+        "{what}: {}",
+        response.body
+    );
+    assert!(
+        response.body["error"]["message"].is_string(),
+        "{what}: {}",
+        response.body
+    );
+}
+
+async fn department_is_live(app: &TestApp, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT deleted_at IS NULL FROM departments WHERE id = $1")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read the department")
+}
+
+/// **[#911] criteria 4 and 6, Race A, the delete first, both through the
+/// API.** The department delete takes its `FOR UPDATE` and is then held at
+/// its count of employee profiles, which the holder has locked away. A user
+/// create, and an edit, placing a user in the department then come in and
+/// wait on the delete's row lock. Released, the delete counts no user and
+/// answers 204, and the placement, whose `FOR KEY SHARE` read now finds the
+/// department deleted, answers 422 at `departmentId` with nothing written.
+///
+/// **Seen red** with the check on the pool and the foreign key the only
+/// lock: the key waited on the delete, then passed a department it reads no
+/// `deleted_at` of, and the create answered 201 and the edit 200 with the
+/// user in the deleted department.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_placement_behind_a_department_delete_is_refused_and_the_delete_goes_through() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let staying = department(&app, "B1-911-STAYING").await;
+    let edited_user = placed_user(&app, &token, "placed.911.edit", staying, &[]).await;
+
+    for (what, edit, username) in [
+        ("the create", None, "placed.911.create"),
+        ("the edit", Some(edited_user), "placed.911.edit"),
+    ] {
+        let leaving = department(&app, &format!("B1-911-LEAVING-{username}")).await;
+        let before = written_rows(&app).await;
+
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("LOCK TABLE mdm_employee_profiles IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holding)
+            .await
+            .expect("hold the employee profiles");
+        let deleting = spawn_delete(
+            &app,
+            &token,
+            format!("/api/v1/organization/departments/{leaving}"),
+        );
+        let (deleter, counting) = held_up(&app, holder_pid, &deleting, "the delete").await;
+        assert!(
+            counting.contains("mdm_employee_profiles"),
+            "the delete was held somewhere other than its count: {counting}"
+        );
+
+        let placing = spawn_placement(&app, &token, edit, placement(edit, username, leaving));
+        let (_, waiting) = held_up(&app, deleter, &placing, what).await;
+        holding
+            .rollback()
+            .await
+            .expect("release the employee profiles");
+
+        let deleted = answer(deleting, "the delete").await;
+        let placed = answer(placing, what).await;
+
+        assert_eq!(
+            placed_details(&placed),
+            [detail("departmentId", "exists", "NOT_FOUND")],
+            "{what} was placed in a department deleted while it waited on {waiting}"
+        );
+        assert_refused(
+            &placed,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            what,
+        );
+        assert!(
+            waiting.contains("departments") && waiting.contains("FOR KEY SHARE"),
+            "{what} waited somewhere other than its department read: {waiting}"
+        );
+        assert_no_content(&deleted, "the delete");
+        assert!(!department_is_live(&app, leaving).await);
+
+        let expected = edit.map(|_| Some(staying));
+        assert_eq!(
+            department_of(&app, username).await,
+            expected,
+            "{what} wrote the placement"
+        );
+        assert_eq!(written_rows(&app).await, before, "{what} wrote a row");
+    }
+    assert!(
+        user_updates(&app, edited_user).await.is_empty(),
+        "the refused edit was audited"
+    );
+}
+
+/// **[#911]: the issue's staging, with both requests through the API.** The
+/// holder takes `users` in `SHARE` mode, so the placement waits at its write
+/// to `users`, after its department check. A department delete then comes in.
+/// The placement holds the department `FOR KEY SHARE` from its check to its
+/// commit, so the delete's `FOR UPDATE` waits on it, then counts the user the
+/// placement committed and is refused: the user stays in a live department.
+///
+/// **Seen red** with the check on the pool: the delete counted no user and
+/// answered 204, and the placement then answered 201 and 200 with the user
+/// in the deleted department.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_department_delete_waits_on_a_placement_in_flight() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let home = department(&app, "B1-911-HOME").await;
+    let edited_user = placed_user(&app, &token, "inflight.911.edit", home, &[]).await;
+
+    for (what, edit, username) in [
+        ("the create", None, "inflight.911.create"),
+        ("the edit", Some(edited_user), "inflight.911.edit"),
+    ] {
+        let target = department(&app, &format!("B1-911-TARGET-{username}")).await;
+
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("LOCK TABLE users IN SHARE MODE")
+            .execute(&mut *holding)
+            .await
+            .expect("hold the users");
+        let placing = spawn_placement(&app, &token, edit, placement(edit, username, target));
+        let (placer, statement) = held_up(&app, holder_pid, &placing, what).await;
+        assert!(
+            statement.contains("users"),
+            "{what} waited somewhere other than its write to users: {statement}"
+        );
+
+        let deleting = {
+            let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+            tokio::spawn(async move {
+                let uri = format!("/api/v1/organization/departments/{target}");
+                app.delete(&uri, Some(&token)).await
+            })
+        };
+        let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+        let delete_waited = loop {
+            if common::lock_wait(&app.pool, placer).await.is_some() {
+                break true;
+            }
+            if deleting.is_finished() || tokio::time::Instant::now() >= deadline {
+                break false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        holding.rollback().await.expect("release the users");
+
+        let placed = tokio::time::timeout(common::gate::PATIENCE, placing)
+            .await
+            .unwrap_or_else(|_| panic!("{what} never answered"))
+            .expect("the request panicked");
+        let deleted = tokio::time::timeout(common::gate::PATIENCE, deleting)
+            .await
+            .expect("the delete never answered")
+            .expect("the delete panicked");
+
+        assert!(
+            delete_waited,
+            "the delete did not wait on {what}: placement {} {}, delete {} {}",
+            placed.status, placed.body, deleted.status, deleted.body
+        );
+        assert!(placed.status.is_success(), "{what}: {}", placed.body);
+        assert_refused(
+            &deleted,
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            &format!("a department deleted from under {what}"),
+        );
+        let message = deleted.body["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            message.contains(&format!("B1-911-TARGET-{username}"))
+                && message.contains("0 sub-department(s), 1 user(s) and 0 employee"),
+            "the refusal does not name the department and its counts: {message}"
+        );
+        assert_eq!(placed.body["success"], json!(true), "{}", placed.body);
+        assert_eq!(placed.body["data"]["departmentId"], json!(target));
+        assert_eq!(department_of(&app, username).await, Some(Some(target)));
+        assert!(
+            department_is_live(&app, target).await,
+            "the department {what} placed the user in was deleted"
+        );
+    }
+}
+
+/// **[#911] criteria 1, 2 and 8: a department that is not live in the
+/// tenant is refused on create and on edit, before anything is written; an
+/// `INACTIVE` one is not.** Unknown, soft-deleted and another tenant's
+/// department each answer 422 at `departmentId`, and leave no user, grant or
+/// audit row, or the edited user's row, grants and audit as they were. An
+/// edit that clears the department, or omits it while the user sits in a
+/// department since soft-deleted, checks nothing. An unknown user is a 404
+/// whatever department the body names.
+///
+/// **Seen red** with the department read not filtering `deleted_at`: the
+/// soft-deleted department was accepted, 201 and 200.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_department_not_live_in_the_tenant_is_refused_and_an_inactive_one_is_not() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let home = department(&app, "B1-911-HOME-REF").await;
+    let deleted = department(&app, "B1-911-DELETED-REF").await;
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(deleted)
+        .execute(&app.pool)
+        .await
+        .expect("delete the department");
+    let elsewhere = fixtures::create_tenant(&app.pool, "B1-911-OTHER", "Other").await;
+    let foreign = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO departments (id, tenant_id, department_code, name) VALUES ($1, $2, $3, $3)",
+    )
+    .bind(foreign)
+    .bind(elsewhere)
+    .bind("B1-911-FOREIGN")
+    .execute(&app.pool)
+    .await
+    .expect("insert another tenant's department");
+    let inactive = department(&app, "B1-911-INACTIVE-REF").await;
+    sqlx::query("UPDATE departments SET status = 'INACTIVE' WHERE id = $1")
+        .bind(inactive)
+        .execute(&app.pool)
+        .await
+        .expect("make the department inactive");
+
+    let cases = [
+        ("an unknown department", Uuid::now_v7()),
+        ("a soft-deleted department", deleted),
+        ("another tenant's department", foreign),
+    ];
+    let refused_at_department = [detail("departmentId", "exists", "NOT_FOUND")];
+
+    for (what, department_id) in cases {
+        let before = written_rows(&app).await;
+        let mut body = payload("dept.911.create");
+        body["departmentId"] = json!(department_id);
+        let refused = app.post("/api/v1/identity/users", Some(&token), body).await;
+        assert_eq!(
+            placed_details(&refused),
+            refused_at_department,
+            "{what} on create"
+        );
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            what,
+        );
+        assert_eq!(written_rows(&app).await, before, "{what} wrote on create");
+    }
+
+    let role = grantable_role(&app, "ROLE-B1-911-REF").await;
+    let id = placed_user(&app, &token, "dept.911.edit", home, &[role]).await;
+    let uri = format!("/api/v1/identity/users/{id}");
+    for (what, department_id) in cases {
+        let body = json!({ "displayName": "Moved", "departmentId": department_id });
+        let refused = app.put(&uri, Some(&token), body).await;
+        assert_eq!(
+            placed_details(&refused),
+            refused_at_department,
+            "{what} on edit"
+        );
+        assert_eq!(department_of(&app, "dept.911.edit").await, Some(Some(home)));
+        assert_eq!(stored_user(&app, id).await.2, "Test Person", "{what}");
+        assert_eq!(
+            grants_of(&app, id).await,
+            [role],
+            "{what} changed the grants"
+        );
+        assert!(
+            user_updates(&app, id).await.is_empty(),
+            "{what} was audited"
+        );
+    }
+
+    // An unknown user is a 404 first, whatever department the body names.
+    let missing = format!("/api/v1/identity/users/{}", Uuid::now_v7());
+    let body = json!({ "departmentId": Uuid::now_v7() });
+    let unknown = app.put(&missing, Some(&token), body).await;
+    assert_refused(
+        &unknown,
+        StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+        "an unknown user",
+    );
+
+    // An INACTIVE department with no deleted_at is live, on edit and create.
+    let (_, moved) = edited(&app, &token, id, json!({ "departmentId": inactive })).await;
+    assert_eq!(moved["departmentId"], json!(inactive));
+    let mut body = payload("dept.911.inactive");
+    body["departmentId"] = json!(inactive);
+    let created = app.post("/api/v1/identity/users", Some(&token), body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(
+        department_of(&app, "dept.911.inactive").await,
+        Some(Some(inactive))
+    );
+
+    // Omitted, nothing is checked: the user's department is soft-deleted
+    // under it, and an edit of the name alone still goes through.
+    sqlx::query("UPDATE departments SET deleted_at = now() WHERE id = $1")
+        .bind(inactive)
+        .execute(&app.pool)
+        .await
+        .expect("delete the user's department");
+    let (_, renamed) = edited(&app, &token, id, json!({ "displayName": "Renamed" })).await;
+    assert_eq!(renamed["displayName"], json!("Renamed"));
+
+    // Cleared, nothing is checked either.
+    let (_, cleared) = edited(&app, &token, id, json!({ "departmentId": null })).await;
+    assert!(cleared["departmentId"].is_null(), "{cleared}");
+    assert_eq!(department_of(&app, "dept.911.edit").await, Some(None));
+}
+
+// ---------------------------------------------------------------------------
+// #996: a role id that names no live role of the tenant
+// ---------------------------------------------------------------------------
+
+/// The user's grants, as role ids.
+async fn grants_of(app: &TestApp, id: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT role_id FROM user_roles WHERE user_id = $1 ORDER BY role_id")
+        .bind(id)
+        .fetch_all(&app.pool)
+        .await
+        .expect("read the user's grants")
+}
+
+/// **[#996]: a role id that is unknown, another tenant's or soft-deleted is
+/// refused with a 422 at its own index, on create and on edit, and nothing is
+/// written.** Every such id in one request is reported; a live role of the
+/// tenant beside them is not. An unknown department is reported with them,
+/// before the roles, as the fields are ordered.
+///
+/// **Seen red**: the unknown and the other tenant's role reached the
+/// `user_roles` foreign keys and answered 500 `INTERNAL_ERROR`, and the
+/// soft-deleted role was granted, 201 and 200, a row in `user_roles` that
+/// neither the answer nor the audit showed.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn a_role_that_is_not_live_in_the_tenant_is_refused_at_its_index() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let live = grantable_role(&app, "ROLE-B1-996-LIVE").await;
+    let unknown = Uuid::now_v7();
+    let elsewhere = fixtures::create_tenant(&app.pool, "B1-996-OTHER", "Other").await;
+    let foreign =
+        fixtures::create_role_with_permissions(&app.pool, elsewhere, "ROLE-B1-996-FOREIGN", &[])
+            .await;
+    let deleted = grantable_role(&app, "ROLE-B1-996-DELETED").await;
+    sqlx::query("UPDATE roles SET deleted_at = now() WHERE id = $1")
+        .bind(deleted)
+        .execute(&app.pool)
+        .await
+        .expect("delete the role");
+
+    let refused_at = |index: usize| detail(&format!("roleIds.{index}"), "exists", "NOT_FOUND");
+    let cases = [
+        (
+            "an unknown role",
+            json!([live, unknown]),
+            vec![refused_at(1)],
+        ),
+        (
+            "another tenant's role",
+            json!([foreign]),
+            vec![refused_at(0)],
+        ),
+        (
+            "a soft-deleted role",
+            json!([deleted, live]),
+            vec![refused_at(0)],
+        ),
+        (
+            "all three",
+            json!([unknown, live, foreign, deleted]),
+            vec![refused_at(0), refused_at(2), refused_at(3)],
+        ),
+    ];
+
+    // On create: nothing is written, not the user, a grant or an audit row.
+    for (what, role_ids, expected) in &cases {
+        let before = written_rows(&app).await;
+        let mut body = payload("roles.996.create");
+        body["roleIds"] = role_ids.clone();
+        let refused = app.post("/api/v1/identity/users", Some(&token), body).await;
+        assert_eq!(placed_details(&refused), *expected, "{what} on create");
+        assert_eq!(written_rows(&app).await, before, "{what} wrote on create");
+    }
+
+    let mut body = payload("roles.996.create");
+    body["departmentId"] = json!(Uuid::now_v7());
+    body["roleIds"] = json!([unknown]);
+    let refused = app.post("/api/v1/identity/users", Some(&token), body).await;
+    assert_eq!(
+        placed_details(&refused),
+        [detail("departmentId", "exists", "NOT_FOUND"), refused_at(0)],
+        "an unknown department and role are reported together"
+    );
+
+    // On edit: the grants and the row stay as they are, and nothing is audited.
+    let place = department(&app, "B1-996-PLACE").await;
+    let id = placed_user(&app, &token, "roles.996.edit", place, &[live]).await;
+    for (what, role_ids, expected) in &cases {
+        let uri = format!("/api/v1/identity/users/{id}");
+        let body = json!({ "displayName": "Renamed", "roleIds": role_ids });
+        let refused = app.put(&uri, Some(&token), body).await;
+        assert_eq!(placed_details(&refused), *expected, "{what} on edit");
+        assert_eq!(
+            grants_of(&app, id).await,
+            [live],
+            "{what} changed the grants"
+        );
+        assert_eq!(
+            stored_user(&app, id).await.2,
+            "Test Person",
+            "{what} changed the user"
+        );
+        assert!(
+            user_updates(&app, id).await.is_empty(),
+            "{what} was audited"
+        );
+    }
+
+    // The live role alone is still granted, on both.
+    let (_, after) = edited(&app, &token, id, json!({ "roleIds": [live] })).await;
+    assert_eq!(after["roleIds"], json!([live]));
+    let mut body = payload("roles.996.create");
+    body["roleIds"] = json!([live]);
+    let created = app.post("/api/v1/identity/users", Some(&token), body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let created_id = user_id_of(&app, "roles.996.create").await;
+    assert_eq!(grants_of(&app, created_id).await, [live]);
+}
+
+/// **[#996] criteria 4 and 6: what is checked, and in what order.** A body
+/// without `roleIds` checks no role, even when the user holds a role since
+/// soft-deleted; `roleIds: []` is valid and clears the grants. An unknown
+/// user is a 404 before any role is looked up. A repeated id answers
+/// `DUPLICATE_IN_ARRAY` once, before any lookup, with no `NOT_FOUND` beside
+/// it.
+///
+/// **Seen red** with the edit checking its references before the user is
+/// locked: the unknown user answered 422 at `roleIds.0`, not 404.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn role_ids_omitted_check_nothing_and_an_empty_list_clears() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let place = department(&app, "B1-996-OMIT").await;
+    let kept = grantable_role(&app, "ROLE-B1-996-KEPT").await;
+    let id = placed_user(&app, &token, "roles.996.omit", place, &[kept]).await;
+    let uri = format!("/api/v1/identity/users/{id}");
+
+    // Omitted: the grant to a role deleted since is not looked at.
+    sqlx::query("UPDATE roles SET deleted_at = now() WHERE id = $1")
+        .bind(kept)
+        .execute(&app.pool)
+        .await
+        .expect("delete the role");
+    let (_, renamed) = edited(&app, &token, id, json!({ "displayName": "Renamed" })).await;
+    assert_eq!(renamed["displayName"], json!("Renamed"));
+    assert_eq!(
+        grants_of(&app, id).await,
+        [kept],
+        "an omitted roleIds moved grants"
+    );
+
+    // An empty list clears.
+    let cleared = app.put(&uri, Some(&token), json!({ "roleIds": [] })).await;
+    assert_eq!(cleared.status, StatusCode::OK, "{}", cleared.body);
+    assert!(granted_in(&cleared).is_empty(), "{}", cleared.body);
+    assert!(
+        grants_of(&app, id).await.is_empty(),
+        "roleIds: [] left a grant"
+    );
+
+    // An unknown user is a 404 first, whatever roles the body names.
+    let missing = format!("/api/v1/identity/users/{}", Uuid::now_v7());
+    let unknown = app
+        .put(
+            &missing,
+            Some(&token),
+            json!({ "roleIds": [Uuid::now_v7()] }),
+        )
+        .await;
+    assert_refused(
+        &unknown,
+        StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+        "an unknown user",
+    );
+
+    // A repeated unknown id is a duplicate, reported once, and not looked up.
+    let invented = Uuid::now_v7();
+    let duplicate = [detail("roleIds.1", "uniqueItems", "DUPLICATE_IN_ARRAY")];
+    let mut body = payload("roles.996.repeat");
+    body["roleIds"] = json!([invented, invented]);
+    let refused = app.post("/api/v1/identity/users", Some(&token), body).await;
+    assert_eq!(placed_details(&refused), duplicate, "on create");
+    let refused = app
+        .put(
+            &uri,
+            Some(&token),
+            json!({ "roleIds": [invented, invented] }),
+        )
+        .await;
+    assert_eq!(placed_details(&refused), duplicate, "on edit");
+}
+
+/// The ids of the roles a user answer lists, `data.roles[].id`.
+fn granted_in(response: &common::TestResponse) -> Vec<Uuid> {
+    response.body["data"]["roles"]
+        .as_array()
+        .expect("the answer lists the roles")
+        .iter()
+        .map(|role| {
+            role["id"]
+                .as_str()
+                .and_then(|id| id.parse().ok())
+                .expect("a role id")
+        })
+        .collect()
+}
+
+/// The role's grants: the users holding it, whether or not it is live.
+async fn holders_of(app: &TestApp, role: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM user_roles WHERE role_id = $1")
+        .bind(role)
+        .fetch_one(&app.pool)
+        .await
+        .expect("count the role's grants")
+}
+
+async fn role_is_live(app: &TestApp, id: Uuid) -> bool {
+    sqlx::query_scalar("SELECT deleted_at IS NULL FROM roles WHERE id = $1")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read the role")
+}
+
+/// The body that grants `role`: a whole create payload for `username`, or,
+/// for an edit, the roles alone.
+fn grant(edit: Option<Uuid>, username: &str, role: Uuid) -> serde_json::Value {
+    match edit {
+        Some(_) => json!({ "roleIds": [role] }),
+        None => {
+            let mut body = payload(username);
+            body["roleIds"] = json!([role]);
+            body
+        }
+    }
+}
+
+/// **[#996] criterion 7, Race C, the role delete first, both through the
+/// API.** The role delete takes its `FOR UPDATE` and is then held at its count
+/// of open tasks, which the holder has locked away. A user create, and an
+/// edit, granting the role then come in and wait on the delete's row lock.
+/// Released, the delete finds no open task and answers 204, and the grant,
+/// whose `FOR KEY SHARE` read now finds the role deleted, answers 422 at
+/// `roleIds.0`: no grant to the deleted role is stored, and neither answer is
+/// a 500.
+///
+/// **Seen red** with no role read in the grant's transaction: the
+/// `user_roles` foreign key waited on the delete, then passed a role it reads
+/// no `deleted_at` of, and the create answered 201 and the edit 200 with a
+/// grant to the deleted role.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn a_grant_behind_a_role_delete_is_refused_and_the_delete_goes_through() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let place = department(&app, "B1-996-RACE-C1").await;
+    let edited_user = placed_user(&app, &token, "grant.996.edit", place, &[]).await;
+
+    for (what, edit, username) in [
+        ("the create", None, "grant.996.create"),
+        ("the edit", Some(edited_user), "grant.996.edit"),
+    ] {
+        let leaving = grantable_role(&app, &format!("ROLE-B1-996-LEAVING-{username}")).await;
+        let before = written_rows(&app).await;
+
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("LOCK TABLE workflow_tasks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holding)
+            .await
+            .expect("hold the tasks");
+        let deleting = spawn_delete(&app, &token, format!("/api/v1/identity/roles/{leaving}"));
+        let (deleter, counting) = held_up(&app, holder_pid, &deleting, "the delete").await;
+        assert!(
+            // `pg_stat_activity` cuts a long statement short: the open-task
+            // count opens with this CTE, and names `workflow_tasks` later.
+            counting.contains("WITH asked AS") || counting.contains("workflow_tasks"),
+            "the delete was held somewhere other than its count: {counting}"
+        );
+
+        let granting = spawn_placement(&app, &token, edit, grant(edit, username, leaving));
+        let (_, waiting) = held_up(&app, deleter, &granting, what).await;
+        holding.rollback().await.expect("release the tasks");
+
+        let deleted = answer(deleting, "the delete").await;
+        let granted = answer(granting, what).await;
+
+        assert_eq!(
+            placed_details(&granted),
+            [detail("roleIds.0", "exists", "NOT_FOUND")],
+            "{what} granted a role deleted while it waited on {waiting}"
+        );
+        assert_refused(
+            &granted,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            what,
+        );
+        assert!(
+            waiting.contains("roles") && waiting.contains("FOR KEY SHARE"),
+            "{what} waited somewhere other than its role read: {waiting}"
+        );
+        assert_no_content(&deleted, "the delete");
+        assert!(!role_is_live(&app, leaving).await);
+        assert_eq!(
+            holders_of(&app, leaving).await,
+            0,
+            "{what} granted a deleted role"
+        );
+        assert_eq!(written_rows(&app).await, before, "{what} wrote a row");
+    }
+    assert!(
+        user_updates(&app, edited_user).await.is_empty(),
+        "the refused edit was audited"
+    );
+}
+
+/// **[#996] criterion 7, Race C, the grant first.** The holder takes `users`
+/// in `SHARE` mode, so a create, and an edit, granting the role wait at their
+/// write to `users`, after their role read. A role delete through the API
+/// then waits on the grant's `FOR KEY SHARE`, not past it. Released, the
+/// grant commits to a role live when it was written, and the delete, which
+/// counted the open tasks only once the grant was in, goes on as **D-89**
+/// says: there are none, and it answers 204. Neither answer is a 500.
+///
+/// **Seen red** with no role read in the grant's transaction: the grant took
+/// no lock on the role before its write to `users`, so the delete did not
+/// wait, soft-deleted the role, and the grant then committed to the role
+/// already deleted, which the foreign key let through.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn a_role_delete_waits_on_a_grant_in_flight() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let place = department(&app, "B1-996-RACE-C2").await;
+    let edited_user = placed_user(&app, &token, "inflight.996.edit", place, &[]).await;
+
+    for (what, edit, username) in [
+        ("the create", None, "inflight.996.create"),
+        ("the edit", Some(edited_user), "inflight.996.edit"),
+    ] {
+        let target = grantable_role(&app, &format!("ROLE-B1-996-TARGET-{username}")).await;
+
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("LOCK TABLE users IN SHARE MODE")
+            .execute(&mut *holding)
+            .await
+            .expect("hold the users");
+        let granting = spawn_placement(&app, &token, edit, grant(edit, username, target));
+        let (granter, statement) = held_up(&app, holder_pid, &granting, what).await;
+        assert!(
+            statement.contains("users"),
+            "{what} waited somewhere other than its write to users: {statement}"
+        );
+
+        let deleting = spawn_delete(&app, &token, format!("/api/v1/identity/roles/{target}"));
+        let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+        let delete_waited = loop {
+            if common::lock_wait(&app.pool, granter).await.is_some() {
+                break true;
+            }
+            if deleting.is_finished() || tokio::time::Instant::now() >= deadline {
+                break false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        holding.rollback().await.expect("release the users");
+
+        let granted = answer(granting, what).await;
+        let deleted = answer(deleting, "the delete").await;
+
+        assert!(
+            delete_waited,
+            "the delete did not wait on {what}: grant {} {}, delete {} {}",
+            granted.status, granted.body, deleted.status, deleted.body
+        );
+        assert!(granted.status.is_success(), "{what}: {}", granted.body);
+        assert_eq!(granted.body["success"], json!(true), "{}", granted.body);
+        assert_eq!(granted_in(&granted), [target], "{}", granted.body);
+        assert_no_content(&deleted, "the delete");
+        assert!(!role_is_live(&app, target).await);
+    }
+}
+
+/// **[#996] criterion 7: two users' grants of one role do not wait on each
+/// other.** The holder keeps the role `FOR KEY SHARE`, as a grant in flight
+/// does from its role read to its commit. A create and an edit granting the
+/// same role answer without waiting on it.
+///
+/// **Seen red** with the grant's role read taking `FOR UPDATE`: each request
+/// waited on the holder.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn two_grants_of_one_role_do_not_wait_on_each_other() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let place = department(&app, "B1-996-SHARED").await;
+    let shared = grantable_role(&app, "ROLE-B1-996-SHARED").await;
+    let edited_user = placed_user(&app, &token, "shared.996.edit", place, &[]).await;
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("SELECT id FROM roles WHERE id = $1 FOR KEY SHARE")
+        .bind(shared)
+        .execute(&mut *holding)
+        .await
+        .expect("hold the role as a grant in flight does");
+
+    for (what, edit, username) in [
+        ("the create", None, "shared.996.create"),
+        ("the edit", Some(edited_user), "shared.996.edit"),
+    ] {
+        let granting = spawn_placement(&app, &token, edit, grant(edit, username, shared));
+        let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+        while !granting.is_finished() {
+            assert!(
+                !common::blocks_any(&app.pool, holder_pid).await,
+                "{what} waited on another grant of the role"
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what} never answered"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let granted = answer(granting, what).await;
+        assert!(granted.status.is_success(), "{what}: {}", granted.body);
+        assert_eq!(granted_in(&granted), [shared], "{}", granted.body);
+    }
+    holding.rollback().await.expect("release the role");
+    assert_eq!(holders_of(&app, shared).await, 2);
+}
+
+// ---------------------------------------------------------------------------
+// B1 gate 6: the strength and order of the locks a user's write takes
+// ---------------------------------------------------------------------------
+
+/// Whether another transaction can take the row `id` of `table` `FOR UPDATE`
+/// now, without waiting: `false` when a lock that conflicts with it is held.
+async fn row_is_free(app: &TestApp, table: &str, id: Uuid) -> bool {
+    let mut probe = app.pool.begin().await.expect("begin the probe");
+    let taken = sqlx::query(&format!(
+        "SELECT 1 FROM {table} WHERE id = $1 FOR UPDATE NOWAIT"
+    ))
+    .bind(id)
+    .execute(&mut *probe)
+    .await;
+    probe.rollback().await.expect("end the probe");
+    match taken {
+        Ok(_) => true,
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("55P03") => false,
+        Err(error) => panic!("probe the {table} row {id}: {error}"),
+    }
+}
+
+/// `running` answers without ever being blocked by `blocker`.
+async fn answers_unblocked(
+    app: &TestApp,
+    blocker: i32,
+    running: tokio::task::JoinHandle<common::TestResponse>,
+    what: &str,
+) -> common::TestResponse {
+    let deadline = tokio::time::Instant::now() + common::gate::PATIENCE;
+    while !running.is_finished() {
+        assert!(
+            !common::blocks_any(&app.pool, blocker).await,
+            "{what} waited on the holder"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{what} never answered"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    answer(running, what).await
+}
+
+/// **[#911] criterion 3, the strength of the lock: `FOR KEY SHARE`, which a
+/// delete's `FOR UPDATE` waits on and an edit of the department does not.**
+/// The holder renames the department and keeps its transaction open, holding
+/// the row `FOR NO KEY UPDATE` as any edit of it does. A create, and an
+/// edit, placing a user in it answer without waiting on the holder, and the
+/// user is placed.
+///
+/// **Seen red** with the department read taking `FOR UPDATE`, and with it
+/// taking `FOR SHARE`: each placement waited on the rename. The builder's
+/// races pass under both, since both wait on a delete as the key-share does.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_placement_does_not_wait_on_an_edit_of_the_department() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let home = department(&app, "B1-G6-HOME").await;
+    let renamed = department(&app, "B1-G6-RENAMED").await;
+    let edited_user = placed_user(&app, &token, "renamed.g6.edit", home, &[]).await;
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("UPDATE departments SET name = 'Renamed in flight' WHERE id = $1")
+        .bind(renamed)
+        .execute(&mut *holding)
+        .await
+        .expect("rename the department");
+
+    for (what, edit, username) in [
+        ("the create", None, "renamed.g6.create"),
+        ("the edit", Some(edited_user), "renamed.g6.edit"),
+    ] {
+        let placing = spawn_placement(&app, &token, edit, placement(edit, username, renamed));
+        let placed = answers_unblocked(&app, holder_pid, placing, what).await;
+        assert!(placed.status.is_success(), "{what}: {}", placed.body);
+        assert_eq!(placed.body["data"]["departmentId"], json!(renamed));
+        assert_eq!(department_of(&app, username).await, Some(Some(renamed)));
+    }
+    holding.rollback().await.expect("release the department");
+}
+
+/// **[#996] criterion 7, the strength of the lock: a grant does not wait on
+/// an edit of the role either.** The holder renames the role and keeps its
+/// transaction open, holding the row `FOR NO KEY UPDATE`, as `update_role`
+/// does. A create, and an edit, granting it answer without waiting on it.
+///
+/// **Seen red** with the role read taking `FOR SHARE`: each grant waited on
+/// the rename. `two_grants_of_one_role_do_not_wait_on_each_other` holds the
+/// role `FOR KEY SHARE`, which `FOR SHARE` does not conflict with, and passes.
+///
+/// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
+#[tokio::test]
+async fn a_grant_does_not_wait_on_an_edit_of_the_role() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let place = department(&app, "B1-G6-ROLE-EDIT").await;
+    let renamed = grantable_role(&app, "ROLE-B1-G6-RENAMED").await;
+    let edited_user = placed_user(&app, &token, "rolename.g6.edit", place, &[]).await;
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("UPDATE roles SET name = 'Renamed in flight' WHERE id = $1")
+        .bind(renamed)
+        .execute(&mut *holding)
+        .await
+        .expect("rename the role");
+
+    for (what, edit, username) in [
+        ("the create", None, "rolename.g6.create"),
+        ("the edit", Some(edited_user), "rolename.g6.edit"),
+    ] {
+        let granting = spawn_placement(&app, &token, edit, grant(edit, username, renamed));
+        let granted = answers_unblocked(&app, holder_pid, granting, what).await;
+        assert!(granted.status.is_success(), "{what}: {}", granted.body);
+        assert_eq!(granted_in(&granted), [renamed], "{}", granted.body);
+    }
+    holding.rollback().await.expect("release the role");
+    assert_eq!(holders_of(&app, renamed).await, 2);
+}
+
+/// **[#911] criterion 7, the order a user's write locks in: the user's row,
+/// then the department, then the roles**, as `check_references` documents
+/// it and the no-cycle argument rests on. The holder takes a department
+/// `FOR UPDATE`, as a delete does. An edit setting that department and a role
+/// waits on it at its department read, already holding the user's row and not
+/// yet the role. A create waits there the same way, not yet holding the role.
+///
+/// **Seen red** with the edit reading the department before it locks the
+/// user's row (the user's row was free while it waited), and with the roles
+/// read before the department (the role was held while it waited). The
+/// builder's suite passes under both.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_user_write_locks_its_row_then_the_department_then_the_roles() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let home = department(&app, "B1-G6-ORDER-HOME").await;
+    let role = grantable_role(&app, "ROLE-B1-G6-ORDER").await;
+    let edited_user = placed_user(&app, &token, "order.g6.edit", home, &[]).await;
+
+    for (what, edit, username) in [
+        ("the create", None, "order.g6.create"),
+        ("the edit", Some(edited_user), "order.g6.edit"),
+    ] {
+        let target = department(&app, &format!("B1-G6-ORDER-{username}")).await;
+        let (mut holding, holder_pid) = holder(&app).await;
+        sqlx::query("SELECT 1 FROM departments WHERE id = $1 FOR UPDATE")
+            .bind(target)
+            .execute(&mut *holding)
+            .await
+            .expect("hold the department as a delete does");
+
+        let mut body = placement(edit, username, target);
+        body["roleIds"] = json!([role]);
+        let writing = spawn_placement(&app, &token, edit, body);
+        let (_, waiting) = held_up(&app, holder_pid, &writing, what).await;
+        assert!(
+            waiting.contains("departments") && waiting.contains("FOR KEY SHARE"),
+            "{what} waited somewhere other than its department read: {waiting}"
+        );
+        if let Some(id) = edit {
+            assert!(
+                !row_is_free(&app, "users", id).await,
+                "{what} waited on the department before it locked the user's row"
+            );
+        }
+        assert!(
+            row_is_free(&app, "roles", role).await,
+            "{what} locked a role before the department"
+        );
+
+        holding.rollback().await.expect("release the department");
+        let written = answer(writing, what).await;
+        assert!(written.status.is_success(), "{what}: {}", written.body);
+        assert_eq!(department_of(&app, username).await, Some(Some(target)));
+        assert_eq!(granted_in(&written), [role], "{}", written.body);
+    }
+}
+
+/// **[#911] criterion 7: a user's roles are locked in id order**, whatever
+/// order the request lists them in and wherever their rows lie. The lower
+/// id's row is rewritten first, so it lies after the higher one's. The holder
+/// takes the lower `FOR UPDATE`. A create granting both, the higher listed
+/// first, waits on the lower, and while it waits holds nothing of the higher.
+///
+/// **Seen red** with the roles read's `ORDER BY id` dropped, and with it
+/// ordered `id DESC`: the grant held the higher role while it waited on the
+/// lower. The builder's suite passes under both.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+#[tokio::test]
+async fn a_grant_locks_its_roles_in_id_order() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let low = grantable_role(&app, "ROLE-B1-G6-LOW").await;
+    let high = grantable_role(&app, "ROLE-B1-G6-HIGH").await;
+    assert!(low < high, "the roles were not made in id order");
+    sqlx::query("UPDATE roles SET name = name || ' moved' WHERE id = $1")
+        .bind(low)
+        .execute(&app.pool)
+        .await
+        .expect("rewrite the lower role's row");
+
+    let (mut holding, holder_pid) = holder(&app).await;
+    sqlx::query("SELECT 1 FROM roles WHERE id = $1 FOR UPDATE")
+        .bind(low)
+        .execute(&mut *holding)
+        .await
+        .expect("hold the lower role");
+
+    let mut body = payload("order.g6.roles");
+    body["roleIds"] = json!([high, low]);
+    let granting = spawn_placement(&app, &token, None, body);
+    let (_, waiting) = held_up(&app, holder_pid, &granting, "the grant").await;
+    assert!(
+        waiting.contains("roles") && waiting.contains("FOR KEY SHARE"),
+        "the grant waited somewhere other than its role read: {waiting}"
+    );
+    assert!(
+        row_is_free(&app, "roles", high).await,
+        "the grant locked the higher role before the lower"
+    );
+
+    holding.rollback().await.expect("release the lower role");
+    let granted = answer(granting, "the grant").await;
+    assert_eq!(granted.status, StatusCode::CREATED, "{}", granted.body);
+    let mut roles = granted_in(&granted);
+    roles.sort();
+    assert_eq!(roles, [low, high]);
+}

@@ -182,6 +182,41 @@ pub async fn department_is_live<'e, E: PgExecutor<'e>>(
     .await
 }
 
+/// Whether a department is live, its row held `FOR KEY SHARE` until the
+/// caller's transaction ends when it is (**D-142**, [#911]).
+///
+/// For a record about to point at the department, such as a user placed in
+/// it: the read and the lock are one statement, in the transaction that
+/// writes the record. [`lock_for_delete`] takes `FOR UPDATE`, which conflicts
+/// with this lock, before it counts [`dependents`]. So a delete that locked
+/// first makes this wait, and its row no longer matches `deleted_at IS NULL`
+/// when the wait ends: the answer is `false` and the record is refused. A
+/// delete that arrives second waits for the record to commit, then counts it
+/// and is refused. A foreign key's own check takes the same lock but reads no
+/// `deleted_at`, so it passes a department soft-deleted under it; this is
+/// what does not. `status` is not read: an `INACTIVE` department is live.
+///
+/// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
+pub async fn lock_live_department(
+    transaction: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let found = sqlx::query_scalar!(
+        r#"
+        SELECT 1 AS "found!" FROM departments
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        FOR KEY SHARE
+        "#,
+        tenant_id,
+        id
+    )
+    .fetch_optional(transaction)
+    .await?;
+
+    Ok(found.is_some())
+}
+
 /// The path from `start` up to its root, bounded by `max_depth`.
 ///
 /// **A truncated walk is reported, not silently returned** (#134). Past the

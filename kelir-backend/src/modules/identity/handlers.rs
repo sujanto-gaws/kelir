@@ -86,7 +86,7 @@ async fn get_user(
     responses(
         (status = 201, description = "Created", body = User),
         (status = 409, description = "Username or email already in use"),
-        (status = 422, description = "VALIDATION_ERROR, one detail per field, collected: username blank (REQUIRED), over 64 characters once trimmed (TOO_LONG) or with a character other than a letter, digit, dot, dash or underscore (INVALID_FORMAT), the first of these that applies (#610); email over 320 characters once trimmed (TOO_LONG), else not shaped like an address (INVALID_FORMAT); password under 12 characters (TOO_SHORT); displayName blank (REQUIRED) or over 200 characters once trimmed (TOO_LONG); a role id listed twice in roleIds (DUPLICATE_IN_ARRAY). Blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#616)")
+        (status = 422, description = "VALIDATION_ERROR, one detail per field, collected: username blank (REQUIRED), over 64 characters once trimmed (TOO_LONG) or with a character other than a letter, digit, dot, dash or underscore (INVALID_FORMAT), the first of these that applies (#610); email over 320 characters once trimmed (TOO_LONG), else not shaped like an address (INVALID_FORMAT); password under 12 characters (TOO_SHORT); displayName blank (REQUIRED) or over 200 characters once trimmed (TOO_LONG); a role id listed twice in roleIds (DUPLICATE_IN_ARRAY). Blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#616). Then, before anything is written, a departmentId that names no live department of this tenant, and each roleIds.N that names no live role of it, unknown, another tenant's or soft-deleted, reported together (exists, NOT_FOUND) (#911, #996)")
     ),
     security(("bearer" = []))
 )]
@@ -108,7 +108,7 @@ async fn create_user(
     request_body = UpdateUserRequest,
     responses(
         (status = 200, description = "Updated", body = User),
-        (status = 422, description = "VALIDATION_ERROR, one detail per field, collected, checked before the user is read: a present email over 320 characters once trimmed (TOO_LONG), else not shaped like an address (INVALID_FORMAT); a present displayName blank (REQUIRED) or over 200 characters once trimmed (TOO_LONG) (#610); a role id listed twice in roleIds (DUPLICATE_IN_ARRAY). An absent field is left as it is. Blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#616)")
+        (status = 422, description = "VALIDATION_ERROR, one detail per field, collected, checked before the user is read: a present email over 320 characters once trimmed (TOO_LONG), else not shaped like an address (INVALID_FORMAT); a present displayName blank (REQUIRED) or over 200 characters once trimmed (TOO_LONG) (#610); a role id listed twice in roleIds (DUPLICATE_IN_ARRAY). An absent field is left as it is. Blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#616). Then, once the user is found and before anything is written, a departmentId being set that names no live department of this tenant, and each roleIds.N that names no live role of it, unknown, another tenant's or soft-deleted, reported together (exists, NOT_FOUND) (#911, #996)")
     ),
     security(("bearer" = []))
 )]
