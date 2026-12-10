@@ -126,6 +126,60 @@ a major version (release process §1).
   grants of one role do not wait on each other. A body without `roleIds`
   checks no role, and `roleIds: []` clears the grants as before.
 
+- **A draft names only its own tenant's department and facility**
+  ([#906](https://github.com/sujanto-gaws/kelir/issues/906), FR-DOC-001 and
+  002). `POST /api/v1/documents` and `PUT /api/v1/documents/{id}` stored any
+  existing `requestedForDepartmentId` or `requestedForFacilityId`, another
+  tenant's included, because the foreign keys carry no tenant. Each is now
+  checked inside the write's transaction and held `FOR KEY SHARE` until it
+  commits, and one that is not the caller's tenant's is a 422
+  `VALIDATION_ERROR` with one `NOT_FOUND` detail at its field, the answer an
+  id that names nothing gets, which says nothing about the other tenant. A
+  soft-deleted department of the caller's own tenant is refused the same way,
+  by the product owner's ruling on
+  [#902](https://github.com/sujanto-gaws/kelir/issues/902); an `INACTIVE` one
+  is still accepted, and a soft-deleted facility is not refused. This fixes
+  the `[1.0.0]` known limitation 8. A draft stored before the fix keeps what
+  it names, and submit refuses a foreign department as it did since #763. No
+  migration.
+
+- **A department a live grant or an open task names is not deleted**
+  ([#902](https://github.com/sujanto-gaws/kelir/issues/902), FR-ORG-002, the
+  product owner's ruling of 2026-12-09).
+  `DELETE /api/v1/organization/departments/{id}` refused only while
+  sub-departments, users or employee profiles pointed at it, and left
+  department-scoped role grants (`user_roles.department_id`) and open tasks
+  (`workflow_tasks.candidate_department_id`) naming a department no read
+  returns. It now answers 409 `CONFLICT`, as it does for users, counting
+  each, while a live grant or an open task names it; revoke the grants or
+  move them to another department, decide or reassign the tasks, and it
+  deletes. A grant counts while it is not deleted and not past its
+  `valid_to`, and its role and user are not deleted; a task counts while it
+  is `CREATED`, `ASSIGNED` or `IN_PROGRESS`. The refusal for sub-departments,
+  users and employee profiles is unchanged and answers first, and a
+  published workflow revision or a document naming the department still
+  does not refuse the delete. The `[1.0.0]` upgrade note on departments coded
+  `OWNER_DEPARTMENT` or `REQUESTED_DEPARTMENT` (#767) is corrected in place to
+  match. No migration.
+
+- **A new document type's `typeCode` is stored upper-case, and no two live
+  types of a tenant differ only in case**
+  ([#873](https://github.com/sujanto-gaws/kelir/issues/873), the product
+  owner's rulings in plan 23 §8 and of 2026-12-10).
+  `POST /api/v1/document-types` stored `typeCode` as sent, so a type could be
+  `purchase_order` while DTDS §2, JWSS §6.1, LHCS §4 and the EES §4.1 said
+  the stored code is upper-case. It is now trimmed and upper-cased in ASCII
+  before it is stored, returned and audited, and a letter outside ASCII is
+  left as sent. A create whose upper-cased code equals a live type's code
+  upper-cased is a 409 `CONFLICT`, as an exact duplicate is, so `PO` is
+  refused while `po` exists and the other way round; another tenant's type
+  and a deleted one do not collide. A type stored before the fix keeps its
+  code, lower-case included, and conditions, hooks and events read it as
+  stored. An update still cannot change `typeCode`. No migration and no
+  index change: the unique index stays case-sensitive, and a
+  transaction-scoped advisory lock on the tenant and the upper-cased code
+  serialises the check.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening
@@ -408,10 +462,16 @@ once (SDD §13.5).
   Such a department needs moving only if a workflow must name it by its code.
   A department's code cannot be changed, so the remedy is a new department
   with another code, the old one's sub-departments, users and employee
-  profiles moved to it, its department-scoped role grants granted again on
+  profiles moved to it, ~~its department-scoped role grants granted again on
   the new department, and the old one deleted. The delete is refused while
   any of those three still points at it. It does not count documents, open
-  tasks or role grants that name the old department, and they keep naming it:
+  tasks or role grants that name the old department, and they keep naming it:~~
+  its department-scoped role grants revoked or moved to the new department,
+  and its open tasks decided or reassigned, and then the old one deleted. The
+  delete is refused while any sub-department, user, employee profile, live
+  department-scoped grant or open task still names it. It does not count
+  documents that name the old department, and they keep naming it (restated
+  2026-12-10, [#902](https://github.com/sujanto-gaws/kelir/issues/902)):
   a `REQUESTED_DEPARTMENT` scope on a document requested for the deleted one
   then no longer resolves, and its submit, resubmit or decision is refused
   ([#763](https://github.com/sujanto-gaws/kelir/issues/763)), so move it when

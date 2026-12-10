@@ -22,8 +22,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::domain::{
-    changed_bindings, changed_reference, same_bindings, validate_create, validate_update,
-    workflows_changed, CreateDocumentTypeRequest, DocumentType, DocumentTypeQuery,
+    changed_bindings, changed_reference, normalized_type_code, same_bindings, validate_create,
+    validate_update, workflows_changed, CreateDocumentTypeRequest, DocumentType, DocumentTypeQuery,
     DocumentTypeStatus, DocumentTypeSummary, SecurityLevel, UpdateDocumentTypeRequest,
     WorkflowBinding,
 };
@@ -90,7 +90,19 @@ pub async fn create_type(
     let actor = Some(caller.user_id());
     let id = Uuid::now_v7();
 
+    let type_code = normalized_type_code(&request.type_code);
+
     let mut transaction = state.pool.begin().await?;
+
+    // **Upper-cased, and refused if a live type differs only in case** (#873).
+    // The unique index is case-sensitive and there is no migration, so the
+    // advisory lock is what serialises two creates of `po` and `PO`: see
+    // `repo::lock_type_code`. The 409 is the one the index gives an exact
+    // duplicate.
+    repo::lock_type_code(&mut transaction, tenant_id, &type_code).await?;
+    if repo::live_type_code_twin(&mut transaction, tenant_id, &type_code).await? {
+        return Err(duplicate_type_code());
+    }
 
     // Inside the transaction, under a share lock, and *before* the insert. The
     // ordering is the point: a check that runs on the pool answers a question
@@ -108,7 +120,7 @@ pub async fn create_type(
         &NewDocumentType {
             id,
             tenant_id,
-            type_code: request.type_code.trim(),
+            type_code: &type_code,
             name: request.name.trim(),
             description: trimmed(request.description.as_deref()),
             category: trimmed(request.category.as_deref()),
@@ -605,11 +617,13 @@ fn trimmed(value: Option<&str>) -> Option<&str> {
     value.and_then(non_blank)
 }
 
+fn duplicate_type_code() -> AppError {
+    AppError::conflict("a document type with this typeCode already exists")
+}
+
 fn insert_error(error: sqlx::Error) -> AppError {
     match &error {
-        sqlx::Error::Database(database) if database.is_unique_violation() => {
-            AppError::conflict("a document type with this typeCode already exists")
-        }
+        sqlx::Error::Database(database) if database.is_unique_violation() => duplicate_type_code(),
         // A retention policy that does not exist arrives as a foreign-key
         // violation rather than through `check_bindings`: unlike a form, it is
         // not a RAD definition this module locks, and a 422 naming the field is

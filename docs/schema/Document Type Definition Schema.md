@@ -2,7 +2,7 @@
 **Version:** 1.0.0
 **Status:** Draft Standard
 **Target Stack:** Rust (Document Type Service), Vue.js (Document Type Builder)
-**Last updated:** 2026-11-07
+**Last updated:** 2026-12-10
 
 ---
 
@@ -48,7 +48,7 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 
 | Property | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `documentTypeKey` | `string` | Yes | Unique, immutable key. Pattern `^[a-z][a-z0-9_]*$`, max 60. Normalizes to `document_types.type_code` (upper-cased). |
+| `documentTypeKey` | `string` | Yes | Unique, immutable key. Pattern `^[a-z][a-z0-9_]*$`, max 60. Normalizes to `document_types.type_code` (upper-cased). Kelir's `POST /document-types` upper-cases the `typeCode` it is sent (ASCII, after trimming) and refuses one equal, in any case, to a live type's code in the tenant; a type stored before [#873](https://github.com/sujanto-gaws/kelir/issues/873) may be lower-case and is read as stored. |
 | `version` | `string` | Yes | The DTDS specification version (`"1.0.0"`). Not a revision of this document type. |
 | `name` | `string` | Yes | Display name. |
 | `description` | `string` | No | — |
@@ -239,6 +239,7 @@ This specification is a **`Draft Standard`** ([naming convention](../standards/0
 | :--- | :--- | :--- |
 | **R-1** | 2026-10-21 | **§4's, §5's and §9's examples read the amount as `formData.amount`, not `document.amount`** — [#706](https://github.com/sujanto-gaws/kelir/issues/706), **D-115** B. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. The examples follow the condition context these conditions share with JWSS (§1.1), and [JWSS](JSON%20Workflow%20Schema.md) §6.1 drops `document.amount` in its R-17: a document has no amount of its own, so a condition wanting one reads the form. Nothing in Kelir evaluates a `workflowSelectionRules[].condition` or a `requiredIf` today, so no behaviour changes. |
 | **R-2** | 2026-11-07 | **§1's and §4's Kelir notes say a binding naming no workflow definition of the type's tenant is refused at submit** — [#774](https://github.com/sujanto-gaws/kelir/issues/774), construction plan 21 row 30. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. Kelir binds a revision id, which only a row written directly can point at another tenant's revision or at none; a submit selecting such a binding answered 500, and now answers 422 `WORKFLOW_NOT_FOUND` at `documentTypeId`, writing nothing. Which binding is selected is unchanged. |
+| **R-3** | 2026-12-10 | **§2 says `type_code` is created upper-case, and that a type stored before may be lower-case** — [#873](https://github.com/sujanto-gaws/kelir/issues/873), the product owner's rulings in plan 23 §8 and of 2026-12-10. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. `documentTypeKey`'s normalization to an upper-cased `type_code` was stated and not enforced: Kelir's `POST /document-types` stored `typeCode` as sent. It now upper-cases it in ASCII after trimming, and refuses with a 409 a create whose code equals a live type's code of the tenant once both are upper-cased. Rows stored before are left as they are. Nothing is struck. |
 
 ---
 

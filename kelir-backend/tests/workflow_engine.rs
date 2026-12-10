@@ -1960,6 +1960,118 @@ async fn a_department_scoped_task_is_decidable_by_that_department() {
     assert_eq!(stored_status(&app, id).await, "COMPLETED");
 }
 
+/// **A department an open task is offered within is refused rather than
+/// retired, and retires once the task is decided** ([#902], the product
+/// owner's ruling of 2026-12-09).
+///
+/// The task carries Finance as `candidate_department_id`. Before the fix the
+/// delete counted only sub-departments, users and employee profiles, so it
+/// answered 204 and left an open task offered within a department no read
+/// returns. The approver's grant is tenant-wide, which `holds_role` lets decide
+/// a department's task, so no grant names Finance and the task is the only
+/// thing the refusal can be counting.
+///
+/// **Seen red** before the fix: `204 No Content` where the 409 is asserted.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn a_department_an_open_task_names_is_refused_until_the_task_is_closed() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let finance = department(&app, "DEPT-FIN-OPEN", "Finance").await;
+
+    let workflow = publish_workflow(
+        &app,
+        &token,
+        department_workflow("wf_department_open", "DEPT-FIN-OPEN"),
+    )
+    .await;
+    let type_id = document_type(&app, &token, "PR_DEPT_OPEN", Some(workflow)).await;
+    let approver = approver(&app, "wf.anywhere").await;
+
+    let id = draft(&app, &token, type_id).await;
+    assert_eq!(submit(&app, &token, id).await.status, StatusCode::OK);
+    let task = open_task_of(&app, id).await;
+
+    let uri = format!("/api/v1/organization/departments/{finance}");
+
+    let refused = app.send(Method::DELETE, &uri, Some(&token), None).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::CONFLICT,
+        "retiring it would strand the open task offered within it; body {}",
+        refused.body
+    );
+    assert_eq!(refused.error_code(), Some("CONFLICT"));
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(
+        message.contains("0 live department-scoped role grant(s)")
+            && message.contains("1 open task(s)"),
+        "the refusal names what still points at it: {message}"
+    );
+
+    let decided = app
+        .post(
+            &format!("/api/v1/workflow/tasks/{task}/decision"),
+            Some(&approver),
+            json!({ "action": "APPROVE" }),
+        )
+        .await;
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+
+    let retired = app.send(Method::DELETE, &uri, Some(&token), None).await;
+    assert_eq!(retired.status, StatusCode::NO_CONTENT, "{}", retired.body);
+}
+
+/// **A cancelled task does not block the delete** ([#902] criterion 3). The
+/// task offered within Finance is set `CANCELLED` in the row, since nothing in
+/// this build cancels a task through the API; only `CREATED`, `ASSIGNED` and
+/// `IN_PROGRESS` count as open (`uq_workflow_tasks_open_per_instance`), so the
+/// department retires.
+///
+/// Not red before the fix: nothing blocked the delete then. It is the other
+/// half of the open-task test above, holding the statuses that do not count.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn a_department_whose_only_task_is_cancelled_is_retired() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let finance = department(&app, "DEPT-FIN-CANCEL", "Finance").await;
+    let workflow = publish_workflow(
+        &app,
+        &token,
+        department_workflow("wf_department_cancel", "DEPT-FIN-CANCEL"),
+    )
+    .await;
+    let type_id = document_type(&app, &token, "PR_DEPT_CANCEL", Some(workflow)).await;
+    approver(&app, "wf.cancelled").await;
+
+    let id = draft(&app, &token, type_id).await;
+    assert_eq!(submit(&app, &token, id).await.status, StatusCode::OK);
+    let task = open_task_of(&app, id).await;
+
+    sqlx::query("UPDATE workflow_tasks SET status = 'CANCELLED' WHERE id = $1")
+        .bind(task)
+        .execute(&app.pool)
+        .await
+        .expect("cancel the task");
+
+    let retired = app
+        .send(
+            Method::DELETE,
+            &format!("/api/v1/organization/departments/{finance}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(retired.status, StatusCode::NO_CONTENT, "{}", retired.body);
+}
+
 /// **The inbox and the decision answer the same question** (#225 AC2).
 ///
 /// A queue that lists work the API then refuses is its own defect, so the
@@ -6104,6 +6216,81 @@ async fn a_requested_department_is_read_in_this_tenant_only() {
     let message = refused_submit(&app, &token, id).await;
     assert!(
         message.starts_with(&requested_not_live(foreign)),
+        "{message}"
+    );
+}
+
+/// **A draft already naming a department that is then deleted is not
+/// rewritten, and its submit is refused as #763 refuses it** ([#902]
+/// criterion 6). The department is named through the API while it is live,
+/// then retired through the API, which a document naming it does not refuse.
+/// The draft still reads the department, an edit that does not send the field
+/// saves and keeps it, and the submit answers #763's `ASSIGNMENT_UNRESOLVED`.
+///
+/// Not red before the fix: #902 adds a refusal when a draft *names* a deleted
+/// department, and this holds that a draft already naming one is untouched.
+///
+/// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+#[tokio::test]
+async fn a_draft_naming_a_department_deleted_later_keeps_it_and_its_submit_is_refused() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let later_gone = department(&app, "RD-LATER-GONE", "Closed later").await;
+
+    let mut definition = role_workflow("wf_rd_later");
+    definition["states"][0]["task"]["assignment"] = requested_department_rule();
+    let workflow = publish_workflow(&app, &token, definition).await;
+    let type_id = document_type(&app, &token, "PR_RD_LATER", Some(workflow)).await;
+
+    let created = app
+        .post(
+            "/api/v1/documents",
+            Some(&token),
+            json!({
+                "documentTypeId": type_id,
+                "title": "Requested while live",
+                "formData": { "amount": 45_000_000 },
+                "requestedForDepartmentId": later_gone,
+            }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id: Uuid = created.body["data"]["id"]
+        .as_str()
+        .expect("an id")
+        .parse()
+        .expect("a uuid");
+
+    let retired = app
+        .send(
+            Method::DELETE,
+            &format!("/api/v1/organization/departments/{later_gone}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(retired.status, StatusCode::NO_CONTENT, "{}", retired.body);
+
+    let uri = format!("/api/v1/documents/{id}");
+    let read = app.get(&uri, Some(&token)).await;
+    assert_eq!(
+        read.body["data"]["requestedForDepartmentId"],
+        json!(later_gone)
+    );
+
+    let edited = app
+        .put(&uri, Some(&token), json!({ "title": "Edited after" }))
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(
+        edited.body["data"]["requestedForDepartmentId"],
+        json!(later_gone)
+    );
+
+    let message = refused_submit(&app, &token, id).await;
+    assert!(
+        message.starts_with(&requested_not_live(later_gone)),
         "{message}"
     );
 }

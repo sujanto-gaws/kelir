@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            (SELECT count(*) FROM departments\n             WHERE tenant_id = $1 AND parent_department_id = $2 AND deleted_at IS NULL)\n                AS \"children!\",\n            (SELECT count(*) FROM users\n             WHERE tenant_id = $1 AND department_id = $2 AND deleted_at IS NULL)\n                AS \"users!\",\n            (SELECT count(*) FROM mdm_employee_profiles\n             WHERE tenant_id = $1 AND department_id = $2 AND deleted_at IS NULL)\n                AS \"employee_profiles!\",\n            (SELECT count(*) FROM user_roles ur\n             JOIN users u ON u.id = ur.user_id AND u.tenant_id = ur.tenant_id\n                         AND u.deleted_at IS NULL\n             JOIN roles ro ON ro.id = ur.role_id AND ro.tenant_id = ur.tenant_id\n                          AND ro.deleted_at IS NULL\n             WHERE ur.tenant_id = $1 AND ur.department_id = $2 AND ur.deleted_at IS NULL\n               AND (ur.valid_to IS NULL OR ur.valid_to >= current_date))\n                AS \"role_grants!\",\n            (SELECT count(*) FROM workflow_tasks\n             WHERE tenant_id = $1 AND candidate_department_id = $2 AND deleted_at IS NULL\n               AND status IN ('CREATED', 'ASSIGNED', 'IN_PROGRESS'))\n                AS \"open_tasks!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "children!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "users!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "employee_profiles!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "role_grants!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "open_tasks!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a4a68d3fe1cc2f8b4bb488f9460d6013dc40b2507ecf0a94eb3b1034c4a96d67"
+}

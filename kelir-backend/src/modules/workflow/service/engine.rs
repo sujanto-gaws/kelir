@@ -214,10 +214,11 @@ impl EvaluationContext {
 /// two vocabularies, and a workflow author would have no way to tell which one
 /// their expression was being evaluated against.
 ///
-/// **`documentTypeKey` is the type's `type_code` exactly as stored**: the
-/// upper-cased form of DTDS §2's lower-case key, and the value the after-chain
-/// is given as `documentTypeKey`. A condition comparing it with the lower-case
-/// spelling never matches; JWSS §6.1 says so.
+/// **`documentTypeKey` is the type's `type_code` exactly as stored**, and the
+/// value the after-chain is given as `documentTypeKey`. A type created since
+/// #873 is stored upper-cased (the upper-cased form of DTDS §2's lower-case
+/// key); a type stored before it may be lower-case and is read as stored. A
+/// condition should compare with the stored spelling; JWSS §6.1 says so.
 ///
 /// **`document.amount` is not built, by decision** (**D-115** B, [#706]).
 /// `documents.amount` is written by nothing, and a null `amount` here would

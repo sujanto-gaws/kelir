@@ -435,23 +435,50 @@ pub struct Dependents {
     pub children: i64,
     pub users: i64,
     pub employee_profiles: i64,
+    /// Live role grants scoped to the department, `user_roles.department_id`
+    /// (#902).
+    pub role_grants: i64,
+    /// Open tasks offered within the department,
+    /// `workflow_tasks.candidate_department_id` (#902).
+    pub open_tasks: i64,
 }
 
 impl Dependents {
-    pub fn any(&self) -> bool {
+    /// Whether a sub-department, a user or an employee profile points at it:
+    /// the refusal the delete has made since #28, a 409.
+    pub fn any_placed(&self) -> bool {
         self.children > 0 || self.users > 0 || self.employee_profiles > 0
+    }
+
+    /// Whether a live grant or an open task names it: the refusal the product
+    /// owner ruled on 2026-12-09 for #902, also a 409.
+    pub fn any_working(&self) -> bool {
+        self.role_grants > 0 || self.open_tasks > 0
     }
 }
 
 /// Counts what a retirement would strand.
 ///
-/// **Three references, and all three are counted in one statement.** A delete
+/// **Five references, and all five are counted in one statement.** A delete
 /// that checked only children would leave users pointing at a department no
 /// read returns; one that checked only users would leave a subtree orphaned.
 /// The employee-profile reference is the one that is easy to forget, because it
 /// lives in another module — and it is the very reference that made this issue
 /// urgent, since `master_data` validates against `departments` while nothing
 /// could create one.
+///
+/// **The grants and the tasks are #902's.** A grant counts while it can still
+/// reach an inbox: not deleted, not past its `valid_to`, its role live and its
+/// user not deleted. A grant whose `valid_from` is still ahead counts, since it
+/// will reach one. A task counts while it is open, `CREATED`, `ASSIGNED` or
+/// `IN_PROGRESS`, the set the inbox and the engine call open. A published
+/// workflow revision naming the department is not counted, and is not refused.
+///
+/// A grant or a task written while the delete holds the department `FOR
+/// UPDATE` waits on it, since its foreign key check takes `FOR KEY SHARE`: one
+/// that locked first is counted here once it commits, and one arriving later
+/// waits for the delete. The engine resolves a department only while it is
+/// live (#763), so a task arriving later does not name it.
 pub async fn dependents<'e, E: PgExecutor<'e>>(
     executor: E,
     tenant_id: Uuid,
@@ -468,7 +495,19 @@ pub async fn dependents<'e, E: PgExecutor<'e>>(
                 AS "users!",
             (SELECT count(*) FROM mdm_employee_profiles
              WHERE tenant_id = $1 AND department_id = $2 AND deleted_at IS NULL)
-                AS "employee_profiles!"
+                AS "employee_profiles!",
+            (SELECT count(*) FROM user_roles ur
+             JOIN users u ON u.id = ur.user_id AND u.tenant_id = ur.tenant_id
+                         AND u.deleted_at IS NULL
+             JOIN roles ro ON ro.id = ur.role_id AND ro.tenant_id = ur.tenant_id
+                          AND ro.deleted_at IS NULL
+             WHERE ur.tenant_id = $1 AND ur.department_id = $2 AND ur.deleted_at IS NULL
+               AND (ur.valid_to IS NULL OR ur.valid_to >= current_date))
+                AS "role_grants!",
+            (SELECT count(*) FROM workflow_tasks
+             WHERE tenant_id = $1 AND candidate_department_id = $2 AND deleted_at IS NULL
+               AND status IN ('CREATED', 'ASSIGNED', 'IN_PROGRESS'))
+                AS "open_tasks!"
         "#,
         tenant_id,
         id
@@ -480,5 +519,7 @@ pub async fn dependents<'e, E: PgExecutor<'e>>(
         children: row.children,
         users: row.users,
         employee_profiles: row.employee_profiles,
+        role_grants: row.role_grants,
+        open_tasks: row.open_tasks,
     })
 }
