@@ -63,19 +63,40 @@ const props = defineProps<{
 
 const emit = defineEmits<{ update: [component: JfssComponent] }>()
 
-/**
- * Data nodes calculate, but **the builder does not offer `calculate` on a data
- * grid**: that is this builder's policy, not a JFSS rule. A grid's value is its
- * rows (JFSS §4.3.1, §10.1), which the person filling the form adds and edits,
- * so an expression there would overwrite them. One loaded is kept as loaded.
- */
-const offersCalculate = computed(
-  () => props.component.role === 'data' && props.component.type !== 'datagrid',
-)
+const record = computed(() => props.component as unknown as Record<string, unknown>)
 
-/** `conditional` is offered on data and display nodes, as the flat builder offered it. */
+/**
+ * Data and display nodes calculate (JFSS §4.4: a display's text may be
+ * calculated), and the registry's `calculate` tier holds for both. Two
+ * exceptions:
+ *
+ * - **The builder does not offer `calculate` on a data grid**: that is this
+ *   builder's policy, not a JFSS rule. A grid's value is its rows (JFSS §4.3.1,
+ *   §10.1), which the person filling the form adds and edits, so an expression
+ *   there would overwrite them. One loaded is kept as loaded.
+ * - **A divider draws no text**, so it is not offered one; but one stored by
+ *   hand or by the API is shown, so it can be read and removed (#830).
+ */
+const offersCalculate = computed(() => {
+  const { role, type } = props.component
+
+  if (role === 'data') {
+    return type !== 'datagrid'
+  }
+
+  return role === 'display' && (type !== 'divider' || 'calculate' in record.value)
+})
+
+/**
+ * `conditional` is offered on data, display and layout nodes (#830): a publish
+ * refuses a layout's as it refuses any other (#822), so its author must be
+ * able to read and change it. A button's is still kept as loaded.
+ */
 const offersConditional = computed(
-  () => props.component.role === 'data' || props.component.role === 'display',
+  () =>
+    props.component.role === 'data' ||
+    props.component.role === 'display' ||
+    props.component.role === 'layout',
 )
 
 const ownKey = computed(() =>
@@ -102,8 +123,6 @@ function steady<T>(read: () => T) {
     return previous !== undefined && sameJson(previous, next) ? previous : next
   })
 }
-
-const record = computed(() => props.component as unknown as Record<string, unknown>)
 
 const calculate = steady(() => record.value.calculate)
 const logic = steady(() => props.component.conditional?.logic)

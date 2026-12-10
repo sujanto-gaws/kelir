@@ -639,7 +639,7 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
         type: 'heading',
         content: 'Total',
         variant: 'h2',
-        calculate: { cat: ['Order ', { var: 'code' }] },
+        calculate: { '+': [{ var: 'qty' }, 1] },
       },
       {
         id: 'button_1',
@@ -760,10 +760,11 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
   })
 
   /**
-   * **#822 AC9: a publish refuses an expression the panel may not offer.** The
-   * backend reads a `calculate` and a `conditional.logic` on every role, so its
-   * detail can name a layout, which offers no `conditional`, or a display's
-   * `calculate`, which is not offered either. Neither has a field to stand at.
+   * **#822 AC9: a publish refuses an expression on any role.** The backend
+   * reads a `calculate` and a `conditional.logic` on every role, so its detail
+   * can name a layout's `conditional` or a display's `calculate`. Until #830
+   * the panel offered neither, so neither had a field to stand at; now each is
+   * offered, and its refusal stands at its field as well.
    *
    * **The card is what shows it**: every node's card lists what the server said
    * about it, selected or not, so the refusal is on screen without the author
@@ -838,7 +839,11 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     expect(wrapper.find('[data-testid="editor-errors-section"]').text()).toBe(
       'the layout’s conditional',
     )
-    expect(wrapper.find('[data-testid="conditional-section"]').exists()).toBe(false)
+    // #830: the expression the refusal names is shown, and stands at its field.
+    expect(wrapper.find('[data-testid="conditional-error-section"]').text()).toBe(
+      'the layout’s conditional',
+    )
+    expect(builderIn(wrapper, 'conditional-section').props('modelValue')).toEqual(LOGIC)
 
     await select(wrapper, 'intro')
     expect(wrapper.find('[data-testid="conditional-error-intro"]').text()).toBe(
@@ -849,7 +854,101 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     expect(wrapper.find('[data-testid="editor-errors-banner"]').text()).toBe(
       'the display’s calculate',
     )
-    expect(wrapper.find('[data-testid="calculate-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="calculate-error-banner"]').text()).toBe(
+      'the display’s calculate',
+    )
+    expect(builderIn(wrapper, 'calculate-banner').props('modelValue')).toEqual({
+      var: 'quantity',
+    })
+  })
+
+  /**
+   * **#830 AC5 and AC8, through the page: refused, edited, saved.** The panel's
+   * cases edit layouts with no children; here a refused panel holding fields
+   * and a refused heading are edited in the page and saved, and the save body
+   * differs from what was loaded at the two expressions alone (test-engineer
+   * campaign, B13).
+   */
+  it('saves a refused layout’s conditional and a refused display’s calculate, edited, children kept (#830)', async () => {
+    const computedPath = { var: { cat: ['quan', 'tity'] } }
+    const loaded = definition([
+      numberField('quantity'),
+      {
+        id: 'section',
+        role: 'layout',
+        type: 'panel',
+        title: 'S',
+        grid: { columns: 2, gap: 'md' },
+        conditional: { action: 'hide', logic: { '>': [computedPath, 1] } },
+        components: [numberField('first'), numberField('second'), numberField('third')],
+      },
+      {
+        id: 'banner',
+        role: 'display',
+        type: 'heading',
+        content: 'B',
+        calculate: { '+': [computedPath, 1] },
+      },
+    ])
+    const refusal = (path: string, message: string) => ({
+      path,
+      rule: 'expressionPath',
+      code: 'EXPRESSION_PATH_COMPUTED',
+      message,
+    })
+
+    current = form(loaded)
+    publishResponse = {
+      status: 422,
+      body: errorBody('VALIDATION_ERROR', 'Validation failed', [
+        refusal('definition.components.1.conditional.logic', 'the layout’s conditional'),
+        refusal('definition.components.2.calculate', 'the display’s calculate'),
+      ]),
+    }
+
+    const wrapper = await render()
+
+    await wrapper.find('[data-testid="publish-form"]').trigger('click')
+    await settle()
+
+    await select(wrapper, 'section')
+    expect(wrapper.find('[data-testid="conditional-error-section"]').text()).toBe(
+      'the layout’s conditional',
+    )
+    await wrapper
+      .find('[aria-label="Conditional logic, operand 1"] textarea')
+      .setValue('{"var": "quantity"}')
+    await settle()
+
+    await select(wrapper, 'banner')
+    expect(wrapper.find('[data-testid="calculate-error-banner"]').text()).toBe(
+      'the display’s calculate',
+    )
+    await wrapper
+      .find('[aria-label="Calculate, operand 1"] textarea')
+      .setValue('{"var": "quantity"}')
+    await settle()
+
+    const sent = await saved(wrapper)
+
+    expect(changedPaths(loaded, sent)).toEqual([
+      'components.1.conditional.logic.>.0.var',
+      'components.2.calculate.+.0.var',
+    ])
+    expect(idsOf(sent.components)).toEqual([
+      'quantity',
+      'section',
+      'first',
+      'second',
+      'third',
+      'banner',
+    ])
+    expect(node(sent, 'section').conditional).toEqual({
+      action: 'hide',
+      logic: { '>': [{ var: 'quantity' }, 1] },
+    })
+    expect(node(sent, 'banner').calculate).toEqual({ '+': [{ var: 'quantity' }, 1] })
+    expect(jfssViolations(sent)).toEqual([])
   })
 
   // --- The purchase requisition, through the page (test-engineer campaign, 2026-10-15) ---
@@ -1028,9 +1127,10 @@ describe('FormBuilderPage, the properties panel’s expressions', () => {
     await select(wrapper, 'justification-field')
     expect(paths('conditional-justification-field')).toEqual(TOP_LEVEL)
 
-    // A display node is offered a `conditional` and no `calculate`.
+    // A display node is offered a `conditional` and, since #830, a `calculate`,
+    // which reads every top-level key: a display has no key of its own.
     await select(wrapper, 'total-echo')
-    expect(wrapper.find('[data-testid="calculate-total-echo"]').exists()).toBe(false)
+    expect(paths('calculate-total-echo')).toEqual(TOP_LEVEL)
     expect(paths('conditional-total-echo')).toEqual(TOP_LEVEL)
   })
 

@@ -16,8 +16,9 @@ import { withProperty } from './propertyEdits'
  * alert's
  * **`variant`** (**D-116**). A divider draws no text, so it has neither.
  *
- * Kept as loaded and not offered: a heading's or paragraph's `variant`, and a
- * display node's `calculate`.
+ * A display node's `calculate` and `conditional` are offered by
+ * `ExpressionProperties`, beside this body (#830). Kept as loaded and not
+ * offered: a heading's or paragraph's `variant`.
  */
 const props = defineProps<{
   component: JfssDisplayComponent

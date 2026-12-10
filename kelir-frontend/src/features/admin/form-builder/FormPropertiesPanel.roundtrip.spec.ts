@@ -14,7 +14,7 @@ import FormPropertiesPanel from './FormPropertiesPanel.vue'
  * Each fixture carries every property the per-type table keeps as loaded and
  * does not offer — `defaultValue`, `readOnly`, `calculateMode`, `format`,
  * `enum`, `messages`, `uniqueItems`, `grid`, `theme`, a heading's `variant`, a
- * display node's `calculate`, a placeholder on a type that draws none — plus a rule name outside the five, and a
+ * placeholder on a type that draws none — plus a rule name outside the five, and a
  * `calculate` and a `conditional.logic` the builder cannot show (`min`, `if`).
  * Then **one offered property is edited, and the node's JSON is diffed**: it
  * must change at that path and nowhere else.
@@ -169,7 +169,7 @@ const ALERT = {
   type: 'alert',
   content: 'Mind the cut-off',
   variant: 'info',
-  calculate: { cat: ['Due ', { var: 'code' }] },
+  calculate: { max: [{ var: 'qty' }, 0] },
   conditional: { action: 'show', logic: { if: [{ var: 'qty' }, true, false] } },
 }
 
@@ -179,7 +179,7 @@ const HEADING = {
   type: 'heading',
   content: 'Lines',
   variant: 'h2',
-  calculate: { cat: ['Order ', { var: 'code' }] },
+  calculate: { '+': [{ var: 'qty' }, 1] },
 }
 
 const BUTTON = {
@@ -229,6 +229,7 @@ function harness(initial: Record<string, unknown>) {
   return { wrapper, history }
 }
 
+/** The control, by its test id or its `aria-label`; the value set; the paths it changes. */
 type Edit = [testId: string, value: string | boolean, changed: string[]]
 
 const CASES: [name: string, fixture: Record<string, unknown>, edits: Edit[]][] = [
@@ -288,7 +289,14 @@ const CASES: [name: string, fixture: Record<string, unknown>, edits: Edit[]][] =
       ['rule-scope-g-0', 'both', ['rules.0.scope']],
     ],
   ],
-  ['panel', PANEL, [['title-p', 'Delivery', ['title']]]],
+  [
+    'panel',
+    PANEL,
+    [
+      ['title-p', 'Delivery', ['title']],
+      ['conditional-action-p', 'hide', ['conditional.action']],
+    ],
+  ],
   [
     'alert',
     ALERT,
@@ -305,6 +313,7 @@ const CASES: [name: string, fixture: Record<string, unknown>, edits: Edit[]][] =
     [
       ['content-h', 'Items', ['content']],
       ['type-h', 'paragraph', ['type']],
+      ['Calculate, operand 2: number', '4', ['calculate.+.1']],
     ],
   ],
   ['button', BUTTON, [['button-label-b', 'Continue', ['label']]]],
@@ -325,7 +334,8 @@ describe('the properties panel’s round trip (AC4)', () => {
       // Mounting, the builders' raw boxes and the unknown rule included, writes nothing.
       expect(history).toEqual([])
 
-      const control = wrapper.find(`[data-testid="${testId}"]`)
+      // A builder's controls are named by their label, the panel's by test id.
+      const control = wrapper.find(`[data-testid="${testId}"], [aria-label="${testId}"]`)
 
       expect(control.exists(), testId).toBe(true)
       await control.setValue(value)
