@@ -24,6 +24,7 @@ BASE="$(git -C "${REPO}" rev-parse HEAD)"
 UUID='1d834a2a-7eed-483a-84d2-149758e94129'
 CLAUDE='Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>'
 FENCE='```'
+LONG_FENCE='````'
 
 failures=0
 
@@ -244,6 +245,58 @@ probe_octopus "three parents and another title" "Bring three lines in"
 # printed, which left a failure naming nothing.
 probe_says "the log names what will not close" "Closes #1, #2" "write   Closes #2"
 
+# **A fence closes only on its opener's character, at least as long, with
+# nothing after it** (#973). Each was accepted before this change: any fence
+# line closed any fence, so the quoted lines between were read as the commit's
+# own. The plain-fence control is "another session's line quoted in a fence".
+# Seen red with any fence line closing again (P1 to P5), the length not compared
+# (P1, P4), the character not compared (P2) and the text after a close not read
+# (P5).
+probe refused "P1 a longer backtick fence quoting a plain one" "Body.
+
+${LONG_FENCE}md
+${FENCE}
+Claude-Session: ${UUID}
+${FENCE}
+${LONG_FENCE}
+
+${CLAUDE}"
+probe refused "P2 a backtick fence quoting a tilde one" "Body.
+
+${FENCE}md
+~~~
+Claude-Session: ${UUID}
+~~~
+${FENCE}
+
+${CLAUDE}"
+probe refused "P3 a longer tilde fence quoting a shorter one" "Body.
+
+~~~~
+~~~
+Claude-Session: ${UUID}
+~~~
+~~~~
+
+${CLAUDE}"
+probe refused "P4 an indented longer fence quoting a plain one" "- the range record 25 read:
+  ${LONG_FENCE}
+  ${FENCE}
+Claude-Session: ${UUID}
+  ${FENCE}
+  ${LONG_FENCE}
+
+${CLAUDE}"
+probe refused "P5 a would-be close with text after it" "Body.
+
+${FENCE}
+quoted
+${FENCE} still quoted
+Claude-Session: ${UUID}
+${FENCE}
+
+${CLAUDE}"
+
 # Controls, last: each shape above has a correct neighbour that still passes.
 probe accepted "a UUID in the trailer block" "Claude-Session: ${UUID}
 ${CLAUDE}"
@@ -272,6 +325,42 @@ probe accepted "a human commit quoting a Claude trailer in a fence" "The trailer
 ~~~
 ${CLAUDE}
 ~~~"
+# #973's controls. C2 and C4 put the co-author in a paragraph of its own, so a
+# close not recognised leaves the session line in a fence never closed: C2 seen
+# red with only a longer line closing, C4 with only an equal one.
+probe accepted "C1 a longer fence quoting a plain one, then the commit's own" "${LONG_FENCE}md
+${FENCE}
+Claude-Session: 00000000-0000-0000-0000-000000000000
+${FENCE}
+${LONG_FENCE}
+
+Claude-Session: ${UUID}
+${CLAUDE}"
+probe accepted "C2 the same, the commit's own session in a later paragraph" "${LONG_FENCE}md
+${FENCE}
+quoted
+${FENCE}
+${LONG_FENCE}
+
+Claude-Session: ${UUID}
+
+${CLAUDE}"
+probe accepted "C3 a human commit quoting a Claude trailer in a longer fence" "The trailers look like this:
+
+${LONG_FENCE}md
+${FENCE}
+${CLAUDE}
+${FENCE}
+${LONG_FENCE}
+
+Written by hand."
+probe accepted "C4 a plain fence closed by a longer line" "${FENCE}text
+quoted
+${LONG_FENCE}
+
+Claude-Session: ${UUID}
+
+${CLAUDE}"
 probe accepted "a human commit naming the trailer mid-sentence" \
   "Whether Co-authored-by: Claude belongs on a human commit was asked and answered."
 probe accepted "a human co-author whose address only contains anthropic" \

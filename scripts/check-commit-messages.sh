@@ -135,8 +135,16 @@ CO_AUTHOR='^co-authored-by[[:space:]]*:.*(claude|@anthropic\.com)'
 # the commit's own line**: a body that quotes another session's
 # `Claude-Session:` in a code block would otherwise pass for that session
 # (#485). The co-author is looked for the same way, so a human commit that
-# quotes a Claude trailer in a fence stays a human commit. A fence opens and
-# closes on a line starting with ``` or ~~~, and the two are not told apart.
+# quotes a Claude trailer in a fence stays a human commit. A fence opens on any
+# line starting with ``` or ~~~, at any indent and with anything after it.
+#
+# **A fence closes only on a line of its opener's character, at least as long
+# as the opener's run, with nothing after it but spaces or tabs** (#973), as
+# CommonMark has it. Any fence line used to close any fence, so a ```` block
+# quoting a ``` block was read as two blocks with the quoted lines between them,
+# outside both, and a `Claude-Session:` line quoted there passed for the
+# commit's own. A fence line that does not close is a quoted line like any
+# other. `mark` is the opener's character, `run` the opener's length.
 #
 # **A fence never closed keeps the message's last paragraph out of it** (#557).
 # That paragraph is the block git reads trailers from, and git knows nothing of
@@ -146,7 +154,21 @@ CO_AUTHOR='^co-authored-by[[:space:]]*:.*(claude|@anthropic\.com)'
 # `held` is the paragraph being read, and a trailing blank line does not end it.
 unfenced() {
   awk '
-    /^[[:space:]]*(```|~~~)/ { fenced = !fenced; held = ""; gap = 0; next }
+    !fenced && /^[[:space:]]*(```|~~~)/ {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      mark = substr(line, 1, 1)
+      for (run = 0; substr(line, run + 1, 1) == mark; run++) {}
+      fenced = 1; held = ""; gap = 0; next
+    }
+    fenced && /^[[:space:]]*(```|~~~)/ {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      for (n = 0; substr(line, n + 1, 1) == mark; n++) {}
+      if (n >= run && substr(line, n + 1) ~ /^[ \t]*$/) {
+        fenced = 0; held = ""; gap = 0; next
+      }
+    }
     !fenced { print; next }
     /^[[:space:]]*$/ { gap = 1; next }
     { if (gap) { held = ""; gap = 0 } held = held $0 "\n" }

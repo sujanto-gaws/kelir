@@ -1749,6 +1749,14 @@ fn follow_up_block(body: &str) -> Vec<(String, Vec<String>)> {
 /// block-quoted ([#974](https://github.com/sujanto-gaws/kelir/issues/974)):
 /// any indent, any `>` prefixes, any list marker ([`after_list_marker`]),
 /// spaces or tabs, and then the label's words. Not a mention mid-line.
+///
+/// **A quoted line needs no list marker**
+/// ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)): behind its
+/// `>` prefixes the label's words alone make it a label, and so `Unreadable`.
+/// Asking it for a marker made `> **Follow-ups filed:** one:` no label at all,
+/// and a clean label above it passed the record. **An unquoted line still needs
+/// one**: a bare `**Follow-ups filed:**` paragraph is not the template's label
+/// (#1047's look-alike).
 fn follow_ups_label(line: &str) -> Option<(&str, bool)> {
     let mut rest = line.trim_start();
     let mut quoted = false;
@@ -1758,7 +1766,11 @@ fn follow_ups_label(line: &str) -> Option<(&str, bool)> {
     }
 
     let words = &FOLLOW_UPS_LABEL["- ".len()..];
-    let rest = after_list_marker(rest)?.trim_start_matches([' ', '\t']);
+    let rest = match after_list_marker(rest) {
+        Some(item) => item.trim_start_matches([' ', '\t']),
+        None if quoted => rest,
+        None => return None,
+    };
     rest.strip_prefix(words).map(|answer| (answer, quoted))
 }
 
@@ -6928,4 +6940,155 @@ fn one_label_and_two_clean_labels_are_judged_as_before() {
             read_aftermath(&clean)
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// A block-quoted label with no list marker (#1064)
+// ---------------------------------------------------------------------------
+
+/// The label block-quoted with no list marker, as
+/// [#1064](https://github.com/sujanto-gaws/kelir/issues/1064)'s criteria write
+/// it: Q1 to Q5.
+const QUOTED_BARE_LABELS: [&str; 5] = [
+    "> **Follow-ups filed:** none",
+    ">**Follow-ups filed:** one:",
+    "> > **Follow-ups filed:** none",
+    ">\t**Follow-ups filed:** none",
+    ">   **Follow-ups filed:** none",
+];
+
+/// **A block-quoted label needs no list marker to be a label**
+/// ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)). Quoted, it is
+/// unreadable (#974); before #1064 the quoted branch still asked for a marker,
+/// so Q1 to Q5 were no label at all and a clean first label passed the record.
+#[test]
+fn a_block_quoted_label_with_no_marker_is_unreadable() {
+    let misread: Vec<_> = QUOTED_BARE_LABELS
+        .iter()
+        .map(|quoted| {
+            let body = record_with_follow_ups(&format!("- **Follow-ups filed:** none\n{quoted}"));
+            (quoted, read_aftermath(&body))
+        })
+        .filter(|(_, verdict)| *verdict != Aftermath::Unreadable)
+        .collect();
+    assert!(
+        misread.is_empty(),
+        "#1064: after a clean label, read as {misread:?}"
+    );
+}
+
+/// **#1064's own probe**: record 07's unfiled row under a quoted second label,
+/// after a first that says `none`, passed.
+#[test]
+fn a_block_quoted_second_label_over_record_07s_row_is_unreadable() {
+    let probe = record_with_follow_ups(&format!(
+        "- **Follow-ups filed:** none\n> **Follow-ups filed:** one:\n{RECORD_07_UNFILED_ROW}"
+    ));
+    assert_eq!(
+        read_aftermath(&probe),
+        Aftermath::Unreadable,
+        "#1064's probe: record 07's row under a quoted label with no marker"
+    );
+}
+
+/// **The rows under a quoted label are quoted too, and are not read**
+/// ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)): filed rows
+/// quoted under Q1 to Q5 do not make the label readable.
+#[test]
+fn filed_rows_quoted_under_a_bare_quoted_label_are_not_read() {
+    let mut misread = Vec::new();
+    for quoted in QUOTED_BARE_LABELS {
+        for rows in [
+            format!(">\n> {RECORD_07_FILED_ROW}"),
+            ">   - [#404](https://github.com/sujanto-gaws/kelir/issues/404) · reproduced"
+                .to_owned(),
+        ] {
+            let body =
+                record_with_follow_ups(&format!("- **Follow-ups filed:** none\n{quoted}\n{rows}"));
+            let verdict = read_aftermath(&body);
+            if verdict != Aftermath::Unreadable {
+                misread.push((quoted, rows.lines().count(), verdict));
+            }
+        }
+    }
+    assert!(
+        misread.is_empty(),
+        "#1064: with filed rows quoted under it (label, quoted lines, verdict): {misread:?}"
+    );
+}
+
+/// **A record whose only label is quoted is unreadable because of that label**
+/// ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)), not because the
+/// walk found none: the label is read, as one block with nothing in it.
+#[test]
+fn a_record_whose_only_label_is_block_quoted_is_unreadable() {
+    let mut misread = Vec::new();
+    for quoted in QUOTED_BARE_LABELS {
+        let body = record_with_follow_ups(quoted);
+        assert_eq!(
+            read_aftermath(&body),
+            Aftermath::Unreadable,
+            "#1064: {quoted:?} alone"
+        );
+        let blocks = follow_up_block(&body);
+        if blocks != vec![(String::new(), Vec::new())] {
+            misread.push((quoted, blocks));
+        }
+    }
+    assert!(
+        misread.is_empty(),
+        "#1064: alone, not read as a quoted label (label, blocks): {misread:?}"
+    );
+}
+
+/// **What #1064 does not change**: a quoted label behind a marker stays
+/// unreadable ([#1046](https://github.com/sujanto-gaws/kelir/issues/1046)); a
+/// bare label that is not quoted stays no label (#1047's look-alike); a quoted
+/// line mentioning the words mid-line is no label; and a quoted label in a
+/// later `## ` section is not the Aftermath's.
+#[test]
+fn a_block_quoted_label_changes_nothing_else() {
+    let marked =
+        record_with_follow_ups("- **Follow-ups filed:** none\n> - **Follow-ups filed:** none");
+    assert_eq!(
+        read_aftermath(&marked),
+        Aftermath::Unreadable,
+        "#1046: a quoted label behind a marker"
+    );
+
+    let bare = record_with_follow_ups("**Follow-ups filed:** none");
+    assert!(
+        follow_up_block(&bare).is_empty(),
+        "#1047's look-alike: an unquoted label with no marker is no label: {:?}",
+        follow_up_block(&bare)
+    );
+    let bare_after_a_clean_one =
+        record_with_follow_ups("- **Follow-ups filed:** none\n\n**Follow-ups filed:** one:");
+    assert!(
+        accepted(&bare_after_a_clean_one),
+        "#1047's look-alike after a clean label is not read: {:?}",
+        read_aftermath(&bare_after_a_clean_one)
+    );
+
+    for mention in [
+        "> see **Follow-ups filed:** in the template:",
+        "> A second `**Follow-ups filed:**` line would be read too.",
+        "> > the template's **Follow-ups filed:** none",
+    ] {
+        let body = record_with_follow_ups(&format!("- **Follow-ups filed:** none\n\n{mention}"));
+        assert!(
+            accepted(&body),
+            "a quoted mention mid-line is no label: {mention:?}: {:?}",
+            read_aftermath(&body)
+        );
+    }
+
+    let later_section = record_with_follow_ups(
+        "- **Follow-ups filed:** none\n\n## Notes\n\n> **Follow-ups filed:** one:",
+    );
+    assert!(
+        accepted(&later_section),
+        "a quoted label in a later section is not the Aftermath's: {:?}",
+        read_aftermath(&later_section)
+    );
 }
