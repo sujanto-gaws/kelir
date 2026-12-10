@@ -5520,3 +5520,65 @@ async fn a_path_past_a_number_variable_is_refused_at_publish() {
     let published = publish(&app, &token, keyed).await;
     assert_eq!(published.status, StatusCode::OK, "{}", published.body);
 }
+
+/// **#823 AC1, AC3, AC4: a path is matched to the variable whose key it names
+/// whole.** Beside a declared `NUMBER` `amount`, `variables.amount_2` (a key
+/// `amount` only begins) and `variables.nope.x` (past a key nobody declared)
+/// are refused as unbuilt, and so is `variables.amount.year.month`, two keys
+/// past `amount`, whose message names `amount` as the keyless variable.
+///
+/// Found by the `test-engineer` campaign on #823: a prefix match on the key,
+/// an undeclared key read as one that may have keys, and the message's key
+/// taken up to the last dot each left every test green.
+#[tokio::test]
+async fn a_variable_path_is_matched_to_the_key_it_names_whole() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    role(&app, "WF-APPROVER").await;
+
+    let mut definition = conditioned(
+        "wf_keyless_whole",
+        json!({ "or": [
+            { "var": "variables.amount_2" },
+            { "var": "variables.nope.x" },
+            { "var": "variables.amount.year.month" }
+        ] }),
+    );
+    definition["variables"] = json!([
+        { "key": "amount", "dataType": "NUMBER", "source": { "var": "formData.amount" } }
+    ]);
+
+    let id = saved(&app, &token, "wf_keyless_whole", definition).await;
+    let refused = publish(&app, &token, id).await;
+
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        refusals(&refused),
+        not_built(&[CONDITION, CONDITION, CONDITION])
+    );
+    let messages = messages(&refused);
+    for (message, read) in messages.iter().zip([
+        "`variables.amount_2`",
+        "`variables.nope.x`",
+        "`variables.amount.year.month`",
+    ]) {
+        assert!(message.contains(read), "{read}: {message}");
+    }
+    assert!(
+        !messages[0].contains("has no keys") && !messages[1].contains("has no keys"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[2].contains("`variables.amount` is a NUMBER variable")
+            && messages[2].contains("a NUMBER variable has no keys"),
+        "{}",
+        messages[2]
+    );
+    assert_eq!(status_of(&app, id).await, "DRAFT");
+}

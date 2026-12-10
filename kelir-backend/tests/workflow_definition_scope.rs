@@ -611,3 +611,96 @@ async fn a_task_whose_document_or_instance_is_another_tenants_is_withheld() {
         }
     }
 }
+
+/// **#918 AC7: the inbox's instance join compares the task's tenant itself.**
+/// The instance is moved to another tenant **with** its definition, pinned to
+/// that tenant's copy, so the definition join's `w.tenant_id = i.tenant_id`
+/// holds and only `i.tenant_id = t.tenant_id` can withhold the task.
+///
+/// Found by the `test-engineer` campaign on #918: with that predicate dropped
+/// every test stayed green, since moving the instance alone left its
+/// definition in the caller's tenant and the definition join withheld it.
+#[tokio::test]
+async fn a_task_whose_instance_and_definition_are_another_tenants_is_withheld() {
+    let s = submitted("wf_scope_pair", "PR_SCOPE_PAIR").await;
+    assert_eq!(s.inbox("open").await, (vec![s.task.to_string()], json!(1)));
+
+    let other = fixtures::create_tenant(&s.app.pool, "SCOPE-PAIR", "Another").await;
+    let planted = planted_in_another_tenant(&s.app, s.workflow, other).await;
+    sqlx::query(
+        "UPDATE workflow_instances SET tenant_id = $1, workflow_definition_id = $2 WHERE id = $3",
+    )
+    .bind(other)
+    .bind(planted)
+    .bind(s.instance)
+    .execute(&s.app.pool)
+    .await
+    .expect("move the instance and pin it to its tenant's copy");
+
+    for scope in ["open", "all"] {
+        assert_eq!(s.inbox(scope).await, (vec![], json!(0)), "{scope}");
+    }
+}
+
+/// **#918 AC5: a `Workflow.Transitioned` event whose instance now runs another
+/// tenant's definition is settled `Delivered` with nothing run.** The task is
+/// decided on the caller's own definition, so the event is written; the
+/// instance is then pinned away before the worker delivers it. A tenant-wide
+/// after-hook naming a plugin this build does not run is registered, so a
+/// chain that was resolved and run would fail and hold the event for a retry
+/// (`outbox.rs` pins that), and a hook execution would be logged.
+///
+/// Found by the `test-engineer` campaign on #918: no test reached
+/// `after_hooks::deliver` with a foreign pin, and its "no instance" and "no
+/// definition" settlements could answer a retry with every test green.
+#[tokio::test]
+async fn an_event_on_another_tenants_definition_is_settled_with_nothing_run() {
+    let s = submitted("wf_scope_after", "PR_SCOPE_AFTER").await;
+
+    sqlx::query(
+        "INSERT INTO document_lifecycle_hooks
+             (id, tenant_id, document_type_id, hook_name, handler_reference,
+              priority, config_json, is_enabled)
+         VALUES ($1, $2, NULL, 'after_workflow_transition',
+                 'plugin:absent-plugin:deliver', 150, '{}', true)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(fixtures::SYSTEM_TENANT_ID)
+    .execute(&s.app.pool)
+    .await
+    .expect("register an after-hook that would fail");
+
+    let decided = s
+        .app
+        .post(
+            &format!("/api/v1/workflow/tasks/{}/decision", s.task),
+            Some(&s.holder),
+            json!({ "action": "APPROVE" }),
+        )
+        .await;
+    assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
+
+    s.pin_to_another_tenant(FOREIGN_KEY).await;
+    s.app.deliver_outbox().await;
+
+    let settled: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT status, last_error FROM outbox_events
+         WHERE event_type = 'Workflow.Transitioned'
+           AND payload_json->'payload'->>'instanceId' = $1::text",
+    )
+    .bind(s.instance)
+    .fetch_all(&s.app.pool)
+    .await
+    .expect("read the instance's events");
+    assert_eq!(settled, [("PROCESSED".to_owned(), None)]);
+
+    let runs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM document_hook_executions
+         WHERE document_id = $1 AND hook_name = 'after_workflow_transition'",
+    )
+    .bind(s.document)
+    .fetch_one(&s.app.pool)
+    .await
+    .expect("read the hook log");
+    assert_eq!(runs, 0, "an after-hook ran on another tenant's definition");
+}
