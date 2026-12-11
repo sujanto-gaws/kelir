@@ -605,6 +605,15 @@ test('an administrator builds a workflow in the editor, and a document is approv
  * given the chunk**: a fresh load has an empty module map, so a page that
  * reached for the graph would have to request it, and the test asserts it did
  * not.
+ *
+ * # Chromium only, on the engine (#1033)
+ *
+ * **The limits stay a Chromium measurement.** #772 and #800 measured them in
+ * Chromium, and the DOM nodes are counted over CDP, which Firefox does not
+ * have. So the test skips itself when `browserName` is not `chromium`, keyed
+ * on the engine and not the project, and the `chrome` and `edge` projects,
+ * which are Chromium, still run it. Calibrating limits for Firefox would be an
+ * issue of its own (product owner, 2026-12-11).
  */
 const TIMED_SIZES = [20, 40, 80] as const
 
@@ -1285,7 +1294,12 @@ function record(type: string, line: string): void {
 
 test('the graph is laid out and timed at or under its ceiling, and declined above it without fetching its chunk', async ({
   browser,
+  browserName,
 }) => {
+  test.skip(
+    browserName !== 'chromium',
+    '#1033: the DOM node count is read over CDP, which only Chromium has, and the limits are Chromium measurements',
+  )
   test.setTimeout(LAYOUT_TEST_TIMEOUT)
 
   const chromium = browser.version()

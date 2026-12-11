@@ -146,6 +146,15 @@ a major version (release process §1).
   re-ruling of 2026-12-09. **The caller is still not recorded**, as ruled: no
   migration, no new audit event, and the exemption itself is unchanged.
 
+- **The workflow graph's timing test is skipped outside Chromium**
+  ([#1033](https://github.com/sujanto-gaws/kelir/issues/1033), NFR-CMP-001).
+  `build-a-workflow.spec.ts`'s ceiling test counts DOM nodes over CDP, which
+  Firefox does not have, so under `KELIR_E2E_FIREFOX_ALL=1` it failed with
+  `CDP session is only available in Chromium`. It now skips itself when
+  `browserName` is not `chromium`, with a reason naming CDP and #1033. The key
+  is the engine, so the `chrome` and `edge` projects still run it. Its limits
+  stay a Chromium measurement (#772, #800), and its body is unchanged.
+
 - **The two tampered-request browser tests pass in Firefox**
   ([#1031](https://github.com/sujanto-gaws/kelir/issues/1031), NFR-CMP-001).
   `a-form-is-submitted.spec.ts` and `build-a-nested-form-with-expressions.spec.ts`
