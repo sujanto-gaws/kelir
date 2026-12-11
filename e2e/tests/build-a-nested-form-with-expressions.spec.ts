@@ -4,6 +4,7 @@ import { runSuffix, signInOverApi, type ApiSession } from '../support/api'
 import { chooseDocumentType } from '../support/choosers'
 import { createDocumentType } from '../support/documents'
 import { API_PREFIX, credentials } from '../support/env'
+import { fetchRewritten } from '../support/intercept'
 import { tabTo } from '../support/keyboard'
 
 /**
@@ -1021,7 +1022,7 @@ test("a data grid's row calculates and shows its fields from its own row", async
       budget_note: 'smuggled into a row that has no budget',
     }))
 
-    const response = await route.fetch({ postData: JSON.stringify(body) })
+    const response = await fetchRewritten(route, JSON.stringify(body))
     const answered = (await response.json()) as {
       data?: { formData?: { lines?: Record<string, unknown>[] } }
     }

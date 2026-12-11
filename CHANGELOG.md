@@ -146,6 +146,18 @@ a major version (release process §1).
   re-ruling of 2026-12-09. **The caller is still not recorded**, as ruled: no
   migration, no new audit event, and the exemption itself is unchanged.
 
+- **The two tampered-request browser tests pass in Firefox**
+  ([#1031](https://github.com/sujanto-gaws/kelir/issues/1031), NFR-CMP-001).
+  `a-form-is-submitted.spec.ts` and `build-a-nested-form-with-expressions.spec.ts`
+  rewrite a request in flight with `route.fetch` and read the server's answer.
+  `route.fetch` sends the browser's headers, Firefox advertises `zstd`, the
+  release stack's Caddy answers with it, and Playwright cannot decode it, so
+  both tests failed in Firefox with `SyntaxError … is not valid JSON`. Both
+  now call `e2e/support/intercept.ts`'s `fetchRewritten`, which pins
+  `Accept-Encoding: gzip` and changes nothing else. Caddy keeps `encode zstd
+  gzip`, so what a browser receives is unchanged, and so are the tests'
+  assertions and the bodies they send.
+
 - **The notification centre and the task inbox fit a tablet with a long
   name in them** ([#1028](https://github.com/sujanto-gaws/kelir/issues/1028),
   NFR-USE-001). At 768 px a task-assigned notification whose task name is one

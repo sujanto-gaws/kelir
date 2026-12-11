@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { createSupplier, runSuffix, signInOverApi, type ApiSession } from '../support/api'
 import { credentials } from '../support/env'
 import { publishForm, type SeededForm } from '../support/forms'
+import { fetchRewritten } from '../support/intercept'
 
 /**
  * A form is submitted, and the server stores its own arithmetic (#164).
@@ -161,7 +162,8 @@ test('a tampered total is stored as the number the rules produce', async ({ page
    * so a request rewritten behind its back is correctly invisible to it. What
    * this test needs is the server's own answer to the tampered payload, and
    * that is the body travelling back over the wire. It is then fulfilled
-   * unchanged, so the page carries on as it would have.
+   * unchanged, so the page carries on as it would have. `fetchRewritten`
+   * pins the encoding to one the harness decodes, or Firefox reads zstd (#1031).
    *
    * Installed before the page is opened, so nothing races it.
    */
@@ -173,7 +175,7 @@ test('a tampered total is stored as the number the rules produce', async ({ page
     body.payload.line_items = rows.map((row) => ({ ...row, line_total: 0, line_no: 99 }))
     body.payload.justification = 'smuggled past a conditional that hides this field'
 
-    const response = await route.fetch({ postData: JSON.stringify(body) })
+    const response = await fetchRewritten(route, JSON.stringify(body))
     const answered = (await response.json()) as {
       data?: { payload?: Record<string, unknown> }
     }
