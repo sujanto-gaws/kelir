@@ -384,7 +384,10 @@ pub fn js_string(value: &Value) -> String {
 /// the match at the start under `y`, refuses identity escapes such as `\-`
 /// under `u` and `v`, and throws on a letter it does not know or one given
 /// twice. Validation Rule Registry
-/// 1.5.2 tabulates them.
+/// 1.5.2 tabulates them. **Since 1.9.0 the save refuses every such `flags`**
+/// ([#944](https://github.com/sujanto-gaws/kelir/issues/944)), so they reach
+/// here only from a definition stored before; this still drops them, so such
+/// a revision is decided as it was.
 fn matches_pattern(pattern: &str, flags: &str, value: &str) -> bool {
     compile_pattern(pattern, flags)
         .map(|compiled| compiled.is_match(value))
@@ -2288,6 +2291,27 @@ mod tests {
             let expected = (!accepts).then(|| rule.to_owned());
             assert_eq!(decided, expected, "{rule} with {case}");
         }
+    }
+
+    /// **[#944] criteria 9 and 11: submit reads a stored `flags` exactly as
+    /// before.** Save now refuses every letter but `i`, `m` and `s` and a
+    /// repeated one, but a revision published earlier may carry them, and
+    /// `compile_pattern` still honours `i`, `m` and `s` and drops the rest:
+    /// `u` and `y` neither refuse the pattern nor change the match, and a
+    /// repeated `i` is `i`.
+    ///
+    /// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+    #[test]
+    fn a_stored_flags_outside_i_m_and_s_is_still_dropped_at_submit() {
+        for flags in ["u", "y", "uy", "g", "d", "v", "true"] {
+            assert!(matches_pattern("^[0-9]+$", flags, "123"), "{flags:?}");
+            assert!(matches_pattern(r"^a\-b$", flags, "a-b"), "{flags:?}");
+            assert!(matches_pattern("[0-9]+", flags, "x123"), "{flags:?}");
+            assert!(!matches_pattern("^a$", flags, "A"), "{flags:?}");
+        }
+        assert!(matches_pattern("^a$", "ii", "A"));
+        assert!(matches_pattern("^a$", "iu", "A"));
+        assert!(matches_pattern("^a.b$", "ss", "a\nb"));
     }
 
     /// **The keyword rows of the same block**: §5's `pattern` runs with no

@@ -262,7 +262,10 @@ export const VALIDATION_RULES: Readonly<Record<string, RegistryRule>> = {
    *
    * **This side passes no `u` flag unless the rule's `params.flags` asks for
    * one**, which is why `\p{…}` is refused rather than merely warned about:
-   * without `u` the browser reads a literal `p`.
+   * without `u` the browser reads a literal `p`. No save stores `u` now: a
+   * `flags` holding anything but `i`, `m` and `s`, each at most once, is
+   * refused ([#944](https://github.com/sujanto-gaws/kelir/issues/944),
+   * Registry 1.9.0), so `u` reaches here only on a definition stored before.
    *
    * **A pattern that does not compile is a violation rather than a pass**: a
    * rule that cannot be applied has not been satisfied.
@@ -287,7 +290,10 @@ export const VALIDATION_RULES: Readonly<Record<string, RegistryRule>> = {
    * flags and this browser cannot build, so it refuses what the server
    * accepts. That holds only on a definition stored before the save refused
    * one ([#735](https://github.com/sujanto-gaws/kelir/issues/735), Registry
-   * 1.8.0), a published revision included; no save writes one now.
+   * 1.8.0), a published revision included; no save writes one now. **Nor a
+   * string holding anything but `i`, `m` and `s` once each** (#944, Registry
+   * 1.9.0), which the server drops and this browser throws on or reads
+   * differently; it too is left only on a definition stored before.
    */
   regex: {
     scope: 'both',

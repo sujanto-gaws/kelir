@@ -48,7 +48,8 @@
 //! not-found arm (a rule's own key is always in its scope, so the not-found
 //! arm cannot take it first), and `check_patterns`'s empty-pattern filter
 //! removed (an empty pattern compiles and holds no divergent construct, and
-//! flags never refuse, so the pattern checks have nothing to say about it).
+//! the flags that store, `i`, `m` and `s`, never make it refuse, so the
+//! pattern checks have nothing to say about it).
 //!
 //! The rest of the run, red in the builder's suite as well, is in the pull
 //! request.
@@ -157,6 +158,38 @@ fn a_bad_rule_is_reported_at_its_own_index() {
             at(
                 "definition.components.0.rules.10.params.target",
                 "RULE_PARAM_MISSING"
+            ),
+        ]
+    );
+}
+
+/// **[#944] criterion 6, through the whole save check**: a `flags` outside
+/// `i`, `m` and `s` beside an empty pattern is two details, each at its own
+/// path, and the meta-schema adds none. A repeat at rule 10 is rule 10's.
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+#[test]
+fn a_refused_flags_beside_an_empty_pattern_is_two_details_at_their_own_paths() {
+    let mut rules = vec![rule("regex", json!({"pattern": "", "flags": "u"}))];
+    rules.extend((1..10).map(|_| rule("regex", json!({"pattern": "^A", "flags": "i"}))));
+    rules.push(rule("regex", json!({"pattern": "^A", "flags": "mm"})));
+
+    let details = found(&definition(vec![with_rules(keyed("code"), rules)]));
+
+    assert_eq!(
+        details,
+        [
+            at(
+                "definition.components.0.rules.0.params.pattern",
+                "RULE_PARAM_MISSING"
+            ),
+            at(
+                "definition.components.0.rules.0.params.flags",
+                "RULE_PARAM_INVALID"
+            ),
+            at(
+                "definition.components.0.rules.10.params.flags",
+                "RULE_PARAM_INVALID"
             ),
         ]
     );

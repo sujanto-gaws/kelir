@@ -505,9 +505,11 @@ async fn the_three_constructs_that_decided_one_input_two_ways_are_refused_at_sav
 /// and `^\p{Nd}+$` under `params.flags` `u`. **This sends the same five** and
 /// checks each detail for a phrase only its own reason carries, beside the
 /// remedy that reason names, which must store ([coding standard] §2.9's
-/// second subject).
+/// second subject). Since [#944] the fifth is refused for its `flags`, and
+/// `^\p{Nd}+$` without them keeps its class reason (`engine.rs`).
 ///
 /// [#466]: https://github.com/sujanto-gaws/kelir/issues/466
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
 /// [coding standard]: ../../docs/standards/01.%20Coding%20Standard.md
 #[tokio::test]
 async fn a_negated_construct_and_a_flagged_property_are_refused_with_true_reasons() {
@@ -544,11 +546,13 @@ async fn a_negated_construct_and_a_flagged_property_are_refused_with_true_reason
             "`caf\\B` does not match `café` in the browser",
             "caf[A-Za-z0-9_]",
         ),
+        // #944 criterion 10: `u` is no longer `flags` that store, so the
+        // refusal is the flags' own and the pattern is not judged under them.
         (
             r"^\p{Nd}+$",
             "u",
-            "PATTERN_CLASS_NOT_PINNED",
-            "Under the `u` flag",
+            "RULE_PARAM_INVALID",
+            "use only the letters i, m and s, each once",
             "^[0-9]+$",
         ),
     ];
@@ -3635,6 +3639,9 @@ async fn a_non_string_flags_is_refused_at_create_update_and_publish() {
 
 /// **#735 AC9, the second subject**: an absent `flags` and `""` store and
 /// publish, as does a string of the letters the server reads.
+///
+/// **#944 criterion 1**: `i`, `m` and `s` in any order, each at most once,
+/// create, update and publish.
 #[tokio::test]
 async fn an_absent_or_string_flags_stores_and_publishes() {
     let app = TestApp::spawn().await;
@@ -3653,8 +3660,28 @@ async fn an_absent_or_string_flags_stores_and_publishes() {
             "flags-ims",
             definition_with_flags("flags-ims", json!("ims")),
         ),
+        ("flags-i", definition_with_flags("flags-i", json!("i"))),
+        ("flags-ms", definition_with_flags("flags-ms", json!("ms"))),
+        (
+            "flags-sim",
+            definition_with_flags("flags-sim", json!("sim")),
+        ),
     ] {
-        let id = id_of(&create_form(&app, &token, name, definition).await);
+        let id = id_of(&create_form(&app, &token, name, definition.clone()).await);
+        let updated = app
+            .send(
+                Method::PUT,
+                &format!("/api/v1/rad/forms/{id}"),
+                Some(&token),
+                Some(json!({ "definition": definition })),
+            )
+            .await;
+        assert_eq!(
+            updated.status,
+            StatusCode::OK,
+            "{name}: body {}",
+            updated.body
+        );
         let published = app
             .send(
                 Method::POST,
@@ -3667,6 +3694,96 @@ async fn an_absent_or_string_flags_stores_and_publishes() {
             published.status,
             StatusCode::OK,
             "{name}: body {}",
+            published.body
+        );
+    }
+}
+
+/// **#944 criteria 2–5 and 8, at create, update and publish.** A string
+/// `flags` holding any character but `i`, `m` and `s`, or one of them twice,
+/// is `RULE_PARAM_INVALID` at its own path and nothing else, its message
+/// naming the character. A draft stored with it behind the API reads back
+/// unchanged; an update leaving it and its publish are refused; fixing it
+/// stores and publishes.
+#[tokio::test]
+async fn a_string_flags_outside_i_m_and_s_is_refused_at_create_update_and_publish() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    // (flags, the character its message names)
+    for (index, (flags, named)) in [
+        ("u", "'u'"),
+        ("g", "'g'"),
+        ("y", "'y'"),
+        ("d", "'d'"),
+        ("v", "'v'"),
+        ("I", "'I'"),
+        (" ", "' '"),
+        ("é", "'é'"),
+        ("ii", "'i'"),
+        ("imm", "'m'"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("string-flags-{index}");
+        let refused = definition_with_flags(&key, json!(flags));
+        let expect_refusal = |step: &str, response: &common::TestResponse| {
+            assert_eq!(
+                response.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{step}, {flags:?}: body {}",
+                response.body
+            );
+            only_refusal(&response.body, FLAGS_PATH, "RULE_PARAM_INVALID", "regex");
+            let message = response.body["error"]["details"][0]["message"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                message.contains(named)
+                    && message.contains("use only the letters i, m and s, each once"),
+                "{step}, {flags:?}: {message}"
+            );
+        };
+
+        let created = post_form(&app, &token, &key, refused.clone()).await;
+        expect_refusal("create", &created);
+
+        let id =
+            id_of(&create_form(&app, &token, &key, definition_with_keyword(&key, "^a$")).await);
+        let form = format!("/api/v1/rad/forms/{id}");
+        let put = |definition: &Value| {
+            app.send(
+                Method::PUT,
+                &form,
+                Some(&token),
+                Some(json!({ "definition": definition })),
+            )
+        };
+        expect_refusal("update", &put(&refused).await);
+
+        store_behind_the_api(&app, id, &refused).await;
+        let read = app.send(Method::GET, &form, Some(&token), None).await;
+        assert_eq!(read.status, StatusCode::OK, "{flags:?}: body {}", read.body);
+        assert_eq!(read.body["data"]["definition"], refused, "{flags:?}");
+
+        expect_refusal("update leaving it", &put(&refused).await);
+        let publish = format!("{form}/publish");
+        let published = app.send(Method::POST, &publish, Some(&token), None).await;
+        expect_refusal("publish", &published);
+
+        let fixed = put(&definition_with_flags(&key, json!("i"))).await;
+        assert_eq!(
+            fixed.status,
+            StatusCode::OK,
+            "{flags:?}: body {}",
+            fixed.body
+        );
+        let published = app.send(Method::POST, &publish, Some(&token), None).await;
+        assert_eq!(
+            published.status,
+            StatusCode::OK,
+            "{flags:?}: body {}",
             published.body
         );
     }
@@ -3808,7 +3925,8 @@ async fn type_bound_to(app: &TestApp, token: &str, form: Uuid, type_code: &str) 
     type_id
 }
 
-/// **#735 and #736 AC11: a published revision of either shape is unchanged.**
+/// **#735 and #736 AC11, and #944 criterion 9: a published revision of any
+/// of these shapes is unchanged.**
 /// It is read back as stored and still takes documents as submit read it
 /// before: `flags: true` is the flags `"true"`, so the digits pattern still
 /// refuses letters, and an empty keyword accepts every value. Its next
@@ -3832,6 +3950,26 @@ async fn a_published_revision_of_either_shape_works_and_its_next_revision_is_ref
             "RULE_PARAM_INVALID",
             "regex",
             // Letters are still refused: `"true"` holds none of `i`, `m`, `s`.
+            Some(StatusCode::UNPROCESSABLE_ENTITY),
+        ),
+        // #944 criterion 9: `u` and a repeat are dropped at submit as before,
+        // so digits pass and letters are refused.
+        (
+            "flags-u-live",
+            "FLAGSULIVE",
+            definition_with_flags("flags-u-live", json!("u")),
+            FLAGS_PATH,
+            "RULE_PARAM_INVALID",
+            "regex",
+            Some(StatusCode::UNPROCESSABLE_ENTITY),
+        ),
+        (
+            "flags-ii-live",
+            "FLAGSIILIVE",
+            definition_with_flags("flags-ii-live", json!("ii")),
+            FLAGS_PATH,
+            "RULE_PARAM_INVALID",
+            "regex",
             Some(StatusCode::UNPROCESSABLE_ENTITY),
         ),
         (
