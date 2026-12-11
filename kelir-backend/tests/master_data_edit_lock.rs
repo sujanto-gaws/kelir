@@ -388,3 +388,247 @@ async fn a_facility_deleted_during_the_edit_is_not_found() {
     let edited = edit.await.expect("the edit runs");
     assert_eq!(edited.status, StatusCode::NOT_FOUND, "{}", edited.body);
 }
+
+/// Sends `PUT uri` in a task of its own and returns its answer, **failing if it
+/// is ever seen waiting on `pid`**: for an edit that must not conflict with
+/// what `pid` holds.
+async fn edit_not_waiting_on(
+    app: &Arc<TestApp>,
+    token: &str,
+    uri: String,
+    body: Value,
+    pid: i32,
+) -> TestResponse {
+    let edit = {
+        let app = Arc::clone(app);
+        let token = token.to_owned();
+        tokio::spawn(async move { app.put(&uri, Some(&token), body).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !edit.is_finished() {
+        if let Some((_, query)) = common::lock_wait(&app.pool, pid).await {
+            panic!("the edit waits on the holder's lock: {query}");
+        }
+        assert!(Instant::now() < deadline, "the edit never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    edit.await.expect("the edit runs")
+}
+
+/// A transaction holding `table`'s row `id` `FOR KEY SHARE`, as a foreign key
+/// naming it does while the referencing row is written, and its pid.
+async fn key_share(app: &TestApp, table: &str, id: Uuid) -> (Transaction<'static, Postgres>, i32) {
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("the holder's pid");
+    sqlx::query(&format!(
+        "SELECT 1 FROM {table} WHERE id = $1 FOR KEY SHARE"
+    ))
+    .bind(id)
+    .execute(&mut *holder)
+    .await
+    .expect("key-share the row");
+    (holder, pid)
+}
+
+/// **The party's row lock is `FOR NO KEY UPDATE`** ([#1062] criteria 2 and
+/// 4), shown without a race: a transaction holding the row `FOR KEY SHARE`,
+/// as a relationship or document naming the party does, does not hold the
+/// edit up. `FOR UPDATE` would wait on it, which is the deadlock of two edits
+/// naming each other.
+///
+/// [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+#[tokio::test]
+async fn a_party_edit_does_not_wait_on_a_key_share() {
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let id = party(&app, &token, "LOCK-KEYSHARE").await;
+
+    let (holder, pid) = key_share(&app, "mdm_parties", id).await;
+    let uri = format!("{PARTIES}/{id}");
+    let edited =
+        edit_not_waiting_on(&app, &token, uri, json!({ "description": "Edited" }), pid).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    holder.rollback().await.expect("release the share");
+}
+
+/// **The facility's row lock is `FOR NO KEY UPDATE`** ([#1062] criteria 2 and
+/// 8): a transaction holding the facility `FOR KEY SHARE`, as a document's or
+/// a child facility's reference does, does not hold the edit up.
+///
+/// [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+#[tokio::test]
+async fn a_facility_edit_does_not_wait_on_a_key_share() {
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let id = facility(&app, &token, "LOCK-FAC-KEYSHARE").await;
+
+    let (holder, pid) = key_share(&app, "mdm_facilities", id).await;
+    let uri = format!("{FACILITIES}/{id}");
+    let edited = edit_not_waiting_on(&app, &token, uri, json!({ "name": "Edited" }), pid).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    holder.rollback().await.expect("release the share");
+}
+
+/// **A facility edit takes the hierarchy lock before its row** ([#1062]
+/// criterion 8, `delete_facility`'s order). The holder takes the tenant's
+/// hierarchy lock, as a delete does first; the edit moving the facility under
+/// a parent waits on it. While it waits it must not hold the facility's row,
+/// or the delete's next step, the row, would close a cycle: the holder takes
+/// that row `NOWAIT` and is granted it.
+///
+/// [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+#[tokio::test]
+async fn a_facility_edit_takes_the_hierarchy_lock_before_its_row() {
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let id = facility(&app, &token, "LOCK-FAC-ORDER").await;
+    facility(&app, &token, "LOCK-FAC-ORDER-PARENT").await;
+    let tenant: Uuid = sqlx::query_scalar("SELECT tenant_id FROM mdm_facilities WHERE id = $1")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the facility's tenant");
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("the holder's pid");
+    // `repo::lock_facility_hierarchy`'s key: the class is the ASCII of `FCTY`.
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2::text))")
+        .bind(0x4643_5459_i32)
+        .bind(tenant.to_string())
+        .execute(&mut *holder)
+        .await
+        .expect("the hierarchy lock");
+
+    let uri = format!("{FACILITIES}/{id}");
+    let body = json!({ "parentFacilityId": "LOCK-FAC-ORDER-PARENT" });
+    let edit = edit_waiting_on(&app, &token, uri, body, pid).await;
+
+    let row = sqlx::query("SELECT 1 FROM mdm_facilities WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(id)
+        .execute(&mut *holder)
+        .await;
+    assert!(
+        row.is_ok(),
+        "the edit holds the facility's row while it waits on the hierarchy lock: {row:?}"
+    );
+    holder.commit().await.expect("release both");
+
+    let edited = edit.await.expect("the edit runs");
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+}
+
+/// **The references resolve before the transaction opens** ([#1062]
+/// criterion 5, coding standard §2.5, #118): with all but one of the router's
+/// connections taken, an edit naming a relationship and one naming a parent
+/// are each served. One that resolved inside its transaction would wait for a
+/// second connection, held by nobody who will give it back, until the acquire
+/// timeout.
+///
+/// [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+#[tokio::test]
+async fn an_edit_resolving_references_holds_one_connection() {
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let a = party(&app, &token, "LOCK-ONE-A").await;
+    party(&app, &token, "LOCK-ONE-B").await;
+    let site = facility(&app, &token, "LOCK-ONE-FAC").await;
+    facility(&app, &token, "LOCK-ONE-PARENT").await;
+
+    let mut taken = Vec::new();
+    for _ in 1..common::TEST_POOL_MAX_CONNECTIONS {
+        taken.push(app.serving_pool.acquire().await.expect("a connection"));
+    }
+
+    let named = app
+        .put(
+            &format!("{PARTIES}/{a}"),
+            Some(&token),
+            json!({
+                "relationshipsFrom": [{
+                    "partyIdFrom": "LOCK-ONE-A",
+                    "partyIdTo": "LOCK-ONE-B",
+                    "partyRelationshipTypeId": "EMPLOYMENT",
+                    "fromDate": "2026-01-01T00:00:00Z",
+                }],
+            }),
+        )
+        .await;
+    assert_eq!(named.status, StatusCode::OK, "{}", named.body);
+
+    let moved = app
+        .put(
+            &format!("{FACILITIES}/{site}"),
+            Some(&token),
+            json!({ "parentFacilityId": "LOCK-ONE-PARENT" }),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    drop(taken);
+}
+
+/// **The early 409 is still answered from the hint** ([#1062] criteria 6 and
+/// 7): a parked party's edit naming a relationship to a party that does not
+/// exist answers 409 awaiting approval, as it did before the lock, and not
+/// the 422 the reference's resolution would give. The check under the lock
+/// alone would be reached only after the resolution.
+///
+/// [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+#[tokio::test]
+async fn a_parked_party_answers_409_before_its_references_resolve() {
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let id = party(&app, &token, "LOCK-EARLY").await;
+    sqlx::query("UPDATE mdm_parties SET record_status = 'PENDING_APPROVAL' WHERE id = $1")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .expect("park the party");
+
+    let refused = app
+        .put(
+            &format!("{PARTIES}/{id}"),
+            Some(&token),
+            json!({
+                "relationshipsFrom": [{
+                    "partyIdFrom": "LOCK-EARLY",
+                    "partyIdTo": "LOCK-NOBODY",
+                    "partyRelationshipTypeId": "EMPLOYMENT",
+                    "fromDate": "2026-01-01T00:00:00Z",
+                }],
+            }),
+        )
+        .await;
+    assert_awaiting_approval(&refused);
+}
+
+/// **The facility's early 409 is still answered from the hint** ([#1062]
+/// criteria 6 to 8): a parked facility's edit naming a parent that does not
+/// exist answers 409 awaiting approval, not the parent's 422.
+///
+/// [#1062]: https://github.com/sujanto-gaws/kelir/issues/1062
+#[tokio::test]
+async fn a_parked_facility_answers_409_before_its_references_resolve() {
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let id = facility(&app, &token, "LOCK-FAC-EARLY").await;
+    sqlx::query("UPDATE mdm_facilities SET record_status = 'PENDING_APPROVAL' WHERE id = $1")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .expect("park the facility");
+
+    let refused = app
+        .put(
+            &format!("{FACILITIES}/{id}"),
+            Some(&token),
+            json!({ "parentFacilityId": "LOCK-FAC-NOWHERE" }),
+        )
+        .await;
+    assert_awaiting_approval(&refused);
+}

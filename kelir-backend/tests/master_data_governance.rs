@@ -2229,3 +2229,167 @@ async fn resubmits_racing_a_cancel_or_each_other_settle_cleanly() {
         "no deadlock"
     );
 }
+
+/// **A resubmit locks the open change row before the record** ([#1017]
+/// criterion 11), `settle`'s order, shown without a race. The holder takes
+/// the change row, as a settlement does before the record; the resubmit
+/// waits on it. While it waits it must not hold the record, or the
+/// settlement's next step would close a cycle: the holder takes the party's
+/// row `NOWAIT` and is granted it. The resubmit then completes.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_locks_the_change_row_before_the_record() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-order").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_ORDER", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-ORDER").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("the holder's pid");
+    sqlx::query("SELECT 1 FROM mdm_change_requests WHERE document_id = $1 FOR UPDATE")
+        .bind(document)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the change row");
+
+    let resubmit = {
+        let app = Arc::clone(&app);
+        let token = token.clone();
+        tokio::spawn(async move { submit(&app, &token, document).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while common::lock_wait(&app.pool, pid).await.is_none() {
+        assert!(
+            !resubmit.is_finished(),
+            "the resubmit finished without waiting"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the resubmit was never seen waiting"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let record = sqlx::query("SELECT 1 FROM mdm_parties WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(supplier)
+        .execute(&mut *holder)
+        .await;
+    assert!(
+        record.is_ok(),
+        "the resubmit holds the record while it waits on the change row: {record:?}"
+    );
+    holder.commit().await.expect("release both");
+
+    let resubmitted = resubmit.await.expect("the resubmit runs");
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+}
+
+/// **A resubmit re-pointed at a record another change has parked is refused
+/// by name** ([#1017] criterion 8). The record it now names is parked, so the
+/// parked check alone would pass it and update this document's change while
+/// it named the other record: the re-pointing refusal is what stops it, with
+/// its own message, and neither change nor record moves.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_re_pointed_at_a_parked_record_is_refused() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-parked").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_PARKED", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-PARKED-1").await;
+    let elsewhere = party(&app, &token, "MDM-RESUB-PARKED-2").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+
+    let other = change_document(
+        &app,
+        &token,
+        type_id,
+        elsewhere,
+        json!({ "description": "C" }),
+    )
+    .await;
+    let parked = submit(&app, &token, other).await;
+    assert_eq!(parked.status, StatusCode::OK, "{}", parked.body);
+    let raised = change_rows(&app, document).await;
+    let other_raised = change_rows(&app, other).await;
+
+    let repointed = app
+        .put(
+            &format!("/api/v1/documents/{document}"),
+            Some(&token),
+            json!({ "entityType": "PARTY", "entityId": elsewhere }),
+        )
+        .await;
+    assert_eq!(repointed.status, StatusCode::OK, "{}", repointed.body);
+    let refused = submit(&app, &token, document).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(
+        message.contains("raised against another record"),
+        "{message}"
+    );
+
+    assert_eq!(document_status(&app, document).await, "RETURNED");
+    assert_eq!(change_rows(&app, document).await, raised);
+    assert_eq!(change_rows(&app, other).await, other_raised);
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+    assert_eq!(record_status(&app, elsewhere).await, "PENDING_APPROVAL");
+}
+
+/// **A resubmit moves `updated_by` to whoever resubmitted** ([#1017]
+/// criterion 2), over a value already there: the column is set to the
+/// reviewer before the resubmit, and the administrator's resubmit replaces
+/// it. A write that kept a stored `updated_by` would pass a test that starts
+/// from `NULL`.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_moves_updated_by_to_the_resubmitter() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-by").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_BY", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-BY").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    sqlx::query("UPDATE mdm_change_requests SET updated_by = $2 WHERE document_id = $1")
+        .bind(document)
+        .bind(reviewer.id)
+        .execute(&app.pool)
+        .await
+        .expect("another user's updated_by");
+
+    let resubmitted = submit(&app, &token, document).await;
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+
+    let administrator: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(common::ADMIN_USERNAME)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the administrator");
+    let rows = change_rows(&app, document).await;
+    assert_eq!(rows.len(), 1, "one change row");
+    assert_eq!(
+        rows[0].3,
+        Some(administrator),
+        "updated_by is the resubmitter"
+    );
+}
