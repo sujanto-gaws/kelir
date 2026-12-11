@@ -361,7 +361,7 @@ $(printf '\033[1;32m==> kelir-staging-01 provisioned\033[0m')
   PostgreSQL        ${PG_VERSION}, listening for the docker bridge (${DOCKER_GATEWAY})
   Database          ${KELIR_DB_NAME}, owned by ${KELIR_DB_USER}, served as ${KELIR_DB_APP_USER}
   Application dir   ${KELIR_APP_DIR}
-  Backups           ${KELIR_BACKUP_DIR}, daily 02:30 UTC, kept ${KELIR_BACKUP_RETENTION_DAYS} days,
+  Backups           ${KELIR_BACKUP_DIR}, daily 02:30 host time, kept ${KELIR_BACKUP_RETENTION_DAYS} days,
                     the database and the object store, encrypted with age
   Firewall          22, 80, 443 open; PostgreSQL not exposed
 
