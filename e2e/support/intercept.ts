@@ -9,8 +9,8 @@ import type { APIResponse, Route } from '@playwright/test'
  * Caddy compresses with it (`deploy/staging/Caddyfile`, `encode zstd gzip`),
  * and Playwright's fetch decodes `gzip`, `deflate` and `br` but not `zstd`, so
  * in Firefox `response.json()` was reading compressed bytes and threw
- * `SyntaxError … is not valid JSON`. Chromium never advertises `zstd`, which
- * is why only Firefox failed. Caddy keeps `zstd` (product owner, 2026-12-11):
+ * `SyntaxError … is not valid JSON`. Only Firefox's intercepted request
+ * carried `zstd`; Chromium, Chrome and Edge did not hit it. Caddy keeps `zstd` (product owner, 2026-12-11):
  * the test is what changes, not what a real browser receives.
  *
  * Only that header changes. Every other header is the browser's, as
