@@ -167,7 +167,8 @@ a major version (release process §1).
   soft-deleted department of the caller's own tenant is refused the same way,
   by the product owner's ruling on
   [#902](https://github.com/sujanto-gaws/kelir/issues/902); an `INACTIVE` one
-  is still accepted, and a soft-deleted facility is not refused. This fixes
+  is still accepted. A soft-deleted facility was still accepted, which
+  [#1112](https://github.com/sujanto-gaws/kelir/issues/1112) closes below. This fixes
   the `[1.0.0]` known limitation 8. A draft stored before the fix keeps what
   it names, and submit refuses a foreign department as it did since #763. No
   migration.
