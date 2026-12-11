@@ -388,6 +388,13 @@ pub async fn delete_facility(
     // The hierarchy lock is taken above and this row lock below it, in that
     // order, on every facility path that takes both. `governance::raise` takes
     // only the row lock and never the advisory one, so the two cannot cycle.
+    //
+    // **This `FOR UPDATE` is also what a draft's `FOR KEY SHARE` waits on**
+    // (#1112): `document::repository::lock_requested_facility` reads the
+    // facility live, so a draft naming it either waits here and is refused, or
+    // holds it first and this delete waits. It must stay before the soft delete:
+    // that `UPDATE` alone takes `FOR NO KEY UPDATE`, which a `FOR KEY SHARE` does
+    // not conflict with.
     let parked =
         repo::lock_record_status(&mut transaction, tenant_id, GovernedEntity::Facility, id)
             .await?

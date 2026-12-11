@@ -1407,3 +1407,198 @@ async fn a_retired_owner_is_not_shown_as_an_owner() {
         listed.body
     );
 }
+
+// ---------------------------------------------------------------------------
+// #1112 — a draft naming a facility holds it `FOR KEY SHARE`
+// ---------------------------------------------------------------------------
+
+/// **Only the delete waits on a draft naming a facility** (#1112 criterion 3).
+///
+/// The holder plays a draft: the facility `FOR KEY SHARE`, uncommitted. A
+/// create of a child under it and a re-parenting under it read the parent with
+/// a plain read under the hierarchy lock and take no row lock on it, and an
+/// edit of the facility takes `FOR NO KEY UPDATE`, so each answers at once. A
+/// row lock added to `facility_is_live` would queue them behind every draft
+/// naming the parent. The delete, which locks the row `FOR UPDATE`, is the one
+/// that waits: `documents.rs` stages both orders of that race.
+#[tokio::test]
+async fn a_facility_write_other_than_its_delete_does_not_wait_on_a_draft() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let parent = create_ok(&app, &token, building("HELD-P", "Held")).await;
+    let moved = create_ok(&app, &token, building("HELD-M", "Moved")).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    sqlx::query("SELECT 1 FROM mdm_facilities WHERE id = $1 FOR KEY SHARE")
+        .bind(parent)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the facility as a draft does");
+
+    let within = std::time::Duration::from_secs(5);
+    let mut child = building("HELD-C", "Child");
+    child["parentFacilityId"] = json!("HELD-P");
+    let writes = [
+        (
+            "a child's create",
+            Method::POST,
+            FACILITIES.to_owned(),
+            child,
+        ),
+        (
+            "a re-parenting",
+            Method::PUT,
+            format!("{FACILITIES}/{moved}"),
+            json!({ "parentFacilityId": "HELD-P" }),
+        ),
+        (
+            "an edit",
+            Method::PUT,
+            format!("{FACILITIES}/{parent}"),
+            json!({ "name": "Renamed" }),
+        ),
+    ];
+    for (what, method, uri, body) in writes {
+        let write = app.send(method, &uri, Some(&token), Some(body));
+        let answer = tokio::time::timeout(within, write)
+            .await
+            .unwrap_or_else(|_| panic!("{what} waited on a draft naming the facility"));
+        assert!(answer.status.is_success(), "{what}: {}", answer.body);
+    }
+
+    holder.rollback().await.expect("release the facility");
+}
+
+/// **A child's create and a re-parenting do not wait on an edit of the parent**
+/// (#1112 criterion 3). They read the parent with a plain read under the
+/// hierarchy lock and take no row lock on it. The holder plays an edit of the
+/// parent in flight, which holds the row `FOR NO KEY UPDATE`: a plain read and
+/// the insert's foreign key (`FOR KEY SHARE`) do not conflict with that, so
+/// both writes answer at once.
+///
+/// `a_facility_write_other_than_its_delete_does_not_wait_on_a_draft` holds the
+/// parent `FOR KEY SHARE`, which a `FOR SHARE` or `FOR NO KEY UPDATE` added to
+/// `facility_is_live` does not conflict with, so only a `FOR UPDATE` there was
+/// seen red. **Seen red** here against `facility_is_live` reading the parent
+/// `FOR SHARE`, `FOR NO KEY UPDATE` and `FOR UPDATE`: the child's create waited
+/// on the edit.
+#[tokio::test]
+async fn a_child_create_and_a_re_parenting_do_not_wait_on_an_edit_of_the_parent() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let parent = create_ok(&app, &token, building("EDIT-P", "Edited")).await;
+    let moved = create_ok(&app, &token, building("EDIT-M", "Moved")).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    sqlx::query("UPDATE mdm_facilities SET name = name || ' (renamed)' WHERE id = $1")
+        .bind(parent)
+        .execute(&mut *holder)
+        .await
+        .expect("edit the parent, uncommitted");
+
+    let within = std::time::Duration::from_secs(5);
+    let mut child = building("EDIT-C", "Child");
+    child["parentFacilityId"] = json!("EDIT-P");
+    let writes = [
+        (
+            "a child's create",
+            Method::POST,
+            FACILITIES.to_owned(),
+            child,
+        ),
+        (
+            "a re-parenting",
+            Method::PUT,
+            format!("{FACILITIES}/{moved}"),
+            json!({ "parentFacilityId": "EDIT-P" }),
+        ),
+    ];
+    for (what, method, uri, body) in writes {
+        let write = app.send(method, &uri, Some(&token), Some(body));
+        let answer = tokio::time::timeout(within, write)
+            .await
+            .unwrap_or_else(|_| panic!("{what} waited on an edit of its parent"));
+        assert!(answer.status.is_success(), "{what}: {}", answer.body);
+    }
+
+    holder.rollback().await.expect("release the parent");
+}
+
+/// **A facility's delete takes the hierarchy lock before the row** (#1112
+/// criterion 3: every facility path takes the advisory lock, then the row).
+///
+/// The holder plays a re-parenting under the facility: it holds the hierarchy
+/// lock, and its `UPDATE`'s foreign key will want the facility `FOR KEY SHARE`.
+/// The real delete then waits on the hierarchy lock holding nothing, so the
+/// holder's `FOR KEY SHARE` answers at once and, released, the delete answers
+/// 204. A delete that locked the row first would hold it `FOR UPDATE` while it
+/// waited, and the two would deadlock.
+///
+/// **Seen red** against `delete_facility` calling `lock_record_status` before
+/// `lock_facility_hierarchy`: the delete answered 500, PostgreSQL having broken
+/// the deadlock. The mixed round in `documents.rs` saw that mutant red in one
+/// run of four.
+#[tokio::test]
+async fn a_facility_delete_takes_the_hierarchy_lock_before_the_row() {
+    let app = std::sync::Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let target = create_ok(&app, &token, building("ORDER-T", "Target")).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("read the backend's pid");
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(x'46435459'::int, hashtext(tenant_id::text))
+         FROM mdm_facilities WHERE id = $1",
+    )
+    .bind(target)
+    .execute(&mut *holder)
+    .await
+    .expect("hold the hierarchy lock as a re-parenting does");
+
+    let deleting = {
+        let (app, token) = (std::sync::Arc::clone(&app), token.clone());
+        let uri = format!("{FACILITIES}/{target}");
+        tokio::spawn(async move { app.delete(&uri, Some(&token)).await })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(pid)
+        .fetch_one(&app.pool)
+        .await
+        .expect("read pg_blocking_pids");
+        if waiting >= 1 {
+            break;
+        }
+        assert!(
+            !deleting.is_finished(),
+            "the delete finished without waiting"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the delete was never seen waiting"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *holder)
+        .await
+        .expect("bound the holder's wait");
+    sqlx::query("SELECT 1 FROM mdm_facilities WHERE id = $1 FOR KEY SHARE")
+        .bind(target)
+        .execute(&mut *holder)
+        .await
+        .expect("the waiting delete held the facility's row");
+    holder.rollback().await.expect("release the hierarchy lock");
+
+    let deleted = deleting.await.expect("the delete runs");
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+}
