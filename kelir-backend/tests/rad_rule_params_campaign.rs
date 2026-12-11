@@ -195,6 +195,136 @@ fn a_refused_flags_beside_an_empty_pattern_is_two_details_at_their_own_paths() {
     );
 }
 
+/// The one detail a `regex` rule with these `flags` gives, beside a pattern
+/// that compiles under every one of `i`, `m` and `s`.
+fn flags_refusal(flags: &str) -> kelir_backend::error::ValidationDetail {
+    let component = with_rules(
+        keyed("code"),
+        vec![rule(
+            "regex",
+            json!({"pattern": "^[0-9]+$", "flags": flags}),
+        )],
+    );
+    let mut details = validate_definition(&definition(vec![component]));
+
+    assert_eq!(details.len(), 1, "{flags:?}: {details:?}");
+    details.remove(0)
+}
+
+/// **[#944] criterion 2's non-ASCII character, where it looks like a letter
+/// that stores.** Cyrillic `і` and `ѕ`, the full-width `ｉ`, `ｍ` and `ｓ`,
+/// dotless `ı`, dotted `İ`, the long `ſ` (which Unicode folds to `s`) and an
+/// `i` carrying a combining dot are none of `i`, `m` and `s`: the browser's
+/// `new RegExp` throws on each, so each is refused at `params.flags` and
+/// named in the message as written. The builder's cases hold one non-ASCII
+/// character, `é`, which looks like none of the three.
+///
+/// **Seen red, 2026-12-11**: with `flags_defects` letting Cyrillic `і`
+/// through as `i`.
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+#[test]
+fn a_lookalike_of_i_m_or_s_is_refused_as_any_other_character() {
+    for (flags, named) in [
+        ("\u{0456}", '\u{0456}'),
+        ("\u{0455}", '\u{0455}'),
+        ("\u{FF49}", '\u{FF49}'),
+        ("\u{FF4D}", '\u{FF4D}'),
+        ("\u{FF53}", '\u{FF53}'),
+        ("\u{0131}", '\u{0131}'),
+        ("\u{0130}", '\u{0130}'),
+        ("\u{017F}", '\u{017F}'),
+        ("i\u{0307}", '\u{0307}'),
+        ("m\u{0456}s", '\u{0456}'),
+    ] {
+        let detail = flags_refusal(flags);
+
+        assert_eq!(
+            (
+                detail.path.as_str(),
+                detail.code.as_str(),
+                detail.rule.as_str()
+            ),
+            (
+                "definition.components.0.rules.0.params.flags",
+                "RULE_PARAM_INVALID",
+                "regex"
+            ),
+            "{flags:?}"
+        );
+        assert!(
+            detail.message.contains(&format!("{named:?}")),
+            "{flags:?} names {named:?}: {}",
+            detail.message
+        );
+    }
+}
+
+/// **[#944] criterion 5: each offending character, or repeated letter, is
+/// named once**, however often the `flags` hold it — `FlagsDefects`' promise.
+/// The builder's cases name each character in a `flags` that holds it once
+/// (`true`) or a letter given twice (`ii`), so a list that named every
+/// occurrence passed them.
+///
+/// **Seen red, 2026-12-11**: with either list in `flags_defects` pushing
+/// every occurrence rather than the first.
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+#[test]
+fn a_refused_flags_names_each_character_once() {
+    for (flags, named) in [
+        ("uu", &["'u'"][..]),
+        ("gug", &["'g'", "'u'"][..]),
+        ("iii", &["'i'"][..]),
+        ("mimim", &["'m'", "'i'"][..]),
+        ("guuiii", &["'g'", "'u'", "'i'"][..]),
+    ] {
+        let message = flags_refusal(flags).message;
+
+        for character in named {
+            assert_eq!(
+                message.matches(character).count(),
+                1,
+                "{flags:?} names {character} once: {message}"
+            );
+        }
+    }
+}
+
+/// **[#944] criterion 1 and #735: an absent `flags` and `""` judge the
+/// pattern under no flags at all**, which is how submit and the browser
+/// build it. `k{50000}` compiles under no flags and exceeds the `regex`
+/// crate's size limit under `i`, whose case folding adds the Kelvin sign to
+/// every `k` (probed 2026-12-11 against `regex` 1.13.1: 44,430 repeats is the
+/// most that compiles under `i`, and 200,000 still compiles without). So it
+/// stores without flags and is `PATTERN_NOT_COMPILABLE` under `i`, and a
+/// check that judged an absent `flags` under any letter would refuse it.
+///
+/// **Seen red, 2026-12-11**: with `check_patterns` reading an absent
+/// `flags` as `i`.
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+#[test]
+fn an_absent_or_empty_flags_judges_the_pattern_under_no_flags() {
+    const PATTERN: &str = "^k{50000}$";
+    let with_params = |params: Value| {
+        found(&definition(vec![with_rules(
+            keyed("code"),
+            vec![rule("regex", params)],
+        )]))
+    };
+
+    assert_eq!(with_params(json!({"pattern": PATTERN})), []);
+    assert_eq!(with_params(json!({"pattern": PATTERN, "flags": ""})), []);
+    assert_eq!(
+        with_params(json!({"pattern": PATTERN, "flags": "i"})),
+        [at(
+            "definition.components.0.rules.0.params.pattern",
+            "PATTERN_NOT_COMPILABLE"
+        )]
+    );
+}
+
 /// **AC6: the registry's names are case-sensitive**, and a name it does not
 /// define is `RULE_NOT_REGISTERED` and nothing more, however close it is to
 /// one of the five.

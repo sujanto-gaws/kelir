@@ -220,6 +220,22 @@ describe('the Validation Rule Registry §3, the advanced rules', () => {
     expect(verdict(withRule('regex', 'both', { pattern: '([' }), 'anything')?.rule).toBe('regex')
   })
 
+  it('fails every value under a stored flags that repeats or capitalises a letter (#944)', () => {
+    // Save refuses these since Registry 1.9.0, but a revision stored before
+    // may carry one, and #944 criterion 11 leaves this side reading it as
+    // before: `new RegExp` throws, so the rule is unmet whatever the value.
+    for (const flags of ['ii', 'imm', 'sis', 'I', 'M', 'S']) {
+      const flagged = withRule('regex', 'both', { pattern: '^a$', flags })
+
+      expect(verdict(flagged, 'a')?.rule, flags).toBe('regex')
+    }
+
+    // Each of `i`, `m` and `s` once still builds, and `i` is read.
+    expect(
+      verdict(withRule('regex', 'both', { pattern: '^a$', flags: 'ims' }), 'A'),
+    ).toBeUndefined()
+  })
+
   it('decides oneOf and notOneOf', () => {
     expect(verdict(withRule('oneOf', 'both', { values: ['a', 'b'] }), 'c')?.rule).toBe('oneOf')
     expect(verdict(withRule('oneOf', 'both', { values: ['a', 'b'] }), 'a')).toBeUndefined()

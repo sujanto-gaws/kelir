@@ -4089,6 +4089,76 @@ async fn a_published_revision_of_either_shape_works_and_its_next_revision_is_ref
     }
 }
 
+/// **[#944] criteria 9 and 11, where the letters change a verdict.** The
+/// builder's published cases hold `u` and `ii` over a digits pattern, which
+/// no case-folding reaches, so submit honouring a letter it dropped before,
+/// or dropping one it honoured, passed them. Here the pattern is `^abc$` and
+/// the value `ABC`: submit honours `i` given twice as `i`, and drops `I`
+/// and `u`, exactly as before the save refused them. Each revision is
+/// published clean and rewritten behind the API, as one stored before
+/// Registry 1.9.0 would be.
+///
+/// **Seen red, 2026-12-11**: with `compile_pattern` reading `I` as `i`, at
+/// `I`.
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+#[tokio::test]
+async fn a_published_revision_s_refused_flags_decide_letter_case_as_before() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    // (form key, type code, stored flags, whether `ABC` is accepted)
+    for (key, type_code, flags, upper_accepted) in [
+        ("case-upper-i", "CASEUPPERI", "I", false),
+        ("case-u", "CASEU", "u", false),
+        ("case-ii", "CASEII", "ii", true),
+    ] {
+        let mut field = text_field("^abc$", "regex", "both");
+        let clean = definition_holding(key, field.clone());
+        let form = id_of(&create_form(&app, &token, key, clean).await);
+        let published = app
+            .send(
+                Method::POST,
+                &format!("/api/v1/rad/forms/{form}/publish"),
+                Some(&token),
+                None,
+            )
+            .await;
+        assert_eq!(
+            published.status,
+            StatusCode::OK,
+            "{key}: {}",
+            published.body
+        );
+
+        field["rules"][0]["params"]["flags"] = json!(flags);
+        store_behind_the_api(&app, form, &definition_holding(key, field)).await;
+        let type_id = type_bound_to(&app, &token, form, type_code).await;
+
+        let (created, submitted, body) = submit_code(&app, &token, type_id, "abc").await;
+        assert_eq!(
+            (created, submitted),
+            (StatusCode::CREATED, Some(StatusCode::OK)),
+            "{flags:?}, `abc`: body {body}"
+        );
+
+        let (created, submitted, body) = submit_code(&app, &token, type_id, "ABC").await;
+        if upper_accepted {
+            assert_eq!(
+                (created, submitted),
+                (StatusCode::CREATED, Some(StatusCode::OK)),
+                "{flags:?} reads `i`, so `ABC` passes: body {body}"
+            );
+        } else {
+            assert_eq!(
+                created,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{flags:?} reads no `i`, so `ABC` is refused: body {body}"
+            );
+        }
+    }
+}
+
 // -- The row 24 server-half `test-engineer` campaign (#735, #736) -------------
 
 /// A `regex` rule on digits, in `scope`, with `flags` as given.
