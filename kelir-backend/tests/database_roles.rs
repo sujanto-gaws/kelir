@@ -26,7 +26,7 @@ use std::time::Duration;
 use common::{TestApp, SERVING_ROLE};
 use kelir_backend::config::{AppConfig, AppEnv};
 use kelir_backend::db::{self, DatabaseStartupError, ServingRoleError, StartupPools};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use tokio::time::Instant;
 
 /// The owner's URL the harness gave the application.
@@ -384,4 +384,155 @@ async fn the_owner_holds_no_connection_once_startup_is_prepared() {
 
         pools.serving.close().await;
     }
+}
+
+/// **The narrowing gate**: the first narrowed table's catalogue row updated
+/// and not committed, so a narrowing's `REVOKE` on it waits for this
+/// transaction (`owner_connection_campaign.rs` stages a stop on the same).
+async fn hold_the_first_narrowed_grant(app: &TestApp) -> Transaction<'static, Postgres> {
+    let (table, _) = db::SERVING_ROLE_NARROWING[0];
+    let mut gate = app.pool.begin().await.expect("a transaction to gate with");
+    sqlx::query(&format!("GRANT TRIGGER ON {table} TO PUBLIC"))
+        .execute(&mut *gate)
+        .await
+        .unwrap_or_else(|error| panic!("the gate's GRANT on {table}: {error}"));
+    gate
+}
+
+/// Whether an owner's connection is a narrowing's `REVOKE`, waiting.
+fn revoking_on_a_lock(connection: &OwnerConnection) -> bool {
+    connection.wait_event_type == "Lock" && connection.query.trim_start().starts_with("REVOKE")
+}
+
+/// Whether an owner's connection has reached the narrowing: its `REVOKE`
+/// waiting, or trying the narrowing's lock and backing off.
+fn at_the_narrowing(connection: &OwnerConnection) -> bool {
+    revoking_on_a_lock(connection)
+        || connection.query.contains("pg_try_advisory_xact_lock")
+        || connection.query.trim() == "ROLLBACK"
+}
+
+/// **Two backends racing at the revoke both start** (#1085, ADR-0051 §2).
+///
+/// Two `prepare`s on one database, as two backends started together run
+/// them. The narrowing gate holds the first table's catalogue row until both
+/// owners have reached the narrowing, then rolls back. Before #1085 both
+/// waited in `REVOKE`, and the one that lost the row's update failed with
+/// `tuple concurrently updated`, so its backend exited. Now the narrowing's
+/// advisory lock lets one owner revoke at a time: both start, exactly one
+/// `REVOKE` waited on the gate, no owner connection is left, and the grants
+/// read as one start leaves them.
+#[tokio::test]
+async fn two_backends_racing_at_the_revoke_both_start() {
+    let app = TestApp::spawn().await;
+    let after_one = the_narrowed_grants(&app).await;
+    let config = staging(&app);
+    let first = StartupPools::open(&config).expect("the first backend's pools build");
+    let second = StartupPools::open(&config).expect("the second backend's pools build");
+    let gate = hold_the_first_narrowed_grant(&app).await;
+
+    let held_until_both_narrow = async {
+        let deadline = Instant::now() + BACKEND_EXIT;
+        let waiting = loop {
+            let owner = owner_connections(&app).await;
+            if owner.len() == 2 && owner.iter().all(at_the_narrowing) {
+                break owner;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the two owners never both reached the narrowing: {owner:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        eprintln!("the owners when the gate rolled back: {waiting:#?}");
+        gate.rollback().await.expect("the gate rolls back");
+        waiting
+    };
+
+    let (first_prepared, second_prepared, waiting) = tokio::join!(
+        first.prepare(&config),
+        second.prepare(&config),
+        held_until_both_narrow
+    );
+
+    assert!(
+        first_prepared.is_ok() && second_prepared.is_ok(),
+        "a backend racing at the revoke did not start: first {first_prepared:?}, \
+         second {second_prepared:?}"
+    );
+    assert_eq!(
+        waiting
+            .iter()
+            .filter(|connection| revoking_on_a_lock(connection))
+            .count(),
+        1,
+        "more than one owner revoked at once: {waiting:#?}"
+    );
+    the_owner_holds_no_connection(&app, "once both prepared").await;
+    assert_eq!(the_narrowed_grants(&app).await, after_one);
+
+    first.serving.close().await;
+    second.serving.close().await;
+}
+
+/// `db.rs`'s narrowing lock class, the ASCII of `NRRW`, and its one key,
+/// repeated to hold the lock as another start would.
+const NARROWING_LOCK: (i32, i32) = (0x4E52_5257, 1);
+
+/// How far past [`db::ACQUIRE_TIMEOUT`] a start may run before giving up on a
+/// held narrowing lock: its last backoff, at most a fifth of the timeout,
+/// and the migration before it.
+const GIVE_UP_MARGIN: Duration = Duration::from_secs(3);
+
+/// **A held narrowing lock is given up on, and the start after it starts**
+/// (#1085). Another session holds the narrowing's advisory lock, so `prepare`
+/// tries it until [`db::ACQUIRE_TIMEOUT`] and returns `Narrowing` naming the
+/// lock, with its owner connection closed. Once the lock is released, the
+/// next `prepare` succeeds.
+#[tokio::test]
+async fn a_held_narrowing_lock_is_given_up_on_within_the_acquire_timeout() {
+    let app = TestApp::spawn().await;
+    let config = staging(&app);
+
+    let mut holder = app.pool.begin().await.expect("a transaction to lock with");
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(NARROWING_LOCK.0)
+        .bind(NARROWING_LOCK.1)
+        .execute(&mut *holder)
+        .await
+        .expect("the narrowing's lock is taken");
+
+    let pools = StartupPools::open(&config).expect("the pool and the owner's options build");
+    let started = Instant::now();
+    let refused =
+        tokio::time::timeout(db::ACQUIRE_TIMEOUT + GIVE_UP_MARGIN, pools.prepare(&config))
+            .await
+            .expect("prepare gave up on the held lock in time")
+            .expect_err("a start that cannot take the narrowing's lock is refused");
+    let waited = started.elapsed();
+
+    let DatabaseStartupError::Narrowing(_) = &refused else {
+        panic!("refused, but not by the narrowing: {refused:?}");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("the narrowing's advisory lock"),
+        "the refusal does not name the lock: {refused}"
+    );
+    assert!(
+        waited >= db::ACQUIRE_TIMEOUT / 2,
+        "gave up after {waited:?}, well inside {:?}",
+        db::ACQUIRE_TIMEOUT
+    );
+    the_owner_holds_no_connection(&app, "after giving up on the lock").await;
+    pools.serving.close().await;
+
+    holder.rollback().await.expect("the lock is released");
+    let next = StartupPools::open(&config).expect("the pool and the owner's options build");
+    next.prepare(&config)
+        .await
+        .expect("the start after the lock is released starts");
+    the_owner_holds_no_connection(&app, "after the next start").await;
+    next.serving.close().await;
 }

@@ -592,7 +592,21 @@ where
 /// the first start creates it.
 ///
 /// **Skipped when both are the same role**, the development shape: the
-/// owner would revoke from itself.
+/// owner would revoke from itself. The skip takes no lock.
+///
+/// **One revoker at a time** (#1085). Two backends that finish migrating
+/// together would revoke on one table's access list at once, and the loser of
+/// the catalogue row's update fails with `tuple concurrently updated` (SQLSTATE
+/// `XX000`, so a retry on the error would have to match its text). So both
+/// revokes run in one transaction under [`NARROWING_LOCK_CLASS`]'s advisory
+/// lock, which is only *tried*: a start that finds it held rolls back, backs
+/// off from 10 ms as [`connect_owner`] does, and tries again until
+/// [`ACQUIRE_TIMEOUT`], then fails naming the lock, for the restart policy to
+/// retry. It cannot deadlock: it is the one lock, taken after the migrator's
+/// is released, never waited on inside the server, and the revokes under it
+/// wait on no other Kelir lock. A holder that dies releases it with its
+/// transaction. No `lock_timeout` is set here: the database's own reaches the
+/// `REVOKE`.
 pub async fn narrow_serving_role(
     owner: &mut PgConnection,
     serving: &PgPool,
@@ -609,14 +623,52 @@ pub async fn narrow_serving_role(
         .fetch_one(&mut *owner)
         .await?;
 
-    for (table, privileges) in SERVING_ROLE_NARROWING {
-        sqlx::query(&format!("REVOKE {privileges} ON {table} FROM {role}"))
-            .execute(&mut *owner)
-            .await?;
-    }
+    let deadline = tokio::time::Instant::now() + ACQUIRE_TIMEOUT;
+    let mut backoff = Duration::from_millis(10);
 
-    Ok(true)
+    loop {
+        let mut transaction = owner.begin().await?;
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+            .bind(NARROWING_LOCK_CLASS)
+            .bind(NARROWING_LOCK_KEY)
+            .fetch_one(&mut *transaction)
+            .await?;
+
+        if locked {
+            for (table, privileges) in SERVING_ROLE_NARROWING {
+                sqlx::query(&format!("REVOKE {privileges} ON {table} FROM {role}"))
+                    .execute(&mut *transaction)
+                    .await?;
+            }
+            transaction.commit().await?;
+            return Ok(true);
+        }
+
+        transaction.rollback().await?;
+
+        if tokio::time::Instant::now() + backoff >= deadline {
+            return Err(sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "the narrowing's advisory lock ({NARROWING_LOCK_CLASS:#x}, \
+                     {NARROWING_LOCK_KEY}) was held by another start for {ACQUIRE_TIMEOUT:?}"
+                ),
+            )));
+        }
+
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(ACQUIRE_TIMEOUT / 5);
+    }
 }
+
+/// Lock class for [`narrow_serving_role`]'s lock: the ASCII of `NRRW`.
+/// Distinct from the audit-chain (`ADCH`), tenant-code (`TNCD`), department
+/// (`DEPT`), facility (`FCTY`) and type-code (`DTYP`) classes.
+/// `tests/database_roles.rs` repeats it to hold the lock in a test.
+const NARROWING_LOCK_CLASS: i32 = 0x4E52_5257;
+
+/// The key within the class. One, since the narrowing is database-wide.
+const NARROWING_LOCK_KEY: i32 = 1;
 
 /// Why the serving role may not serve (ADR-0051 §2).
 #[derive(Debug)]
@@ -1095,6 +1147,15 @@ mod tests {
 
     fn mode(url: &str, tls: DatabaseTlsSettings<'_>) -> &'static str {
         mode_name(options(url, tls).get_ssl_mode())
+    }
+
+    /// #1085: the narrowing's lock class is pinned, and is no other class.
+    #[test]
+    fn the_narrowing_lock_class_is_nrrw_and_no_other_class() {
+        assert_eq!(NARROWING_LOCK_CLASS.to_be_bytes(), *b"NRRW");
+        for other in [*b"ADCH", *b"TNCD", *b"DEPT", *b"FCTY", *b"DTYP"] {
+            assert_ne!(NARROWING_LOCK_CLASS, i32::from_be_bytes(other));
+        }
     }
 
     fn url_at(host: &str) -> String {

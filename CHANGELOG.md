@@ -115,6 +115,17 @@ a major version (release process §1).
   have none. A test runs it as printed. No route, no cancel (**D-141** E,
   ADR-0042), no migration and no API change.
 
+- **Two backends starting together no longer fail one start at the serving
+  role's revoke** ([#1085](https://github.com/sujanto-gaws/kelir/issues/1085)).
+  Both revoked on one table's access list at once, and the loser failed with
+  `tuple concurrently updated` and exited, coming back only on a restart
+  policy: 2 of 12 cold starts on the `v1.0.0` images. The two revokes now run
+  in one transaction under an advisory lock of their own, tried with a backoff
+  until the 5-second acquire timeout, so starts revoke one at a time. A start
+  that cannot take the lock in time exits naming it, for the restart policy
+  to retry. Fixed by test, not re-measured on images. No migration and no new
+  setting.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
