@@ -45,7 +45,16 @@
 	# API and operational endpoints go to the backend. These paths must match
 	# the backend router: /api/v1 plus the root-level operational endpoints
 	# (naming convention §5).
-	@backend path /api/* /health /health/* /version
+	#
+	# **Every root route is named, `/deployment` included (#883).** It was
+	# not until 2026-12-11, so it fell to the single-page `handle` below and
+	# answered `index.html` with a 200; the login form read no `multiTenant`
+	# from that and showed no tenant field. `/version` and `/deployment` are
+	# exact paths, so `/version.json` stays the bundle's.
+	# `caddy_proxies_every_root_route.rs` holds this line to the router's
+	# root routes, and `deploy.sh`'s `check_deployment_route` reads
+	# `/deployment` through the running proxy.
+	@backend path /api/* /health /health/* /version /deployment
 	handle @backend {
 		# X-Forwarded-For reaching the backend holds exactly one entry — the
 		# address Caddy saw — because no upstream is trusted (see the global
