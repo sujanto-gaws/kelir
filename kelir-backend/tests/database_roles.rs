@@ -26,7 +26,7 @@ use std::time::Duration;
 use common::{TestApp, SERVING_ROLE};
 use kelir_backend::config::{AppConfig, AppEnv};
 use kelir_backend::db::{self, DatabaseStartupError, ServingRoleError, StartupPools};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use tokio::time::Instant;
 
 /// The owner's URL the harness gave the application.
@@ -384,4 +384,299 @@ async fn the_owner_holds_no_connection_once_startup_is_prepared() {
 
         pools.serving.close().await;
     }
+}
+
+/// **The narrowing gate**: a narrowed table's catalogue row updated and not
+/// committed, so a narrowing's `REVOKE` on it waits for this transaction
+/// (`owner_connection_campaign.rs` stages a stop on the first table's).
+async fn hold_a_narrowed_grant(app: &TestApp, gated: usize) -> Transaction<'static, Postgres> {
+    let (table, _) = db::SERVING_ROLE_NARROWING[gated];
+    let mut gate = app.pool.begin().await.expect("a transaction to gate with");
+    sqlx::query(&format!("GRANT TRIGGER ON {table} TO PUBLIC"))
+        .execute(&mut *gate)
+        .await
+        .unwrap_or_else(|error| panic!("the gate's GRANT on {table}: {error}"));
+    gate
+}
+
+/// Whether an owner's connection is a narrowing's `REVOKE`, waiting.
+fn revoking_on_a_lock(connection: &OwnerConnection) -> bool {
+    connection.wait_event_type == "Lock" && connection.query.trim_start().starts_with("REVOKE")
+}
+
+/// Whether an owner's connection has reached the narrowing: its `REVOKE`
+/// waiting, or trying the narrowing's lock and backing off.
+fn at_the_narrowing(connection: &OwnerConnection) -> bool {
+    revoking_on_a_lock(connection)
+        || connection.query.contains("pg_try_advisory_xact_lock")
+        || connection.query.trim() == "ROLLBACK"
+}
+
+/// **Two backends racing at the revoke both start** (#1085, ADR-0051 §2).
+///
+/// Two `prepare`s on one database, as two backends started together run
+/// them. The narrowing gate holds the first table's catalogue row until both
+/// owners have reached the narrowing, then rolls back. Before #1085 both
+/// waited in `REVOKE`, and the one that lost the row's update failed with
+/// `tuple concurrently updated`, so its backend exited. Now the narrowing's
+/// advisory lock lets one owner revoke at a time: both start, exactly one
+/// `REVOKE` waited on the gate, no owner connection is left, and the grants
+/// read as one start leaves them.
+#[tokio::test]
+async fn two_backends_racing_at_the_revoke_both_start() {
+    two_starts_race_at_a_narrowed_grant(0).await;
+}
+
+/// **The lock covers the last `REVOKE` too** (#1085). The same race, with
+/// the gate on the last narrowed table: a narrowing that let its lock go
+/// before its last `REVOKE`, by committing between the two, would have both
+/// owners waiting on that table's row, and the loser fail as before.
+#[tokio::test]
+async fn two_backends_racing_at_the_last_revoke_both_start() {
+    two_starts_race_at_a_narrowed_grant(db::SERVING_ROLE_NARROWING.len() - 1).await;
+}
+
+/// Two `prepare`s on one database with the narrowing gate on the `gated`th
+/// narrowed table, released once both owners reach the narrowing.
+async fn two_starts_race_at_a_narrowed_grant(gated: usize) {
+    let app = TestApp::spawn().await;
+    let after_one = the_narrowed_grants(&app).await;
+    let config = staging(&app);
+    let first = StartupPools::open(&config).expect("the first backend's pools build");
+    let second = StartupPools::open(&config).expect("the second backend's pools build");
+    let gate = hold_a_narrowed_grant(&app, gated).await;
+
+    let held_until_both_narrow = async {
+        let deadline = Instant::now() + BACKEND_EXIT;
+        let waiting = loop {
+            let owner = owner_connections(&app).await;
+            if owner.len() == 2 && owner.iter().all(at_the_narrowing) {
+                break owner;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the two owners never both reached the narrowing: {owner:#?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        eprintln!("the owners when the gate rolled back: {waiting:#?}");
+        gate.rollback().await.expect("the gate rolls back");
+        waiting
+    };
+
+    let (first_prepared, second_prepared, waiting) = tokio::join!(
+        first.prepare(&config),
+        second.prepare(&config),
+        held_until_both_narrow
+    );
+
+    assert!(
+        first_prepared.is_ok() && second_prepared.is_ok(),
+        "a backend racing at the revoke did not start: first {first_prepared:?}, \
+         second {second_prepared:?}"
+    );
+    assert_eq!(
+        waiting
+            .iter()
+            .filter(|connection| revoking_on_a_lock(connection))
+            .count(),
+        1,
+        "more than one owner revoked at once: {waiting:#?}"
+    );
+    the_owner_holds_no_connection(&app, "once both prepared").await;
+    assert_eq!(the_narrowed_grants(&app).await, after_one);
+
+    first.serving.close().await;
+    second.serving.close().await;
+}
+
+/// `db.rs`'s narrowing lock class, the ASCII of `NRRW`, and its one key,
+/// repeated to hold the lock as another start would.
+const NARROWING_LOCK: (i32, i32) = (0x4E52_5257, 1);
+
+/// How far past [`db::ACQUIRE_TIMEOUT`] a start may run before giving up on a
+/// held narrowing lock: its last backoff, at most a fifth of the timeout,
+/// and the migration before it.
+const GIVE_UP_MARGIN: Duration = Duration::from_secs(3);
+
+/// **A held narrowing lock is given up on, and the start after it starts**
+/// (#1085). Another session holds the narrowing's advisory lock, so `prepare`
+/// tries it until [`db::ACQUIRE_TIMEOUT`] and returns `Narrowing` naming the
+/// lock, with its owner connection closed. Once the lock is released, the
+/// next `prepare` succeeds.
+#[tokio::test]
+async fn a_held_narrowing_lock_is_given_up_on_within_the_acquire_timeout() {
+    let app = TestApp::spawn().await;
+    let config = staging(&app);
+
+    let holder = hold_the_narrowing_lock(&app).await;
+
+    let pools = StartupPools::open(&config).expect("the pool and the owner's options build");
+    let started = Instant::now();
+    let refused =
+        tokio::time::timeout(db::ACQUIRE_TIMEOUT + GIVE_UP_MARGIN, pools.prepare(&config))
+            .await
+            .expect("prepare gave up on the held lock in time")
+            .expect_err("a start that cannot take the narrowing's lock is refused");
+    let waited = started.elapsed();
+
+    let DatabaseStartupError::Narrowing(_) = &refused else {
+        panic!("refused, but not by the narrowing: {refused:?}");
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("the narrowing's advisory lock"),
+        "the refusal does not name the lock: {refused}"
+    );
+    assert!(
+        waited >= db::ACQUIRE_TIMEOUT / 2,
+        "gave up after {waited:?}, well inside {:?}",
+        db::ACQUIRE_TIMEOUT
+    );
+    the_owner_holds_no_connection(&app, "after giving up on the lock").await;
+    pools.serving.close().await;
+
+    holder.rollback().await.expect("the lock is released");
+    let next = StartupPools::open(&config).expect("the pool and the owner's options build");
+    next.prepare(&config)
+        .await
+        .expect("the start after the lock is released starts");
+    the_owner_holds_no_connection(&app, "after the next start").await;
+    next.serving.close().await;
+}
+
+/// Holds the narrowing's advisory lock, as another start would, until the
+/// returned transaction ends. **Tried, not waited for**: the lock is free
+/// here, and a test that found it held would otherwise hang rather than fail.
+async fn hold_the_narrowing_lock(app: &TestApp) -> Transaction<'static, Postgres> {
+    let mut holder = app.pool.begin().await.expect("a transaction to lock with");
+    let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+        .bind(NARROWING_LOCK.0)
+        .bind(NARROWING_LOCK.1)
+        .fetch_one(&mut *holder)
+        .await
+        .expect("the narrowing's lock is tried");
+    assert!(
+        taken,
+        "the narrowing's lock is already held before the test holds it"
+    );
+    holder
+}
+
+/// **The same-role skip takes no lock** (#1085, criterion 6). With another
+/// start holding the narrowing's lock, one role migrating and serving still
+/// skips the narrowing at once: the skip comes before the lock is tried.
+#[tokio::test]
+async fn the_same_role_skips_the_narrowing_without_trying_its_lock() {
+    let app = TestApp::spawn().await;
+    let holder = hold_the_narrowing_lock(&app).await;
+
+    let mut owner = app.pool.acquire().await.expect("an owner's connection");
+    let narrowed = tokio::time::timeout(
+        db::ACQUIRE_TIMEOUT / 5,
+        db::narrow_serving_role(&mut owner, &app.pool),
+    )
+    .await
+    .expect("the skip waited on the held narrowing lock")
+    .expect("the narrowing reads both roles");
+    assert!(!narrowed, "one role, so the narrowing is skipped");
+
+    drop(owner);
+    holder.rollback().await.expect("the lock is released");
+}
+
+/// **The narrowing's lock ends with its transaction** (#1085). The owner's
+/// connection is still open after the narrowing, as a caller that keeps it
+/// would leave it, and another session can take the lock at once: a lock
+/// held by the session would strand every later start until that connection
+/// closed.
+#[tokio::test]
+async fn the_narrowing_leaves_its_lock_free_on_an_open_owner_connection() {
+    let app = TestApp::spawn().await;
+
+    let mut owner = app.pool.acquire().await.expect("an owner's connection");
+    let narrowed = db::narrow_serving_role(&mut owner, &app.serving_pool)
+        .await
+        .expect("the narrowing runs");
+    assert!(narrowed, "two roles, so the narrowing runs");
+
+    let mut other = app.pool.begin().await.expect("another session");
+    let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
+        .bind(NARROWING_LOCK.0)
+        .bind(NARROWING_LOCK.1)
+        .fetch_one(&mut *other)
+        .await
+        .expect("the lock is tried");
+    other
+        .rollback()
+        .await
+        .expect("the other session rolls back");
+    drop(owner);
+
+    assert!(taken, "the narrowing's lock outlived its transaction");
+}
+
+/// How many times a start may try a held narrowing lock within
+/// [`db::ACQUIRE_TIMEOUT`]. Backing off from 10 ms, doubling up to a fifth of
+/// the timeout, is a dozen tries; a loop that does not back off is hundreds.
+const TRIES_WHILE_HELD: std::ops::RangeInclusive<i64> = 3..=40;
+
+/// **A held narrowing lock is tried with a backoff, and the refusal names
+/// it** (#1085). Every try that finds the lock held rolls its transaction
+/// back, so the test database's rollbacks while `prepare` waits count the
+/// tries. The refusal names the lock's class and key, which is how an
+/// operator finds its holder in `pg_locks`.
+#[tokio::test]
+async fn a_held_narrowing_lock_is_tried_with_a_backoff_and_named() {
+    let app = TestApp::spawn().await;
+    let config = staging(&app);
+    let holder = hold_the_narrowing_lock(&app).await;
+    let rollbacks_before = rollbacks(&app).await;
+
+    let pools = StartupPools::open(&config).expect("the pool and the owner's options build");
+    let refused =
+        tokio::time::timeout(db::ACQUIRE_TIMEOUT + GIVE_UP_MARGIN, pools.prepare(&config))
+            .await
+            .expect("prepare gave up on the held lock in time")
+            .expect_err("a start that cannot take the narrowing's lock is refused");
+    the_owner_holds_no_connection(&app, "after giving up on the lock").await;
+    pools.serving.close().await;
+
+    let named = format!("({:#x}, {})", NARROWING_LOCK.0, NARROWING_LOCK.1);
+    assert!(
+        refused.to_string().contains(&named),
+        "the refusal does not name the lock's class and key {named}: {refused}"
+    );
+
+    // The owner's backend reports its last counters as it exits, a moment
+    // after it leaves pg_stat_activity, so the count is read until it stops
+    // moving.
+    let deadline = Instant::now() + BACKEND_EXIT;
+    let mut tries = rollbacks(&app).await - rollbacks_before;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = rollbacks(&app).await - rollbacks_before;
+        if (now == tries && now > 0) || Instant::now() >= deadline {
+            break;
+        }
+        tries = now;
+    }
+    eprintln!("{tries} tries of the held narrowing lock");
+    assert!(
+        TRIES_WHILE_HELD.contains(&tries),
+        "{tries} tries of the held lock in {:?}, not {TRIES_WHILE_HELD:?}",
+        db::ACQUIRE_TIMEOUT
+    );
+
+    holder.rollback().await.expect("the lock is released");
+}
+
+/// The test database's rolled-back transactions, as the statistics hold them.
+async fn rollbacks(app: &TestApp) -> i64 {
+    sqlx::query_scalar("SELECT xact_rollback FROM pg_stat_database WHERE datname = $1")
+        .bind(&app.database_name)
+        .fetch_one(&app.pool)
+        .await
+        .expect("pg_stat_database reads back")
 }

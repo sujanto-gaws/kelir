@@ -19,10 +19,11 @@
 //! as long as they liked.
 //!
 //! **In-memory, so per-instance.** With several replicas the effective limit is
-//! multiplied by the replica count. That is acceptable while staging and
-//! production are single-instance (deployment §4.1); a shared store is the fix
-//! when they are not, and the limit is small enough that even a multiplied
-//! version is far below what a credential-stuffing run needs.
+//! multiplied by the replica count. That is acceptable while the shipped stack
+//! runs one backend (Installation §10.1, *The sign-in limits*, and §10); a
+//! shared store is the fix when it does not, and the limit is small enough
+//! that even a multiplied version is far below what a credential-stuffing run
+//! needs.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -106,9 +106,12 @@ async fn start(pools: &db::StartupPools, config: &AppConfig) -> anyhow::Result<T
     // production check that posture before going on.
     //
     // Migrations run at startup so a fresh compose stack is usable immediately.
-    // This is safe while deployments are single-instance; once several replicas
-    // start together, migration moves to a release step (release process §5,
-    // ADR-0051 §6).
+    // Every backend runs them, serialised under sqlx's advisory lock, so one
+    // started beside another waits and finds nothing to do: two were measured
+    // so (Installation §10.2, SDD §13.5). The narrowing after them takes a lock
+    // of its own (#1085), held by test and not re-measured on images. Whether
+    // migrations leave startup is not decided; ADR-0051 §6 is where that is
+    // revisited.
     pools.prepare(config).await?;
 
     // After migrations, so the seeded role exists; before serving, so the

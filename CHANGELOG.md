@@ -115,6 +115,37 @@ a major version (release process §1).
   have none. A test runs it as printed. No route, no cancel (**D-141** E,
   ADR-0042), no migration and no API change.
 
+- **Two backends starting together no longer fail one start at the serving
+  role's revoke** ([#1085](https://github.com/sujanto-gaws/kelir/issues/1085)).
+  Both revoked on one table's access list at once, and the loser failed with
+  `tuple concurrently updated` and exited, coming back only on a restart
+  policy: 2 of 12 cold starts on the `v1.0.0` images. The two revokes now run
+  in one transaction under an advisory lock of their own, tried with a backoff
+  until the 5-second acquire timeout, so starts revoke one at a time. A start
+  that cannot take the lock in time exits naming it, for the restart policy
+  to retry. Fixed by test, not re-measured on images. No migration and no new
+  setting.
+
+- **Four code comments no longer cite sections that do not exist**
+  ([#857](https://github.com/sujanto-gaws/kelir/issues/857)). `main.rs` made
+  startup migration safe only while deployments are single-instance and sent
+  it to a release step at release process §5, which is *Hotfixes*. It now says
+  every backend migrates serialised under sqlx's advisory lock, as two were
+  measured to (Installation §10.2, SDD §13.5), and that ADR-0051 §6 is where
+  moving migrations out of startup is revisited, undecided. `rate_limit.rs`
+  cites Installation §10.1 *The sign-in limits*, and `client_address.rs` and
+  `config.rs` cite `deploy/staging/docker-compose.staging.yml`, where only
+  `caddy` publishes a port, in place of a deployment §4.1 that never existed.
+  Comments only: no behaviour changes.
+
+- **The audit walk's exemption for an integration test call no longer claims
+  the caller is recorded** ([#1063](https://github.com/sujanto-gaws/kelir/issues/1063)).
+  It said `integration_logs` records each call, its caller and its outcome;
+  the table has no caller column. The text now reads that `integration_logs`
+  records each call and its outcome, and the row records the product owner's
+  re-ruling of 2026-12-09. **The caller is still not recorded**, as ruled: no
+  migration, no new audit event, and the exemption itself is unchanged.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,

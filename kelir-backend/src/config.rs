@@ -211,7 +211,8 @@ fn mime_list(raw: &str) -> Vec<String> {
 /// skipped over (see `middleware::client_address`).
 ///
 /// Counting hops assumes the backend is reachable *only* through those proxies,
-/// which the deployment enforces by publishing no backend port (deployment §4.1).
+/// which the deployment enforces by publishing no backend port
+/// (`deploy/staging/docker-compose.staging.yml`, where only `caddy` has `ports:`).
 /// A topology where that stops holding needs a CIDR allow-list instead.
 fn trusted_proxy_hops<F>(get: &F) -> Result<usize, ConfigError>
 where

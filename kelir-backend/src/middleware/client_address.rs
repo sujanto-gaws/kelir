@@ -31,7 +31,8 @@
 //!
 //! Hop counting is sound only while the backend cannot be reached except through
 //! those proxies. The deployment enforces that by publishing no backend port
-//! (deployment §4.1); a topology that opens one needs a CIDR allow-list instead.
+//! (`deploy/staging/docker-compose.staging.yml`, where only `caddy` has
+//! `ports:`); a topology that opens one needs a CIDR allow-list instead.
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
