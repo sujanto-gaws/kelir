@@ -115,6 +115,18 @@ a major version (release process §1).
   have none. A test runs it as printed. No route, no cancel (**D-141** E,
   ADR-0042), no migration and no API change.
 
+- **Four code comments no longer cite sections that do not exist**
+  ([#857](https://github.com/sujanto-gaws/kelir/issues/857)). `main.rs` made
+  startup migration safe only while deployments are single-instance and sent
+  it to a release step at release process §5, which is *Hotfixes*. It now says
+  every backend migrates serialised under sqlx's advisory lock, as two were
+  measured to (Installation §10.2, SDD §13.5), and that ADR-0051 §6 is where
+  moving migrations out of startup is revisited, undecided. `rate_limit.rs`
+  cites Installation §10.1 *The sign-in limits*, and `client_address.rs` and
+  `config.rs` cite `deploy/staging/docker-compose.staging.yml`, where only
+  `caddy` publishes a port, in place of a deployment §4.1 that never existed.
+  Comments only: no behaviour changes.
+
 - **Two backends starting together no longer fail one start at the serving
   role's revoke** ([#1085](https://github.com/sujanto-gaws/kelir/issues/1085)).
   Both revoked on one table's access list at once, and the loser failed with
