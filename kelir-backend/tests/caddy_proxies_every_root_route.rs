@@ -6,9 +6,13 @@
 //! line matches. Such a path falls into the single-page `handle`, which
 //! answers it with `index.html` and a 200: `/deployment` did, so the login
 //! form read `multiTenant` from a document and showed no tenant field.
-//! **Does not catch:** the order of the `handle` blocks, a matcher that also
-//! takes paths it should not, or what the backend answers. `deploy.sh`'s
-//! `check_deployment_route` reads `/deployment` through a running Caddy.
+//! A pattern that is neither a root route nor a `/…/*` directory holding one,
+//! such as `/deployment*`, which would take paths the bundle serves.
+//! **Does not catch:** the order of the `handle` blocks, which Caddy sorts
+//! itself (a `handle` with no matcher goes last wherever it is written, and
+//! `caddy adapt` gives the same JSON either way), or what the backend
+//! answers. `deploy.sh`'s `check_deployment_route` reads `/deployment`
+//! through a running Caddy.
 //!
 //! **The reading.** A pattern ending in `*` matches any path that starts with
 //! what comes before it, as Caddy's `path` matcher reads a trailing `*`; any
@@ -105,6 +109,48 @@ fn every_root_route_reaches_the_backend_through_the_release_caddyfile() {
         missing.is_empty(),
         "deploy/staging/Caddyfile: `@backend path` matches none of {missing:?}, which the \
          backend serves at its root; the single-page app would answer each with index.html"
+    );
+}
+
+/// **No pattern takes more than the backend's root routes** (#883, AC-883-1:
+/// `/deployment` as an exact path). A pattern is a root route itself, or a
+/// directory, `/…/*`, that holds one. So `/deployment*` and `/version*`,
+/// which pass the test above, fail here: the second would take
+/// `/version.json` from the bundle, which `deploy.sh` reads to tell which
+/// image is serving. Added by `test-engineer`'s campaign, 2026-12-11, where
+/// both survived.
+#[test]
+fn every_backend_pattern_is_a_root_route_or_a_directory_holding_one() {
+    let routes = root_routes(&read("src/router.rs"));
+    let patterns = backend_patterns(&read("../deploy/staging/Caddyfile"));
+
+    let loose: Vec<&String> = patterns
+        .iter()
+        .filter(|pattern| match pattern.strip_suffix('*') {
+            Some(prefix) => {
+                !prefix.ends_with('/') || !routes.iter().any(|route| route.starts_with(prefix))
+            }
+            None => !routes.contains(pattern),
+        })
+        .collect();
+    assert!(
+        loose.is_empty(),
+        "deploy/staging/Caddyfile: `@backend path` patterns {loose:?} are neither a root route \
+         nor a `/…/*` directory holding one, so they take paths the single-page app serves"
+    );
+
+    let bundle = [
+        "/",
+        "/index.html",
+        "/version.json",
+        "/assets/index.js",
+        "/login",
+    ]
+    .map(String::from);
+    assert_eq!(
+        unproxied(&bundle, &patterns),
+        bundle,
+        "deploy/staging/Caddyfile: `@backend path` takes a path the bundle serves"
     );
 }
 

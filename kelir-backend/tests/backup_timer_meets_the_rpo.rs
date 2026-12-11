@@ -200,3 +200,41 @@ fn a_compound_delay_is_refused() {
 fn an_unquoted_heredoc_is_refused() {
     timer_heredoc("cat > /etc/systemd/system/kelir-backup.timer <<EOF\n[Timer]\nEOF\n");
 }
+
+/// **The timer sets nothing the reader does not model, and nothing outside
+/// the heredoc changes it.** Added by `test-engineer`'s campaign on
+/// 2026-12-11, where an `AccuracySec=1h` line, an `OnUnitActiveSec` line, a
+/// dropped `Persistent=true` and a `kelir-backup.timer.d` drop-in adding
+/// `RandomizedDelaySec=15m` each passed the reading above: the first two widen
+/// the gap the reading holds to 24 hours without its seeing them, the third
+/// drops the catch-up AC-1037-4 keeps, and the last is merged by systemd over
+/// the unit this test reads. A new setting is a change to this test.
+#[test]
+fn the_provisioned_timer_sets_only_what_the_reader_models() {
+    let script = provisioner();
+    let unit = timer_heredoc(&script);
+    let mut section = "";
+    let mut keys = Vec::new();
+    for line in unit.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line;
+        } else if section == "[Timer]" {
+            keys.push(line.split_once('=').map_or(line, |(key, _)| key.trim()));
+        }
+    }
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["OnCalendar", "Persistent", "RandomizedDelaySec"],
+        "kelir-backup.timer's [Timer] sets something other than what this test reads"
+    );
+    assert_eq!(timer_settings(&unit, "Persistent"), ["true"]);
+    assert!(
+        !script.contains("kelir-backup.timer.d"),
+        "provision-ubuntu-24.sh writes a drop-in for kelir-backup.timer, which this test does \
+         not read"
+    );
+}
