@@ -146,6 +146,21 @@ a major version (release process §1).
   re-ruling of 2026-12-09. **The caller is still not recorded**, as ruled: no
   migration, no new audit event, and the exemption itself is unchanged.
 
+- **The notification centre and the task inbox fit a tablet with a long
+  name in them** ([#1028](https://github.com/sujanto-gaws/kelir/issues/1028),
+  NFR-USE-001). At 768 px a task-assigned notification whose task name is one
+  unbroken 160-character token pushed the notification centre 826 px past the
+  viewport with the sidebar open and 586 px with it closed; its title and body
+  now break with `wrap-anywhere`, and nothing is cut off. My tasks scrolled
+  sideways by 1293 px and 1053 px with the long-titled document in it: the
+  table scrolled inside its own container as it should, and its hidden `Open`
+  column header, absolutely placed with nothing positioned above it, escaped
+  that container and widened the page. The header's text is now hidden inside
+  a cell that holds it. `/documents` was already 0 px both ways, and has a
+  check and no change. `e2e/tests/the-shell-and-a-document-fit-a-tablet.spec.ts`
+  covers the three screens with the sidebar open and closed. What a
+  notification says, and table behaviour, are unchanged.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,

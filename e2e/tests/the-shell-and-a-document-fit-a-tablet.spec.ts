@@ -38,11 +38,33 @@ import {
  * header's `<h1>` that did not wrap, turned the AC3 test red and left the
  * layout tests saying what they are about; the fix landed with this spec.
  *
+ * # The long title on three more screens (#1028)
+ *
+ * `/documents`, `/tasks` and the notification centre, each with the sidebar
+ * open and closed: the long-titled row is visible, and the page does not
+ * scroll sideways. A table may scroll inside its own container, so no table
+ * cell's edge is measured. **The notification centre never shows a document
+ * title**: a task-assigned notification is titled with the task's name. So a
+ * second workflow names its task the same way the long title is built, `PR-`,
+ * 160 `X`s and the run suffix; the API's cap on a task name is 200 characters
+ * (`MAX_NAME_LENGTH`), so the whole name is seeded. There the title's own
+ * right edge is measured as well, because the centre is not a table.
+ *
+ * Seen red first on the unfixed tree, in Chromium, sidebar open / closed:
+ * `/documents` 0 / 0 px, no defect; `/tasks` 1293 / 1053 px; the notification
+ * centre 826 / 586 px. The centre's title and body now break with
+ * `wrap-anywhere`. `/tasks` was not the title: its table scrolled inside its
+ * own container, and the hidden `Open` header, absolutely placed with nothing
+ * positioned above it, escaped that container. Its text is now hidden inside
+ * a cell that holds it.
+ *
  * # What is seeded over the API
  *
- * The form, the list, the document types, the workflow, the approver, and the
- * two submits. Raising and submitting through the browser is
- * `a-document-is-approved.spec.ts`'s subject.
+ * The form, the list, the document types, the workflows, the approvers, and
+ * the three submits. Raising and submitting through the browser is
+ * `a-document-is-approved.spec.ts`'s subject. The notified approver holds a
+ * role of its own with `notification:read`, so the first approver, and the
+ * tests above that use it, are as they were.
  */
 test.use({ viewport: { width: 768, height: 1024 } })
 
@@ -53,6 +75,11 @@ const roleCode = `E2E-TABLET-${suffix}`.toUpperCase()
 const taskName = 'Approve on a tablet'
 const shortTitle = `Ten ergonomic chairs ${suffix}`
 const longTitle = `PR-${'X'.repeat(160)}-${suffix}`
+
+/** #1028: the notification centre shows a task's name, so the task name is the long one. */
+const notifiedRoleCode = `E2E-TABLET-N-${suffix}`.toUpperCase()
+const longTaskName = `PR-${'X'.repeat(160)}-${suffix}`
+const notifiedTitle = `Twelve monitor stands ${suffix}`
 
 /** One optional field: the drafts are submitted with no form data. */
 const definition = {
@@ -89,6 +116,7 @@ const SIDEBAR = ['open', 'closed'] as const
 
 let session: ApiSession
 let approver: SeededApprover
+let notified: SeededApprover
 let list: SeededList
 let listTitle: string
 let shortDocumentId: string
@@ -122,6 +150,18 @@ test.beforeAll(async () => {
   longDocumentId = await createDraft(session, documentType, longTitle)
   await submitDocument(session, shortDocumentId)
   await submitDocument(session, longDocumentId)
+
+  // #1028: a task whose name is the long one, offered to a role whose holder
+  // has a notification centre, on a type of its own.
+  const notifiedType = await createDocumentType(session, form, `Tablet notice ${suffix}`)
+  const notifiedRoleId = await createApproverRole(session, notifiedRoleCode, ['notification:read'])
+  notified = await addApprover(session, notifiedRoleId, 'tablet-notified')
+
+  const longTaskWorkflow = await publishSingleStepWorkflow(session, notifiedRoleCode, {
+    taskName: longTaskName,
+  })
+  await bindWorkflow(session, notifiedType.id, longTaskWorkflow)
+  await submitDocument(session, await createDraft(session, notifiedType, notifiedTitle))
 })
 
 test.afterAll(async () => {
@@ -379,5 +419,75 @@ test('a 160-character unbroken title fits 768 px on the document page and its ta
   } finally {
     await requester.close()
     await decider.close()
+  }
+})
+
+test('the long title does not widen /documents at 768 px, sidebar open or closed', async ({
+  page,
+}) => {
+  // #1028. Filtered to the long-titled row, so pagination cannot hide it. The
+  // search is capped at 100 characters, so it is the title's tail: twenty
+  // `X`s and the run suffix. Two documents carry the long title, the list's
+  // and the one that is submitted, and only they match it.
+  await signInAsAdministrator(page)
+  await page.goto('/documents')
+
+  const search = page.getByPlaceholder('Number, reference or title')
+  await search.fill(`${'X'.repeat(20)}-${suffix}`)
+  await search.press('Enter')
+
+  const row = page.getByRole('row').filter({ hasText: longTitle }).first()
+  await expect(page.getByRole('row').filter({ hasText: longTitle })).toHaveCount(2)
+
+  for (const sidebar of SIDEBAR) {
+    await setSidebar(page, sidebar)
+    const where = `/documents with the sidebar ${sidebar}`
+
+    await expect(row, `the long-titled row is visible on ${where}`).toBeVisible()
+    await expectFits(page, where)
+  }
+})
+
+test('the long title does not widen /tasks at 768 px, sidebar open or closed', async ({
+  page,
+}) => {
+  // #1028. The approver's row for the long-titled document.
+  await signIn(page, approver.username, approver.password)
+  await page.goto('/tasks')
+
+  const row = page.getByRole('row').filter({ hasText: longTitle })
+  await expect(row, 'the inbox lists the long-titled document once').toHaveCount(1)
+
+  for (const sidebar of SIDEBAR) {
+    await setSidebar(page, sidebar)
+    const where = `/tasks with the sidebar ${sidebar}`
+
+    await expect(row, `the long-titled row is visible on ${where}`).toBeVisible()
+    await expectFits(page, where)
+  }
+})
+
+test('a long task name does not widen the notification centre at 768 px, sidebar open or closed', async ({
+  page,
+}) => {
+  // #1028. The centre titles a task-assigned notification with the task name.
+  expect(longTaskName.length).toBeGreaterThanOrEqual(160)
+
+  await signIn(page, notified.username, notified.password)
+  await page.goto('/notifications')
+
+  const title = page.getByTestId('notification-title').filter({ hasText: longTaskName })
+  await expect(title, 'the centre lists the long task name once').toHaveCount(1)
+
+  for (const sidebar of SIDEBAR) {
+    await setSidebar(page, sidebar)
+    const where = `the notification centre with the sidebar ${sidebar}`
+
+    await expect(title, `the long task name's notification is visible on ${where}`).toBeVisible()
+    await expectFits(page, where)
+    expect(
+      await rightEdge(title),
+      `the notification's title ends inside ${WIDTH}px on ${where}`,
+    ).toBeLessThanOrEqual(WIDTH)
   }
 })
