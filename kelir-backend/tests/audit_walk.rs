@@ -200,9 +200,8 @@ const EXEMPT: [(&str, &str, &str); 4] = [
     ),
     (
         "POST /api/v1/integration/external-systems/{id}/endpoints/{endpointId}/test-call",
-        "changes no record; integration_logs records each call, its caller and \
-         its outcome",
-        RULED,
+        "changes no record; integration_logs records each call and its outcome",
+        "product owner, 2026-11-16, #960; text re-ruled 2026-12-09, #1063",
     ),
 ];
 
