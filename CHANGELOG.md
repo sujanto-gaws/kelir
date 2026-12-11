@@ -33,6 +33,21 @@ a major version (release process §1).
 
   On any other host, copy the release's `Caddyfile` wherever its Caddy reads
   it, and recreate Caddy.
+- **Re-run the provisioner to rewrite the backup timer**
+  ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037)). A host
+  provisioned before this release keeps `RandomizedDelaySec=15m` until then,
+  and its worst-case gap between two backups stays 24 h 15 min. From the
+  release's `deploy/staging/`, as Installation guide §6.1 says:
+
+  ```bash
+  sudo KELIR_APP_DIR=/opt/kelir ./provision-ubuntu-24.sh
+  systemctl cat kelir-backup.timer          # RandomizedDelaySec=0
+  systemctl list-timers kelir-backup        # next at 02:30:00, host time
+  ```
+
+  The provisioner's `systemctl daemon-reload` is enough: the running timer
+  adopts the new delay with no `systemctl restart kelir-backup.timer`,
+  measured on 2026-12-11 under systemd 255, the version Ubuntu 24.04 ships.
 
 ### Fixed
 
@@ -77,6 +92,17 @@ a major version (release process §1).
   its root, and `deploy.sh`'s smoke test now requires `/deployment` to
   answer JSON with a boolean `multiTenant`. The backend route is unchanged.
   The copy is an upgrade step, above.
+
+- **The backup timer meets the 24-hour RPO**
+  ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037),
+  NFR-AVA-004). The provisioner wrote `RandomizedDelaySec=15m`, so, read
+  from the timer as the restore drill reads it, the worst-case gap between
+  two backups was 87,300 s against 86,400 s. The timer now runs daily at
+  02:30 with `RandomizedDelaySec=0`, a worst case of 86,400 s, and a test
+  reads the provisioner's timer on every CI run. `AccuracySec` and a
+  `Persistent=true` catch-up are not modelled in that reading (Installation
+  guide §8). A provisioned host keeps the old timer until the provisioner is
+  re-run, above.
 
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
