@@ -3532,3 +3532,55 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
         self.clone()
     }
 }
+
+/// How long [`the_store_the_product_builds_waits_past_the_30_second_default`]'s
+/// store takes to answer: past `object_store`'s default, inside the bound.
+const SLOW_STORE: Duration = Duration::from_secs(35);
+
+/// **The store `from_config` builds keeps the client timeout `builder` sets**
+/// (#835 AC6). `storage::tests` reads 30 minutes off `builder`, and stays green
+/// if `from_config` then puts the store back on `object_store`'s 30-second
+/// default; this asks the store itself. One connection, answered
+/// [`SLOW_STORE`] after its head; a retry's connection is never accepted. Seen
+/// red against `from_config` setting the client timeout to `30s`.
+#[tokio::test]
+async fn the_store_the_product_builds_waits_past_the_30_second_default() {
+    let app = TestApp::spawn().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let mut config = (*app.state.config).clone();
+    config.storage_endpoint = format!("http://{}", listener.local_addr().expect("an address"));
+
+    let served = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("a request");
+        let mut head = Vec::new();
+        let mut chunk = [0_u8; 4096];
+
+        while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut chunk).await.expect("the request");
+            assert!(read > 0, "the client hung up before its head ended");
+            head.extend_from_slice(&chunk[..read]);
+        }
+
+        tokio::time::sleep(SLOW_STORE).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nETag: \"e\"\r\nLast-Modified: Thu, 10 Dec 2026 00:00:00 GMT\r\n\
+                  Content-Length: 4\r\nConnection: close\r\n\r\n%PDF",
+            )
+            .await
+            .ok();
+        socket.shutdown().await.ok();
+    });
+
+    let opened = tokio::time::timeout(
+        SLOW_STORE + Duration::from_secs(20),
+        ObjectStorage::from_config(&config).get("tenants/t/q.pdf"),
+    )
+    .await
+    .expect("the store's answer, or a refusal, within the test's own bound");
+    let object = opened.expect("a store answering inside the client's timeout is answered");
+    let body: Vec<Bytes> = object.stream.try_collect().await.expect("the body");
+
+    assert_eq!(body.concat(), b"%PDF");
+    served.await.expect("the request was served");
+}

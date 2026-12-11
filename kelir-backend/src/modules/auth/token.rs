@@ -430,6 +430,33 @@ mod tests {
         assert_eq!((claims.iat, claims.exp), (4_102_443_900, 4_102_444_800));
     }
 
+    /// **An unusable secret is the server's fault, on either side of the
+    /// token** (#835). `jsonwebtoken` 12 refuses an empty HMAC key as it is
+    /// built, where 9 took it; [`unusable_secret`] makes that the internal
+    /// error. Not a panic, which ends the request's task, and not a 401, which
+    /// blames the caller. Seen red against `.expect` on either key and against
+    /// the decoding key's refusal mapped to `Unauthorized`.
+    #[test]
+    fn an_unusable_secret_is_the_internal_error_and_not_a_panic() {
+        let (token, _, _) = issue();
+
+        assert!(matches!(
+            verify_access_token("", &token),
+            Err(AppError::Internal { .. })
+        ));
+        assert!(matches!(
+            issue_access_token(
+                "",
+                Uuid::now_v7(),
+                Uuid::now_v7(),
+                "user.john",
+                vec![],
+                vec![]
+            ),
+            Err(AppError::Internal { .. })
+        ));
+    }
+
     #[test]
     fn refresh_tokens_are_unique_and_stored_only_as_a_digest() {
         let first = generate_refresh_token();
