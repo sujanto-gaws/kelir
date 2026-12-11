@@ -25,6 +25,10 @@
 //! [`ReadFault`] is that fault, one test per site, each staged by
 //! [`faulted`], and one of the fault itself
 //! (`the_read_fault_fires_on_a_pool_read_and_not_on_a_transactional_one`).
+//! Each is sent with one of the router's connections free, so a transaction
+//! that takes the pool, or an audit moved into one, fails it too
+//! (`a_numbering_rule_set_takes_one_connection_at_a_time` does the same for
+//! the set).
 //!
 //! [#785]: https://github.com/sujanto-gaws/kelir/issues/785
 //! [#787]: https://github.com/sujanto-gaws/kelir/issues/787
@@ -811,6 +815,46 @@ async fn a_numbering_rule_set_a_clear_follows_answers_and_audits() {
     assert!(cleared, "the clear did not reach the rule the set wrote");
 }
 
+/// **A numbering rule set takes one connection at a time** (#794 AC7 and AC8).
+///
+/// The race above proves the read moved into the transaction; it does not
+/// prove the audit stayed out of it. An audit written before the commit needs
+/// a second connection while the transaction holds the first: with one free it
+/// waits out the acquire timeout, `record_or_warn` logs the loss, and the set
+/// answers 200 with no `Set` row.
+#[tokio::test]
+async fn a_numbering_rule_set_takes_one_connection_at_a_time() {
+    let (app, token) = staged().await;
+    let type_id = document_type(&app, &token, "numbering_one_connection").await;
+
+    let set = one_connection_free(
+        &app,
+        app.put(
+            &format!("/api/v1/document-types/{type_id}/numbering-rule"),
+            Some(&token),
+            json!({ "ruleTemplate": "ONE-{year}-{sequence}", "sequenceScope": "YEAR", "nextSequence": 3 }),
+        ),
+    )
+    .await;
+
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events
+         WHERE object_id = $1 AND event_type = 'DocumentTypeNumberingRule.Set'",
+    )
+    .bind(type_id)
+    .fetch_one(&app.pool)
+    .await
+    .expect("count the audit rows");
+
+    assert_eq!(
+        (set.status, audited),
+        (StatusCode::OK, 1),
+        "(status, Set rows) with one connection free: {}",
+        set.body
+    );
+    assert_eq!(set.body["data"]["nextSequence"], 3, "{}", set.body);
+}
+
 // ---------------------------------------------------------------------------
 // Creates and task actions, under a read fault (#794, #1061)
 // ---------------------------------------------------------------------------
@@ -828,18 +872,26 @@ struct Faulted<'a> {
     event: &'a str,
 }
 
-/// Arms a [`ReadFault`] on `case`'s row, sends `write`, and asserts what it is
-/// for: the write answered `case.status` with what it wrote, the row is stored
-/// once, and one audit row of `case.event` names it.
+/// Arms a [`ReadFault`] on `case`'s row, sends `write` with one of the
+/// router's connections free, and asserts what it is for: the write answered
+/// `case.status` with what it wrote, the row is stored once, and one audit row
+/// of `case.event` names it. Returns the answer, for a test with more to ask.
 ///
 /// The three are asserted together, so that a red run says all three: on the
 /// code #794 and #1061 fixed, `(500, 1, 0)`.
-async fn faulted<W>(app: &TestApp, case: Faulted<'_>, write: W)
+///
+/// **One connection free, because the fix moved reads into transactions**, and
+/// §2.5 asks that nothing between `begin()` and `commit()` take the pool. A
+/// transaction opened before a pool check (`create_delegation`'s, #1061 AC5) or
+/// an audit moved into one (ADR-0052 §2) needs a second connection there: the
+/// write then waits out the acquire timeout and answers 500 with nothing
+/// stored, or answers with no audit row. With the pool to spare, both pass.
+async fn faulted<W>(app: &TestApp, case: Faulted<'_>, write: W) -> common::TestResponse
 where
     W: Future<Output = common::TestResponse>,
 {
     let fault = ReadFault::arm(app, case.table, &case.predicate).await;
-    let response = write.await;
+    let response = one_connection_free(app, write).await;
     fault.disarm(app).await;
 
     let stored: Vec<Uuid> = sqlx::query_scalar(&format!(
@@ -883,6 +935,30 @@ where
         "{}",
         response.body
     );
+
+    response
+}
+
+/// Sends `write` while every connection of the router's pool but one is held,
+/// as `master_data_party_roles`' `assigning_a_role_takes_one_connection_at_a_time`
+/// does (#118).
+async fn one_connection_free<W>(app: &TestApp, write: W) -> common::TestResponse
+where
+    W: Future<Output = common::TestResponse>,
+{
+    let mut held = Vec::new();
+    for _ in 1..common::TEST_POOL_MAX_CONNECTIONS {
+        held.push(
+            app.serving_pool
+                .acquire()
+                .await
+                .expect("the router's pool has a connection to hold"),
+        );
+    }
+
+    let response = write.await;
+    drop(held);
+    response
 }
 
 #[tokio::test]
@@ -1032,7 +1108,7 @@ async fn a_facility_created_answers_and_audits_past_a_read_fault() {
 
     let (app, token) = staged().await;
 
-    faulted(
+    let created = faulted(
         &app,
         Faulted {
             table: "mdm_facilities",
@@ -1048,6 +1124,27 @@ async fn a_facility_created_answers_and_audits_past_a_read_fault() {
         ),
     )
     .await;
+
+    // The audit row's values come from the read too (#1061 AC1), so it holds
+    // the name as stored, trimmed, and not as the request sent it.
+    assert_eq!(
+        audited(&app, &created, "Facility.Created", "name").await,
+        json!("North warehouse")
+    );
+}
+
+/// The value at `key` in the `new_value_json` of the one `event` row naming
+/// the row `response` answered with.
+async fn audited(app: &TestApp, response: &common::TestResponse, event: &str, key: &str) -> Value {
+    sqlx::query_scalar(
+        "SELECT new_value_json -> $3 FROM audit_events WHERE object_id = $1 AND event_type = $2",
+    )
+    .bind(id_of(response))
+    .bind(event)
+    .bind(key)
+    .fetch_one(&app.pool)
+    .await
+    .expect("the audit row's value")
 }
 
 #[tokio::test]
@@ -1074,14 +1171,16 @@ async fn a_department_created_answers_and_audits_past_a_read_fault() {
     .await;
 }
 
-/// The list is read after its columns are written, so the answer carries them.
+/// The list is read after its columns and its filters are written, so the
+/// answer carries both. Filters are written last: a read between the two
+/// answered no filters, and no other test reads a create's own answer for them.
 #[tokio::test]
 async fn a_list_created_answers_and_audits_past_a_read_fault() {
     const KEY: &str = "list-fault";
 
     let (app, token) = staged().await;
 
-    faulted(
+    let created = faulted(
         &app,
         Faulted {
             table: "rad_lists",
@@ -1099,10 +1198,20 @@ async fn a_list_created_answers_and_audits_past_a_read_fault() {
                 "columns": [
                     {"columnKey": "document_number", "label": "Number", "dataType": "STRING"}
                 ],
+                "filters": [
+                    {"filterKey": "status", "label": "Status", "filterType": "ENUM"}
+                ],
             }),
         ),
     )
     .await;
+
+    assert_eq!(
+        created.body.pointer("/data/filters/0/filterKey"),
+        Some(&json!("status")),
+        "the list was read back before its filters were written: {}",
+        created.body
+    );
 }
 
 #[tokio::test]
