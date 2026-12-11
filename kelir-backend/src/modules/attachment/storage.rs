@@ -37,7 +37,7 @@ use axum::body::Bytes;
 use futures_util::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey};
 use object_store::path::Path as ObjectPath;
-use object_store::{ClientOptions, MultipartUpload, ObjectStore, PutPayload};
+use object_store::{ClientOptions, MultipartUpload, ObjectStore, ObjectStoreExt, PutPayload};
 
 use crate::config::AppConfig;
 use crate::error::AppError;
@@ -242,8 +242,8 @@ impl ObjectStorage {
         // without a key refuse the write, so an upload fails where somebody
         // sees it rather than landing in plaintext. Set on the store, so it
         // covers `PutObject`, `CreateMultipartUpload` and `CopyObject` alike.
-        // `S3EncryptionConfigKey` is not exported by `object_store` 0.12, so
-        // the key is named by its string.
+        // `S3EncryptionConfigKey` is not exported by `object_store` 0.12 or
+        // 0.14, so the key is named by its string.
         let built = "aws_server_side_encryption"
             .parse::<AmazonS3ConfigKey>()
             .and_then(|server_side_encryption| {
@@ -274,6 +274,8 @@ impl ObjectStorage {
 
     fn builder(config: &AppConfig) -> AmazonS3Builder {
         // The client options first: they replace what `with_allow_http` sets.
+        // Its `reqwest` 0.13 names `aws_lc_rs` when no rustls provider is
+        // installed; `crate::rustls_providers` holds that it still does.
         AmazonS3Builder::new()
             .with_client_options(ClientOptions::new().with_timeout(STORE_REQUEST_TIMEOUT))
             .with_endpoint(&config.storage_endpoint)
@@ -488,8 +490,8 @@ mod tests {
 
     use super::*;
     use object_store::{
-        Attributes, ClientConfigKey, GetOptions, GetResult, GetResultPayload, ListResult,
-        ObjectMeta, PutMultipartOptions, PutOptions, PutResult, UploadPart,
+        Attributes, ClientConfigKey, CopyOptions, GetOptions, GetResult, GetResultPayload,
+        ListResult, ObjectMeta, PutMultipartOptions, PutOptions, PutResult, UploadPart,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -600,11 +602,15 @@ mod tests {
                 },
                 range: 0..1,
                 attributes: Attributes::default(),
+                extensions: Default::default(),
             })
         }
 
-        async fn delete(&self, _: &ObjectPath) -> object_store::Result<()> {
-            Ok(())
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, object_store::Result<ObjectPath>>,
+        ) -> BoxStream<'static, object_store::Result<ObjectPath>> {
+            locations
         }
 
         fn list(
@@ -621,14 +627,11 @@ mod tests {
             std::future::pending().await
         }
 
-        async fn copy(&self, _: &ObjectPath, _: &ObjectPath) -> object_store::Result<()> {
-            Ok(())
-        }
-
-        async fn copy_if_not_exists(
+        async fn copy_opts(
             &self,
             _: &ObjectPath,
             _: &ObjectPath,
+            _: CopyOptions,
         ) -> object_store::Result<()> {
             Ok(())
         }
@@ -723,8 +726,15 @@ mod tests {
 
     /// What `get` makes of a store that answers `status`.
     async fn opened_against(status: &str) -> Result<StoredObject, AppError> {
+        opened_against_with(status, "").await
+    }
+
+    /// What `get` makes of a store that answers `status` with an XML `body`.
+    async fn opened_against_with(status: &str, body: &str) -> Result<StoredObject, AppError> {
         let (endpoint, served) = one_request(format!(
-            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
         ))
         .await;
 
@@ -767,6 +777,96 @@ mod tests {
             "a refused credential: {:?}",
             refused.err()
         );
+    }
+
+    /// **A 404 is the file's *not found* whatever its body names** (#835 AC6,
+    /// [#1114]): a missing key and a missing bucket answer alike, as they did
+    /// under `object_store` 0.12. Telling them apart is the product owner's call.
+    ///
+    /// [#1114]: https://github.com/sujanto-gaws/kelir/issues/1114
+    #[tokio::test]
+    async fn a_404_naming_the_key_or_the_bucket_is_the_same_not_found() {
+        for code in ["NoSuchKey", "NoSuchBucket"] {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code>\
+                 <Message>gone</Message></Error>"
+            );
+            let opened = opened_against_with("404 Not Found", &body).await;
+
+            assert!(
+                matches!(
+                    opened,
+                    Err(AppError::NotFound {
+                        resource: "Attachment file"
+                    })
+                ),
+                "a 404 with {code}: {:?}",
+                opened.err()
+            );
+        }
+    }
+
+    /// The request line `call` sends for `reference`, lower-cased.
+    async fn request_line(
+        reply: &str,
+        call: impl FnOnce(ObjectStorage) -> std::pin::Pin<Box<dyn Future<Output = ()>>>,
+    ) -> String {
+        let (endpoint, served) = one_request(reply.to_owned()).await;
+
+        let mut config = AppConfig::test_default();
+        config.storage_endpoint = endpoint;
+        call(ObjectStorage::from_config(&config)).await;
+
+        let head = served.await.expect("the request was served");
+
+        head.lines().next().expect("a request line").to_owned()
+    }
+
+    /// **An object stored before an `object_store` upgrade is found after it**
+    /// by the same `storage_reference` (#835 AC6): the key a name becomes, and
+    /// the URL that key is sent as, are pinned as `object_store` 0.12.5 sent
+    /// them, for a name with a space, `%`, `#`, `+` and non-ASCII letters.
+    #[tokio::test]
+    async fn an_awkward_file_name_is_stored_and_read_under_the_key_it_always_was() {
+        const REFERENCE: &str = "tenants/t/documents/d/attachments/a/Q 3 100% #2+fin é漢.pdf";
+        // The key: `%`, `#` and every non-ASCII byte percent-encoded once.
+        const KEY: &str =
+            "tenants/t/documents/d/attachments/a/Q 3 100%25 %232+fin %C3%A9%E6%BC%A2.pdf";
+        // On the wire, that key URL-encoded again; lower-cased by `one_request`.
+        const SENT: &str = "/kelir/tenants/t/documents/d/attachments/a/\
+            q%203%20100%2525%20%25232%2bfin%20%25c3%25a9%25e6%25bc%25a2.pdf";
+
+        assert_eq!(ObjectPath::from(REFERENCE).as_ref(), KEY);
+
+        let put = request_line(
+            "HTTP/1.1 200 OK\r\nETag: \"e\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            |store| {
+                Box::pin(async move {
+                    store
+                        .put(REFERENCE, Bytes::from_static(b"%PDF"))
+                        .await
+                        .expect("the scripted store accepts the write");
+                })
+            },
+        )
+        .await;
+
+        let get = request_line(
+            "HTTP/1.1 200 OK\r\nETag: \"e\"\r\nLast-Modified: Thu, 10 Dec 2026 00:00:00 GMT\r\n\
+             Content-Length: 4\r\nConnection: close\r\n\r\n%PDF",
+            |store| {
+                Box::pin(async move {
+                    store
+                        .get(REFERENCE)
+                        .await
+                        .expect("the scripted store serves the read");
+                })
+            },
+        )
+        .await;
+
+        assert_eq!(put, format!("put {SENT} http/1.1"));
+        assert_eq!(get, format!("get {SENT} http/1.1"));
     }
 
     fn asks_for_sse_s3(head: &str) -> bool {

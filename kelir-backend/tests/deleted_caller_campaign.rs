@@ -250,7 +250,7 @@ fn signed(claims: &Value) -> String {
     encode(
         &Header::new(Algorithm::HS256),
         claims,
-        &EncodingKey::from_secret(common::JWT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(common::JWT_SECRET.as_bytes()).expect("a key"),
     )
     .expect("claims sign")
 }
@@ -274,7 +274,7 @@ fn minted(sub: Uuid, tenant_id: Uuid) -> String {
 fn expiring_at(access: &str, exp: i64) -> String {
     let mut claims = decode::<Value>(
         access,
-        &DecodingKey::from_secret(common::JWT_SECRET.as_bytes()),
+        &DecodingKey::from_secret(common::JWT_SECRET.as_bytes()).expect("a key"),
         &Validation::new(Algorithm::HS256),
     )
     .expect("the application's own token verifies under the test secret")

@@ -215,6 +215,7 @@ pub fn connect_options(
         // Statement logging at debug would echo parameter values, which can
         // include personal data (coding standard §2.7).
         .log_statements(tracing::log::LevelFilter::Trace)
+        // sqlx names its rustls provider by its own feature (`crate::rustls_providers`).
         .ssl_mode(mode);
 
     if matches!(setting, Some(PgSslMode::VerifyFull)) && tls.ssl_root_cert.is_none() {

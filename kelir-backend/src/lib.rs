@@ -25,3 +25,6 @@ pub mod router;
 pub mod server;
 pub mod state;
 pub mod utils;
+
+#[cfg(test)]
+mod rustls_providers;
