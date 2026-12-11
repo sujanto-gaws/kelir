@@ -112,8 +112,14 @@ pub async fn create_delegation(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened after
+    // the pool reads above, so the request holds one connection at a time
+    // (§2.5). The insert committed on the pool, and a fault on the read after it
+    // answered 500 for an open window with no audit row (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_delegation(
-        &state.pool,
+        &mut *transaction,
         &repo::NewDelegation {
             id,
             tenant_id,
@@ -129,7 +135,13 @@ pub async fn create_delegation(
     .await
     .map_err(constraint_to_refusal)?;
 
-    let created = load(state, tenant_id, id).await?;
+    let created = repo::find_delegation(&mut *transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::Internal {
+            source: anyhow::anyhow!("delegation {id} vanished after it was written"),
+        })?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -212,14 +224,6 @@ pub async fn end_delegation(
     .await;
 
     Ok(())
-}
-
-async fn load(state: &AppState, tenant_id: Uuid, id: Uuid) -> Result<Delegation, AppError> {
-    repo::find_delegation(&state.pool, tenant_id, id)
-        .await?
-        .ok_or_else(|| AppError::Internal {
-            source: anyhow::anyhow!("delegation {id} vanished after it was written"),
-        })
 }
 
 /// Turns `0002`'s two check constraints into the refusals they were written to

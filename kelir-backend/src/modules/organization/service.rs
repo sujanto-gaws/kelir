@@ -416,6 +416,16 @@ pub async fn create_tenant(
     )
     .await?;
 
+    // Read back before the commit and after the administrator it counts, so
+    // `userCount` is 1 (#794). Read on the pool after the commit, a fault on
+    // that second statement answered 500 for a tenant that was created.
+    let created = repository::find(&mut *transaction, id)
+        .await?
+        .map(|record| view(record, administering.id))
+        .ok_or_else(|| AppError::Internal {
+            source: anyhow::anyhow!("tenant {id} vanished between writing and reading it"),
+        })?;
+
     transaction.commit().await?;
 
     // Recorded against the administering tenant, not the new one: audit answers
@@ -450,7 +460,7 @@ pub async fn create_tenant(
         "created a tenant and its first administrator"
     );
 
-    get_tenant_unchecked(state, id, administering.id).await
+    Ok(created)
 }
 
 pub async fn update_tenant(
@@ -600,22 +610,6 @@ pub async fn delete_tenant(
     .await;
 
     Ok(())
-}
-
-/// Re-reads a tenant after a write. The permission check has already happened;
-/// a row that has just been written and cannot be read back is a fault, not a
-/// 404.
-async fn get_tenant_unchecked(
-    state: &AppState,
-    id: Uuid,
-    administering_id: Uuid,
-) -> Result<TenantView, AppError> {
-    repository::find(&state.pool, id)
-        .await?
-        .map(|record| view(record, administering_id))
-        .ok_or_else(|| AppError::Internal {
-            source: anyhow::anyhow!("tenant {id} vanished between writing and reading it"),
-        })
 }
 
 /// A duplicate `tenant_code` is a conflict, not a server error.

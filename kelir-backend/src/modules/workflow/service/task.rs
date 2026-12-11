@@ -258,9 +258,9 @@ pub async fn claim_task(
     )
     .await?;
 
-    transaction.commit().await?;
+    let claimed = load(&mut transaction, tenant_id, id).await?;
 
-    let claimed = load(state, tenant_id, id).await?;
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -432,9 +432,9 @@ pub async fn delegate(
     )
     .await?;
 
-    transaction.commit().await?;
+    let delegated = load(&mut transaction, tenant_id, id).await?;
 
-    let delegated = load(state, tenant_id, id).await?;
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -602,9 +602,9 @@ pub async fn reassign(
     )
     .await?;
 
-    transaction.commit().await?;
+    let reassigned = load(&mut transaction, tenant_id, id).await?;
 
-    let reassigned = load(state, tenant_id, id).await?;
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -1266,8 +1266,16 @@ fn variable_context(variables: &[super::super::domain::WorkflowVariable]) -> ser
     serde_json::Value::Object(object)
 }
 
-async fn load(state: &AppState, tenant_id: Uuid, id: Uuid) -> Result<WorkflowTask, AppError> {
-    repo::find_task(&state.pool, tenant_id, id)
+/// A task just written, read on the writer's transaction before it commits,
+/// for the answer and the audit row (#1061). Read on the pool after the
+/// commit, a fault on that second statement answered 500 for a claim, a
+/// hand-off or a reassignment that had committed, with no audit row.
+async fn load(
+    connection: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<WorkflowTask, AppError> {
+    repo::find_task(connection, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("task {id} vanished after it was written"),

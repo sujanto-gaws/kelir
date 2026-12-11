@@ -154,13 +154,14 @@ pub async fn create_facility(
     .await
     .map_err(duplicate_facility_to_conflict)?;
 
-    transaction.commit().await?;
-
     // Read back before the record is written, so the record says what the row
     // holds rather than what the request asked for (#135). The two differ even
     // on a create: a name is trimmed on the way in, and a reference is stored
-    // against the code the resolver found.
-    let created = load(&state.pool, tenant_id, id).await?;
+    // against the code the resolver found. Read before the commit, too: on
+    // the pool after it, a fault answered 500 for a stored facility (#1061).
+    let created = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

@@ -112,12 +112,12 @@ pub async fn create_department(
     .await
     .map_err(duplicate_to_conflict)?;
 
-    transaction.commit().await?;
-
     // Read back before the record is written (#135): the code is trimmed on the
     // way in, and the references are stored against the codes the resolver
-    // found.
-    let created = load(&state.pool, tenant_id, id).await?;
+    // found. Read before the commit, too (#1061).
+    let created = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

@@ -101,11 +101,12 @@ pub async fn create_list(
     repo::replace_columns(&mut transaction, tenant_id, id, &request.columns, actor).await?;
     repo::replace_filters(&mut transaction, tenant_id, id, &request.filters, actor).await?;
 
-    transaction.commit().await?;
-
     // Read back before the record is written (#135): keys and labels are
-    // trimmed on the way in, and the stored order is the array's.
-    let created = load(state, tenant_id, id).await?;
+    // trimmed on the way in, and the stored order is the array's. Read before
+    // the commit, after the columns and filters it answers with (#1061).
+    let created = load_in(&mut transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -276,11 +277,8 @@ fn duplicate_to_conflict(error: sqlx::Error) -> AppError {
     }
 }
 
-async fn load(state: &AppState, tenant_id: Uuid, id: Uuid) -> Result<ListDefinition, AppError> {
-    load_in(&mut *state.pool.acquire().await?, tenant_id, id).await
-}
-
-/// [`load`] on the caller's transaction, before it commits (#787).
+/// A list just written, read on the writer's transaction before it commits
+/// (#787, #1061).
 async fn load_in(
     connection: &mut PgConnection,
     tenant_id: Uuid,

@@ -191,9 +191,9 @@ pub async fn furthest_key<'e, E: PgExecutor<'e>>(
 
 /// The gap policy of a type's active rule, on an executor the caller supplies.
 ///
-/// **[`find_rule`] cannot serve this, and the difference is a connection.** That
-/// function joins the furthest bucket and takes `E: PgExecutor + Copy`, which a
-/// `&mut PgConnection` is not — so [`super::numbering_service::allocate`] read
+/// **[`find_rule`] could not serve this, and the difference was a connection.**
+/// That function joins the furthest bucket and took `E: PgExecutor + Copy` until
+/// #794, which a `&mut PgConnection` is not — so [`super::numbering_service::allocate`] read
 /// the policy from the *pool* while its caller already held a transaction. Under
 /// concurrency that is two connections per submit, and Sprint 9's submit path
 /// exhausted a five-connection pool at twenty-four concurrent callers: every
@@ -234,7 +234,7 @@ pub async fn gap_policy<'e, E: PgExecutor<'e>>(
 /// bucket the sequence is in and the number the next document takes — so the
 /// published shape is unchanged by `0020`. What changed is where they are read
 /// from, and that a type may now have more of them than the response shows.
-pub async fn find_rule<'e, E: PgExecutor<'e> + Copy>(
+pub async fn find_rule<'e, E: PgExecutor<'e>>(
     executor: E,
     tenant_id: Uuid,
     document_type_id: Uuid,

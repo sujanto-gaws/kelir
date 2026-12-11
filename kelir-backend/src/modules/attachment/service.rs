@@ -353,13 +353,14 @@ pub async fn upload(
     )
     .await?;
 
-    transaction.commit().await?;
-
-    let stored = repo::find_attachment(&state.pool, tenant_id, id)
+    // Read back before the commit, for `add_comment`'s reason (#794).
+    let stored = repo::find_attachment(&mut *transaction, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("attachment {id} vanished after it was written"),
         })?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -766,13 +767,14 @@ pub async fn add_reference(
     )
     .await?;
 
-    transaction.commit().await?;
-
-    let stored = repo::find_reference(&state.pool, tenant_id, id)
+    // Read back before the commit, for `add_comment`'s reason (#794).
+    let stored = repo::find_reference(&mut *transaction, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("reference {id} vanished after it was written"),
         })?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

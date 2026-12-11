@@ -81,8 +81,10 @@
 //! their own transaction left it. Read after the commit, a delete waiting on
 //! the row's lock could remove it first, and the request answered 500 for a
 //! change that had committed, with no audit row. A create and a new revision
-//! read back on the pool: their id is new, and nobody else can name it until
-//! the request answers.
+//! still read back on the pool after the commit, which Coding Standard §2.5
+//! now forbids for a create too (#794): a fault on that read still answers
+//! 500 for a committed change. They were not among #794's sites, and #1061
+//! carries them to batch B6.
 //!
 //! That is what keeps them out of a cycle with the paths that take a revision
 //! later. A submit holds its document and the document's type when
