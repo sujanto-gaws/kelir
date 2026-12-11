@@ -144,10 +144,11 @@ pub async fn create_type(
 
     repo::replace_workflows(&mut transaction, tenant_id, id, &request.workflows, actor).await?;
 
-    transaction.commit().await?;
+    // Read back before the record is written (#135), and before the commit,
+    // after the bindings it answers with (#794).
+    let created = load_in(&mut transaction, tenant_id, id).await?;
 
-    // Read back before the record is written (#135).
-    let created = load(state, tenant_id, id).await?;
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -640,11 +641,8 @@ fn insert_error(error: sqlx::Error) -> AppError {
     }
 }
 
-async fn load(state: &AppState, tenant_id: Uuid, id: Uuid) -> Result<DocumentType, AppError> {
-    load_in(&mut *state.pool.acquire().await?, tenant_id, id).await
-}
-
-/// [`load`] on the caller's transaction, before it commits (#787).
+/// A type just written, read on the writer's transaction before it commits
+/// (#787, #794).
 async fn load_in(
     connection: &mut PgConnection,
     tenant_id: Uuid,

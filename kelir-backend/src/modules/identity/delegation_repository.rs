@@ -138,9 +138,9 @@ pub async fn count_delegations(pool: &PgPool, tenant_id: Uuid) -> Result<i64, sq
     .await
 }
 
-/// One window by id.
+/// One window by id, on the pool or on the transaction that wrote it (#1061).
 pub async fn find_delegation(
-    pool: &PgPool,
+    executor: impl PgExecutor<'_>,
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<Option<Delegation>, sqlx::Error> {
@@ -162,7 +162,7 @@ pub async fn find_delegation(
         tenant_id,
         id
     )
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
 
     Ok(row.map(|row| Delegation {

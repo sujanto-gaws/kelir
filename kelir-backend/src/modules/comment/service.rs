@@ -142,13 +142,16 @@ pub async fn add_comment(
     )
     .await?;
 
-    transaction.commit().await?;
-
-    let stored = repo::find_comment(&state.pool, tenant_id, id)
+    // Read back before the commit (#794). On the pool after it, a fault on
+    // that second statement answered 500 for a comment that was stored, with
+    // no audit row.
+    let stored = repo::find_comment(&mut *transaction, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("comment {id} vanished after it was written"),
         })?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

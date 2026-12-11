@@ -9,8 +9,15 @@
 //! reads back inside its transaction, before its commit, is not stopped, and
 //! answers what it wrote.
 //!
+//! A create has no such race, since nobody can name its id until it answers,
+//! but it had the same gap ([#794], [#1061]): a fault on the read after the
+//! commit answered 500 for a row that was stored, with no audit row.
+//! [`ReadFault`] is that fault.
+//!
 //! [#785]: https://github.com/sujanto-gaws/kelir/issues/785
 //! [#787]: https://github.com/sujanto-gaws/kelir/issues/787
+//! [#794]: https://github.com/sujanto-gaws/kelir/issues/794
+//! [#1061]: https://github.com/sujanto-gaws/kelir/issues/1061
 
 use std::future::Future;
 use std::time::Duration;
@@ -148,6 +155,77 @@ impl ReadGate {
             .close()
             .await
             .expect("close the read gate's connection");
+    }
+}
+
+/// The message a faulted read raises, so a test can tell it from any other.
+pub const READ_FAULT: &str = "read fault: a plain read after the commit";
+
+/// A fault on the plain reads of one table's rows that `predicate` matches.
+///
+/// **A read a request runs on the pool after its commit raises**, and a read
+/// inside the transaction that wrote the row passes. The test for "raises" is
+/// [`ReadGate`]'s for "stops": a `SELECT` with no transaction id that takes no
+/// row lock, of a row `predicate` matches. A statement in a transaction that
+/// has written a row has an id, so a read back before the commit is not
+/// faulted; an `INSERT` or `UPDATE` through the view is not a `SELECT`.
+///
+/// The table is renamed `<table>_stored` and a view of its name put in its
+/// place, as [`ReadGate`] does, for its reason. [`Self::disarm`] puts the
+/// table back, so a test reads what was stored by the table's own name.
+pub struct ReadFault {
+    table: String,
+}
+
+impl ReadFault {
+    /// Arms the fault on `table`. `predicate` is SQL over `r`, the stored row,
+    /// such as `r.body = 'Written'`.
+    pub async fn arm(app: &TestApp, table: &str, predicate: &str) -> Self {
+        let stored = format!("{table}_stored");
+
+        for statement in [
+            format!("ALTER TABLE {table} RENAME TO {stored}"),
+            format!(
+                "CREATE FUNCTION test_read_fault(r {stored})
+                 RETURNS boolean LANGUAGE plpgsql AS $$
+                 BEGIN
+                     IF ({predicate})
+                        AND txid_current_if_assigned() IS NULL
+                        AND current_query() ~* '^\\s*SELECT\\M'
+                        AND current_query()
+                            !~* '\\mFOR\\s+(NO\\s+KEY\\s+UPDATE|UPDATE|KEY\\s+SHARE|SHARE)\\M' THEN
+                         RAISE EXCEPTION '{READ_FAULT} of %', r.id;
+                     END IF;
+                     RETURN true;
+                 END
+                 $$"
+            ),
+            format!("CREATE VIEW {table} AS SELECT * FROM {stored} s WHERE test_read_fault(s)"),
+        ] {
+            sqlx::query(&statement)
+                .execute(&app.pool)
+                .await
+                .unwrap_or_else(|error| panic!("the read fault: {error}\n{statement}"));
+        }
+
+        ReadFault {
+            table: table.to_owned(),
+        }
+    }
+
+    /// Drops the view and its function and gives the table its name back.
+    pub async fn disarm(self, app: &TestApp) {
+        let table = self.table;
+        for statement in [
+            format!("DROP VIEW {table}"),
+            "DROP FUNCTION test_read_fault".to_owned(),
+            format!("ALTER TABLE {table}_stored RENAME TO {table}"),
+        ] {
+            sqlx::query(&statement)
+                .execute(&app.pool)
+                .await
+                .unwrap_or_else(|error| panic!("disarm the read fault: {error}\n{statement}"));
+        }
     }
 }
 

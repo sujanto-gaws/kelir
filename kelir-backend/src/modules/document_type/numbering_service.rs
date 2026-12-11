@@ -119,13 +119,17 @@ pub async fn set_rule(
         .await?;
     }
 
-    transaction.commit().await?;
-
-    let after = repo::find_rule(&state.pool, tenant_id, document_type_id)
+    // Read back inside the transaction, after the seed (#794). Read before it,
+    // `nextSequence` is the bucket as it was; read on the pool after the
+    // commit, a clear landing between the two leaves nothing to read, and a
+    // rule that was set answers 500 with no audit row.
+    let after = repo::find_rule(&mut *transaction, tenant_id, document_type_id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("numbering rule vanished after it was written"),
         })?;
+
+    transaction.commit().await?;
 
     let mut changes = ChangeSet::new();
     changes.field(

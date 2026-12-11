@@ -35,7 +35,11 @@
 //! 6. Allocate the number, if a gapless rule left it to be taken here.
 //! 7. Write the number, the status, `submitted_at` and the **server's** payload.
 //! 8. Append the history row.
-//! 9. Commit, then audit as a submit carrying the number.
+//! 9. Commit, then audit as a submit carrying the number. **The document is
+//!    still read back on the pool between the two**, which Coding Standard
+//!    §2.5 forbids: a fault on that read answers 500 for a submit that
+//!    committed, with no audit row. It stays until batch B6 moves it into the
+//!    transaction ([#1061](https://github.com/sujanto-gaws/kelir/issues/1061)).
 //!
 //! **On a gapless rule the re-evaluation precedes the allocation, and that is
 //! the whole item.** Numbering first burns a number on every refused

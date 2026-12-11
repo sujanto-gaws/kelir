@@ -25,6 +25,22 @@ a major version (release process §1).
   unchanged; the remedy is a new revision. Nothing is migrated (Validation
   Rule Registry 1.9.0, JFSS erratum E-9).
 
+- **A write that committed answers what it wrote and audits it, though its
+  read back fails** ([#794](https://github.com/sujanto-gaws/kelir/issues/794),
+  [#1061](https://github.com/sujanto-gaws/kelir/issues/1061), in part).
+  Setting a numbering rule, adding a comment or a reference, uploading an
+  attachment, creating a document type, tenant, facility, department or list,
+  opening a delegation window, and claiming, handing over or reassigning a
+  task each committed and then read its row back on the pool, for the answer
+  and the audit row. A clear landing between the two (for a numbering rule),
+  or any fault on that read, answered 500 for a change that had committed,
+  and wrote no audit row, or for a tenant wrote one and still answered 500.
+  Each now reads back inside its transaction, before the commit; opening a
+  delegation window, whose insert committed on its own, is now one
+  transaction. Shapes, statuses, refusals and audit events are unchanged.
+  Submitting a document and creating one still read back after the commit,
+  and #1061 stays open for them.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
