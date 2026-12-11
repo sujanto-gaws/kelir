@@ -210,10 +210,16 @@ watch(
             data-testid="notification-open"
             @click="open(item)"
           >
-            <p class="text-sm font-medium" data-testid="notification-title">
+            <!-- **The whole title and body, broken where they must be**
+                 (#1028). A task's name is the title and opens the body, and one
+                 unbroken name pushed the page past a tablet's width. -->
+            <p class="text-sm font-medium wrap-anywhere" data-testid="notification-title">
               {{ item.title }}
             </p>
-            <p class="mt-1 text-sm text-muted-foreground" data-testid="notification-body">
+            <p
+              class="mt-1 text-sm text-muted-foreground wrap-anywhere"
+              data-testid="notification-body"
+            >
               {{ item.body }}
             </p>
             <p class="mt-1 text-xs text-muted-foreground">

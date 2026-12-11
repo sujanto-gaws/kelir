@@ -211,7 +211,12 @@ watch(
             <TableHead>Whose</TableHead>
             <TableHead>Due</TableHead>
             <TableHead>{{ showingCompleted ? 'Decision' : 'Status' }}</TableHead>
-            <TableHead class="sr-only">Open</TableHead>
+            <!-- **Hidden inside a cell that holds it** (#1028). An `sr-only`
+                 header is absolutely placed, and with nothing positioned above
+                 it, it escaped the table's scroll container: a table wider than
+                 the page scrolled inside its wrapper, and this one header
+                 widened the page as well. -->
+            <TableHead class="relative"><span class="sr-only">Open</span></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

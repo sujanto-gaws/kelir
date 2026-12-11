@@ -146,6 +146,42 @@ a major version (release process §1).
   re-ruling of 2026-12-09. **The caller is still not recorded**, as ruled: no
   migration, no new audit event, and the exemption itself is unchanged.
 
+- **The workflow graph's timing test is skipped outside Chromium**
+  ([#1033](https://github.com/sujanto-gaws/kelir/issues/1033), NFR-CMP-001).
+  `build-a-workflow.spec.ts`'s ceiling test counts DOM nodes over CDP, which
+  Firefox does not have, so under `KELIR_E2E_FIREFOX_ALL=1` it failed with
+  `CDP session is only available in Chromium`. It now skips itself when
+  `browserName` is not `chromium`, with a reason naming CDP and #1033. The key
+  is the engine, so the `chrome` and `edge` projects still run it. Its limits
+  stay a Chromium measurement (#772, #800), and its body is unchanged.
+
+- **The two tampered-request browser tests pass in Firefox**
+  ([#1031](https://github.com/sujanto-gaws/kelir/issues/1031), NFR-CMP-001).
+  `a-form-is-submitted.spec.ts` and `build-a-nested-form-with-expressions.spec.ts`
+  rewrite a request in flight with `route.fetch` and read the server's answer.
+  `route.fetch` sends the browser's headers, Firefox advertises `zstd`, the
+  release stack's Caddy answers with it, and Playwright cannot decode it, so
+  both tests failed in Firefox with `SyntaxError … is not valid JSON`. Both
+  now call `e2e/support/intercept.ts`'s `fetchRewritten`, which pins
+  `Accept-Encoding: gzip` and changes nothing else. Caddy keeps `encode zstd
+  gzip`, so what a browser receives is unchanged, and so are the tests'
+  assertions and the bodies they send.
+
+- **The notification centre and the task inbox fit a tablet with a long
+  name in them** ([#1028](https://github.com/sujanto-gaws/kelir/issues/1028),
+  NFR-USE-001). At 768 px a task-assigned notification whose task name is one
+  unbroken 160-character token pushed the notification centre 826 px past the
+  viewport with the sidebar open and 586 px with it closed; its title and body
+  now break with `wrap-anywhere`, and nothing is cut off. My tasks scrolled
+  sideways by 1293 px and 1053 px with the long-titled document in it: the
+  table scrolled inside its own container as it should, and its hidden `Open`
+  column header, absolutely placed with nothing positioned above it, escaped
+  that container and widened the page. The header's text is now hidden inside
+  a cell that holds it. `/documents` was already 0 px both ways, and has a
+  check and no change. `e2e/tests/the-shell-and-a-document-fit-a-tablet.spec.ts`
+  covers the three screens with the sidebar open and closed. What a
+  notification says, and table behaviour, are unchanged.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
