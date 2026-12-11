@@ -904,11 +904,18 @@ fn check_scope(components: &[&Value], path: &str, details: &mut Vec<ValidationDe
 
 /// What a refusal of a computed path says. It names no path: not knowing the
 /// path is the fault. The workflow's sentence, less what only a workflow has.
+///
+/// **It claims no loop** ([#947]), as [`WHOLE_RECORD_MESSAGE`] claims none
+/// (#941, **D-147** A). The same refusal reaches a display's `calculate` and a
+/// layout's `conditional.logic`, which are no node of the graph, so neither the
+/// evaluation order nor a loop runs through them. What is true on every role is
+/// that a publish cannot see what the expression reads.
+///
+/// [#947]: https://github.com/sujanto-gaws/kelir/issues/947
 const COMPUTED_PATH_MESSAGE: &str = "A `var`, `missing` or `missing_some` in this expression \
      works out the path it reads as it runs, or climbs out of its scope to read it, so a publish \
-     cannot see what it reads: the order this form's fields are evaluated in takes no account of \
-     it, and a loop through it goes unseen. Write each path as a string, with any default beside \
-     it; an iterator's body reads only its element (JFSS S12.2).";
+     cannot see what it reads. Write each path as a string, with any default beside it; an \
+     iterator's body reads only its element (JFSS S12.2).";
 
 /// What a refusal of a `calculate` reading the whole record says ([#936],
 /// **D-137 B**). It names no path: there is none, and the fault is the fields
@@ -2416,6 +2423,50 @@ mod tests {
 
         for unwanted in ["secret", "hidden", "JWSS", "context"] {
             assert!(!message.contains(unwanted), "{message}");
+        }
+    }
+
+    /// **#947 criteria 1 and 2.** The message, exactly, on every role and in a
+    /// row template. It claims no loop: a display and a layout are no node of
+    /// the graph, so none can run through them (the ruling #941 made for the
+    /// whole-record message).
+    #[test]
+    fn a_computed_path_refusal_says_what_it_reads_and_claims_no_loop() {
+        let computed = json!({"var": {"var": "which"}});
+        let shown = |mut component: Value| {
+            component["conditional"] = json!({"action": "show", "logic": computed});
+            component
+        };
+        let mut echo = json!({"id": "n", "role": "display", "type": "paragraph"});
+        echo["calculate"] = computed.clone();
+        let panel = json!({
+            "id": "f", "role": "layout", "type": "fieldset", "components": [plain("p")]
+        });
+        let grid = json!({
+            "id": "g", "role": "data", "type": "datagrid", "key": "g", "label": "G",
+            "validation": {"type": "array"}, "components": [field("t", computed.clone())]
+        });
+
+        for (component, path) in [
+            (field("t", computed.clone()), "calculate"),
+            (echo, "calculate"),
+            (shown(panel), "conditional.logic"),
+            (shown(plain("t")), "conditional.logic"),
+            (grid, "components.0.calculate"),
+        ] {
+            let details = computed_path_errors(&definition(vec![component]));
+
+            assert_eq!(details.len(), 1, "{path}: {details:?}");
+            assert_eq!(details[0].path, format!("definition.components.0.{path}"));
+            assert_eq!(
+                details[0].message,
+                "A `var`, `missing` or `missing_some` in this expression works out the path it \
+                 reads as it runs, or climbs out of its scope to read it, so a publish cannot see \
+                 what it reads. Write each path as a string, with any default beside it; an \
+                 iterator's body reads only its element (JFSS S12.2).",
+                "{path}"
+            );
+            assert!(!details[0].message.contains("loop"), "{path}");
         }
     }
 

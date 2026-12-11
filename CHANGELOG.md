@@ -12,6 +12,32 @@ a major version (release process §1).
 
 ### Fixed
 
+- **A form's computed-path refusal no longer claims a loop**
+  ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
+  `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
+  `missing` or `missing_some` said the evaluation order takes no account of
+  the read and a loop through it goes unseen. The same detail reaches a
+  display's `calculate` and a layout's `conditional.logic`, which are no node
+  of the graph, so that was false there. It now says only that a publish
+  cannot see what the expression reads, and what to write instead, on every
+  role, as `[1.0.0]` did for the whole-record message (#941). A client
+  matching the old message must match the new one. The code, rule, path and
+  order of the details are unchanged, and nothing is stored, so there is
+  nothing to migrate.
+
+- **A list column's `dataType`, `format` or `width` over 40 characters is a
+  422, not a 500** ([#972](https://github.com/sujanto-gaws/kelir/issues/972)).
+  Each is `VARCHAR(40)`, and none was checked, so `POST /api/v1/rad/lists` or
+  `PUT /api/v1/rad/lists/{id}` with a 41-character value reached the database
+  and answered 500. It is now 422 `VALIDATION_ERROR` at
+  `columns.<i>.<field>`, `rule: "maxLength"`, `code: "TOO_LONG"`, every
+  offender in one response, and on update the stored columns are left as they
+  were. The count is in characters on the trimmed value, which is now what is
+  stored. A blank value (whitespace, or a code point that shows nothing such
+  as U+200B) is absent, as a menu's `icon` is (#797): it is not checked, is
+  stored NULL and reads back `null`, where it read back as sent. A blank
+  already stored is not rewritten until its list's columns are next replaced.
+
 - **The commit check no longer reads a session line quoted in a longer
   fence as the commit's own**
   ([#973](https://github.com/sujanto-gaws/kelir/issues/973)). CI tooling
