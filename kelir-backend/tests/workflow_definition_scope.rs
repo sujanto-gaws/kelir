@@ -449,6 +449,17 @@ impl Submitted {
         )
     }
 
+    /// The length of the holder's inbox page under `scope`, and its
+    /// `meta.total`.
+    async fn total(&self, scope: &str) -> (usize, Value) {
+        let listed = self.get(&format!("/api/v1/tasks?scope={scope}")).await;
+
+        (
+            listed["data"].as_array().expect("a list").len(),
+            listed["meta"]["total"].clone(),
+        )
+    }
+
     async fn get(&self, uri: &str) -> Value {
         let response = self.app.get(uri, Some(&self.holder)).await;
         assert_eq!(response.status, StatusCode::OK, "{uri}: {}", response.body);
@@ -703,4 +714,110 @@ async fn an_event_on_another_tenants_definition_is_settled_with_nothing_run() {
     .await
     .expect("read the hook log");
     assert_eq!(runs, 0, "an after-hook ran on another tenant's definition");
+}
+
+/// **#918 AC1: the inbox's `meta.total` agrees with its page** for a task on
+/// another tenant's definition, and for a task whose document or instance is
+/// another tenant's. `count_for_caller` is the page's predicate written once
+/// more (`repository/inbox.rs`), and its documentation forbids a total over a
+/// wider rule than the page's.
+///
+/// Found by the `test-engineer` campaign on #918: every withholding test read
+/// the page and the dashboard's `matching`, and none the list's `meta.total`.
+///
+/// **Seen red** on the branch before the ruling: with the document moved away
+/// the page was empty and `meta.total` was 1.
+#[tokio::test]
+async fn the_inbox_total_withholds_what_the_page_withholds() {
+    let s = submitted("wf_scope_total", "PR_SCOPE_TOTAL").await;
+    assert_eq!(s.total("open").await, (1, json!(1)));
+
+    let other = fixtures::create_tenant(&s.app.pool, "SCOPE-TOTAL", "Another").await;
+    for (table, id) in [
+        ("documents", s.document),
+        ("workflow_instances", s.instance),
+    ] {
+        let moved = format!("UPDATE {table} SET tenant_id = $1 WHERE id = $2");
+        for (tenant, expected) in [
+            (other, (0, json!(0))),
+            (fixtures::SYSTEM_TENANT_ID, (1, json!(1))),
+        ] {
+            sqlx::query(&moved)
+                .bind(tenant)
+                .bind(id)
+                .execute(&s.app.pool)
+                .await
+                .expect("move the row");
+            assert_eq!(s.total("open").await, expected, "{table}");
+        }
+    }
+
+    s.pin_to_another_tenant(FOREIGN_KEY).await;
+    for scope in ["open", "all", "overdue"] {
+        assert_eq!(s.total(scope).await, (0, json!(0)), "{scope}");
+    }
+}
+
+/// **#918 AC1, the product owner's ruling of 2026-12-10: the inbox's gates
+/// read the page's tenant predicates.** With the instance pinned to another
+/// tenant's definition, `is_visible_to` (the detail's gate) and
+/// `can_be_decided` (the claim's) answer `false`, and a claim by a holder of
+/// the task's role is refused 422 `ASSIGNMENT_UNRESOLVED`, as a task
+/// nobody can decide is, and the task is left unclaimed. The clause they
+/// splice reads `workflow_transitions` of the caller's tenant only, so a
+/// foreign pin had no decision edge to judge and passed it.
+///
+/// Both are asked directly as well as through the claim, because the detail
+/// read behind `is_visible_to` answers 404 on its own and would hide the gate.
+///
+/// **Seen red** on the branch before the ruling: both answered `true`, and the
+/// claim answered 200 and assigned the task.
+#[tokio::test]
+async fn the_inbox_gates_refuse_a_task_on_another_tenants_definition() {
+    use kelir_backend::modules::workflow::repository::inbox;
+
+    let s = submitted("wf_scope_gates", "PR_SCOPE_GATES").await;
+    let tenant = fixtures::SYSTEM_TENANT_ID;
+    let pool = &s.app.pool;
+    let gates = (
+        inbox::is_visible_to(pool, tenant, s.holder_id, s.task).await,
+        inbox::can_be_decided(pool, tenant, s.task).await,
+    );
+    assert_eq!((gates.0.unwrap(), gates.1.unwrap()), (true, true));
+
+    s.pin_to_another_tenant(FOREIGN_KEY).await;
+    let gates = (
+        inbox::is_visible_to(pool, tenant, s.holder_id, s.task).await,
+        inbox::can_be_decided(pool, tenant, s.task).await,
+    );
+    assert_eq!((gates.0.unwrap(), gates.1.unwrap()), (false, false));
+
+    let claimed = s
+        .app
+        .post(
+            &format!("/api/v1/workflow/tasks/{}/claim", s.task),
+            Some(&s.holder),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        claimed.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a task on another tenant's definition was claimed: {}",
+        claimed.body
+    );
+    assert_eq!(claimed.body["error"]["code"], "VALIDATION_ERROR");
+    assert_eq!(
+        claimed.body["error"]["details"][0]["code"],
+        "ASSIGNMENT_UNRESOLVED"
+    );
+    assert_names_nothing_foreign(&claimed.body);
+
+    let assignee: Option<Uuid> =
+        sqlx::query_scalar("SELECT assignee_user_id FROM workflow_tasks WHERE id = $1")
+            .bind(s.task)
+            .fetch_one(&s.app.pool)
+            .await
+            .expect("read the task");
+    assert_eq!(assignee, None, "the claim assigned the task");
 }

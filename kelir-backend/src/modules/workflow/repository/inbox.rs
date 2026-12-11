@@ -504,7 +504,8 @@ pub struct InboxPage {
 ///
 /// The clause reads `t` (the task), `d` (its document) and `i` (its
 /// instance), so each statement joins `documents d` and
-/// `workflow_instances i`. It read `$2`, the caller, until #761: it judged
+/// `workflow_instances i`, and since #918 `workflow_definitions w`, each in
+/// the task's tenant, so all four agree about a row of another tenant. It read `$2`, the caller, until #761: it judged
 /// only the caller's own claimed tasks, and now it judges every open task,
 /// so it asks nothing about who is looking.
 macro_rules! with_claimed_clause {
@@ -802,7 +803,8 @@ pub async fn count_for_caller(
         r#"
         SELECT count(*)
         FROM workflow_tasks t
-        JOIN documents d ON d.id = t.document_id AND d.deleted_at IS NULL
+        JOIN documents d ON d.id = t.document_id AND d.tenant_id = t.tenant_id
+                        AND d.deleted_at IS NULL
         -- **The join the page has and this one did not**
         -- ([#279](https://github.com/sujanto-gaws/kelir/issues/279)). A task
         -- whose document is soft-deleted was counted and not listed, so an inbox
@@ -817,7 +819,13 @@ pub async fn count_for_caller(
         -- document is gone — and the compiler now guards the join itself.
         --
         -- The instance, for the state whose edges #530's clause reads.
-        JOIN workflow_instances i ON i.id = t.workflow_instance_id
+        --
+        -- **Each row in the task's tenant, as the page has it** (#918, the
+        -- product owner's ruling of 2026-12-10): the document, the instance
+        -- and the definition, so `meta.total` withholds what the page does.
+        JOIN workflow_instances i ON i.id = t.workflow_instance_id AND i.tenant_id = t.tenant_id
+        JOIN workflow_definitions w ON w.id = i.workflow_definition_id
+                                   AND w.tenant_id = i.tenant_id
         WHERE t.tenant_id = $1 AND t.deleted_at IS NULL
           AND (
                 t.assignee_user_id = $2
@@ -886,9 +894,13 @@ pub async fn is_visible_to(
         -- The third statement #279 found disagreeing, joined for the reason the
         -- count is: this gate answered *visible* for a task the read behind it
         -- then answered 404 for.
-        JOIN documents d ON d.id = t.document_id AND d.deleted_at IS NULL
-        -- The instance, for the state whose edges #530's clause reads.
-        JOIN workflow_instances i ON i.id = t.workflow_instance_id
+        JOIN documents d ON d.id = t.document_id AND d.tenant_id = t.tenant_id
+                        AND d.deleted_at IS NULL
+        -- The instance, for the state whose edges #530's clause reads, and
+        -- each row in the task's tenant, as the page has it (#918).
+        JOIN workflow_instances i ON i.id = t.workflow_instance_id AND i.tenant_id = t.tenant_id
+        JOIN workflow_definitions w ON w.id = i.workflow_definition_id
+                                   AND w.tenant_id = i.tenant_id
         WHERE t.tenant_id = $1 AND t.id = $3 AND t.deleted_at IS NULL
           AND (
                 t.assignee_user_id = $2
@@ -948,8 +960,13 @@ pub async fn can_be_decided<'e, E: PgExecutor<'e>>(
         r#"
         SELECT 1 AS "found!"
         FROM workflow_tasks t
-        JOIN documents d ON d.id = t.document_id
-        JOIN workflow_instances i ON i.id = t.workflow_instance_id
+        -- Each row in the task's tenant, as the page has it (#918): a task
+        -- whose instance runs another tenant's definition has no edge this
+        -- tenant can judge, and is not claimed on the strength of that.
+        JOIN documents d ON d.id = t.document_id AND d.tenant_id = t.tenant_id
+        JOIN workflow_instances i ON i.id = t.workflow_instance_id AND i.tenant_id = t.tenant_id
+        JOIN workflow_definitions w ON w.id = i.workflow_definition_id
+                                   AND w.tenant_id = i.tenant_id
         WHERE t.tenant_id = $1 AND t.id = $2
         "#,
         r#"
