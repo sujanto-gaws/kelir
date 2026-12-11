@@ -1271,16 +1271,22 @@ fn check_rule_params(
 }
 
 /// A `regex` rule's optional `flags`, which must be a string when present
-/// ([#735]).
+/// ([#735]) and hold only `i`, `m` and `s`, each at most once ([#944]).
 ///
 /// **Refused rather than read, because no reading gives one verdict.** Submit
 /// reads a non-string as its JavaScript string (`js_string`), so `true` is the
 /// flags `"true"`, of which `compile_pattern` honours none; the browser's
-/// `new RegExp(pattern, "true")` throws on the letters and refuses. Saving it
-/// would store a rule the server and the browser decide differently. An absent
+/// `new RegExp(pattern, "true")` throws on the letters and refuses. **A string
+/// is the same defect** whenever it holds anything else: `compile_pattern`
+/// honours `i`, `m` and `s` and drops the rest, while the browser throws on a
+/// letter it does not know or one given twice, and reads `u`, `v` and `y` as
+/// changing the match. `g` and `d` are refused with them, so the rule is the
+/// three letters and nothing to remember besides. Saving any of these would
+/// store a rule the server and the browser decide differently. An absent
 /// `flags` and `""` are no flags on every side, and store.
 ///
 /// [#735]: https://github.com/sujanto-gaws/kelir/issues/735
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
 fn check_regex_flags(
     entry: &Entry<'_>,
     index: usize,
@@ -1290,22 +1296,99 @@ fn check_regex_flags(
     let Some(flags) = params.get("flags") else {
         return;
     };
-    if flags.is_string() {
-        return;
-    }
 
     let key = entry.key;
-    details.push(ValidationDetail::new(
-        format!("{}.rules.{index}.params.flags", entry.path),
-        "regex",
-        RULE_PARAM_INVALID,
-        format!(
+    let message = match flags {
+        Value::String(letters) => {
+            let FlagsDefects { foreign, repeated } = flags_defects(letters);
+            let mut faults = Vec::new();
+            if !foreign.is_empty() {
+                faults.push(format!(
+                    "holding {} outside `i`, `m` and `s`",
+                    named_characters(&foreign)
+                ));
+            }
+            if !repeated.is_empty() {
+                faults.push(format!(
+                    "giving {} more than once",
+                    named_characters(&repeated)
+                ));
+            }
+            if faults.is_empty() {
+                return;
+            }
+            format!(
+                "`{key}`'s `regex` rule has the `flags` {letters:?}, {}, which the server and the \
+                 browser would read differently at submit; use only the letters i, m and s, each \
+                 once, or leave `flags` out",
+                faults.join(" and ")
+            )
+        }
+        _ => format!(
             "`{key}`'s `regex` rule has `flags` that are {} rather than a string, which the \
              server and the browser would read differently at submit; give a string of the \
              letters `i`, `m` and `s`, or leave `flags` out",
             json_kind(flags)
         ),
+    };
+
+    details.push(ValidationDetail::new(
+        format!("{}.rules.{index}.params.flags", entry.path),
+        "regex",
+        RULE_PARAM_INVALID,
+        message,
     ));
+}
+
+/// What a string `flags` holds that the two sides cannot read alike, each
+/// character named once, in the order first met ([#944]).
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FlagsDefects {
+    /// Every character other than `i`, `m` and `s`.
+    foreign: Vec<char>,
+    /// Every one of `i`, `m` and `s` given more than once.
+    repeated: Vec<char>,
+}
+
+fn flags_defects(flags: &str) -> FlagsDefects {
+    let mut defects = FlagsDefects::default();
+    let mut seen = Vec::new();
+
+    for letter in flags.chars() {
+        if !matches!(letter, 'i' | 'm' | 's') {
+            if !defects.foreign.contains(&letter) {
+                defects.foreign.push(letter);
+            }
+        } else if seen.contains(&letter) {
+            if !defects.repeated.contains(&letter) {
+                defects.repeated.push(letter);
+            }
+        } else {
+            seen.push(letter);
+        }
+    }
+    defects
+}
+
+/// Whether a string `flags` stores: `i`, `m` and `s` only, each at most once.
+fn flags_store(flags: &str) -> bool {
+    flags_defects(flags) == FlagsDefects::default()
+}
+
+/// Characters as a message names them, quoted so that a space or a non-ASCII
+/// letter shows: `'u'`, `'u' and 'g'`, `'u', 'g' and ' '`.
+fn named_characters(characters: &[char]) -> String {
+    let quoted: Vec<String> = characters
+        .iter()
+        .map(|character| format!("{character:?}"))
+        .collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// A JSON value's type, as a message names it.
@@ -1329,10 +1412,11 @@ fn json_kind(value: &Value) -> &'static str {
 ///
 /// **The `regex` rule's `flags` are read, because they change what compiles.**
 /// A pattern is built here exactly as it will be built at submit, which is what
-/// makes this check a promise rather than an approximation. **That holds for a
-/// string `flags` only**: one present and not a string is
+/// makes this check a promise rather than an approximation. **That holds for
+/// a `flags` that stores only**: one present and not a string, or a string
+/// holding anything but `i`, `m` and `s` once each, is
 /// [`check_regex_flags`]'s refusal, and its pattern is not judged here under
-/// flags nobody can read the same way ([#735]).
+/// flags nobody can read the same way ([#735], [#944]).
 ///
 /// **An empty `validation.pattern` is refused** ([#736]). It compiles, and an
 /// empty expression matches every value, so the keyword would accept anything
@@ -1346,6 +1430,7 @@ fn json_kind(value: &Value) -> &'static str {
 ///
 /// [#735]: https://github.com/sujanto-gaws/kelir/issues/735
 /// [#736]: https://github.com/sujanto-gaws/kelir/issues/736
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
 fn check_patterns(entry: &Entry<'_>, details: &mut Vec<ValidationDetail>) {
     if let Some(pattern) = entry
         .component
@@ -1403,10 +1488,11 @@ fn check_patterns(entry: &Entry<'_>, details: &mut Vec<ValidationDetail>) {
 
         let flags = match params.and_then(|params| params.get("flags")) {
             None => "",
-            Some(Value::String(flags)) => flags.as_str(),
+            Some(Value::String(flags)) if flags_store(flags) => flags.as_str(),
             // [`check_regex_flags`]'s refusal, and the only one: a pattern
-            // judged under flags read as none would be judged under flags
-            // neither submit nor the browser uses.
+            // judged under flags read as none, or under `i`, `m` and `s` with
+            // the rest dropped, would be judged under flags the browser does
+            // not use.
             Some(_) => continue,
         };
 
@@ -1445,7 +1531,7 @@ fn refuse(
             ),
         ),
         PatternRefusal::Divergent(construct) => {
-            let (code, reason) = divergence_reason(&construct, flags);
+            let (code, reason) = divergence_reason(&construct);
             (
                 code,
                 format!(
@@ -1541,12 +1627,16 @@ fn backtracking_reason(shape: BacktrackingShape) -> String {
 /// same `ſ` and `K`. D-88's rule struck the clause from both, and the `\w`
 /// reason now carries the same limit as the negated ones.
 ///
-/// **`\p{…}` is refused whatever the flags, and the reason depends on them.**
-/// Without `u` the browser reads a literal letter. With `u` it reads a property
-/// too, but the two accept different spellings — `\p{nd}` and `\pN` compile
-/// here and throw there — so this backend refuses the construct rather than
-/// decide which spellings both sides share.
-fn divergence_reason(construct: &DivergentConstruct, flags: &str) -> (&'static str, String) {
+/// **`\p{…}` is refused, and its reason is the one without `u`.** Without `u`
+/// the browser reads a literal letter. #466 gave a rule carrying `u` a reason of
+/// its own — the browser reads a property then too, but the two accept
+/// different spellings — and **#944 removed that arm**: `u` is no longer flags
+/// that store, a rule carrying it is [`check_regex_flags`]'s refusal, and
+/// [`check_patterns`] does not judge its pattern, so nothing reached the arm.
+/// So this reads no flags at all.
+///
+/// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+fn divergence_reason(construct: &DivergentConstruct) -> (&'static str, String) {
     /// What a written-out remedy does not promise, said once.
     const REMEDY_LIMIT: &str = "This remedy is not a claim that the browser and this \
          server agree about every character it admits; the Validation Rule Registry's `regex` \
@@ -1629,18 +1719,6 @@ fn divergence_reason(construct: &DivergentConstruct, flags: &str) -> (&'static s
                  as a named class, the browser reads an ordinary class containing `[`, `:` and the \
                  letters of the name — a different set rather than a wider or narrower one. Write \
                  the class out, such as `[0-9]` rather than `[[:digit:]]`"
-            ),
-        ),
-        DivergentConstruct::UnicodeProperty(property) if flags.contains('u') => (
-            PATTERN_CLASS_NOT_PINNED,
-            format!(
-                "Under the `u` flag the browser reads `\\{property}{{…}}` as a Unicode property \
-                 too, but the two sides accept different spellings of one: this crate compiles \
-                 `\\{property}{{nd}}` and `\\{property}N`, and the browser throws a `SyntaxError` \
-                 on both, which fails every value. This backend refuses `\\{property}` whatever \
-                 its spelling rather than decide which spellings both sides share. Write the \
-                 class out with the characters the field allows, such as `[0-9]` if ASCII digits \
-                 are what it wants"
             ),
         ),
         DivergentConstruct::UnicodeProperty(property) => (
@@ -3418,9 +3496,11 @@ mod tests {
     /// *agrees* or makes the sides match, and #538 tested the negated arms
     /// only. The `\w` arm kept *which is what the browser was already doing*,
     /// and under `i` its remedy splits at `ſ` and `K` (record 19 finding 3).
-    /// So this reads **every** class arm, under every flag set that changes
-    /// what a class matches, and allows the word *agree* only inside the
-    /// disclaimer that denies it. `\w` and `\W` must carry that disclaimer.
+    /// So this reads **every** class arm, and allows the word *agree* only
+    /// inside the disclaimer that denies it. `\w` and `\W` must carry that
+    /// disclaimer. It read each arm under `""`, `i`, `u` and `iu` until #944
+    /// took the flags out of `divergence_reason`, whose class arms never read
+    /// them.
     ///
     /// **Seen red, 2026-09-25**: with `, which is what the browser was already
     /// doing` put back after the `\w` remedy, at the `\w` arm.
@@ -3431,30 +3511,28 @@ mod tests {
         const DISCLAIMER: &str =
             "This remedy is not a claim that the browser and this server agree";
 
-        for flags in ["", "i", "u", "iu"] {
-            for class in ['d', 'D', 'w', 'W', 's', 'S'] {
-                let (_, reason) = divergence_reason(&DivergentConstruct::Class(class), flags);
-                let without_disclaimer = reason.replace(DISCLAIMER, "");
+        for class in ['d', 'D', 'w', 'W', 's', 'S'] {
+            let (_, reason) = divergence_reason(&DivergentConstruct::Class(class));
+            let without_disclaimer = reason.replace(DISCLAIMER, "");
 
-                for claim in [
-                    "what the browser was already doing",
-                    "already doing",
-                    "settles",
-                    "agree",
-                    "the same as the browser",
-                ] {
-                    assert!(
-                        !without_disclaimer.contains(claim),
-                        "`\\{class}` under `{flags}` claims `{claim}`: {reason}"
-                    );
-                }
+            for claim in [
+                "what the browser was already doing",
+                "already doing",
+                "settles",
+                "agree",
+                "the same as the browser",
+            ] {
+                assert!(
+                    !without_disclaimer.contains(claim),
+                    "`\\{class}` claims `{claim}`: {reason}"
+                );
+            }
 
-                if matches!(class, 'w' | 'W') {
-                    assert!(
-                        reason.contains(DISCLAIMER),
-                        "`\\{class}`'s remedy disclaims agreement: {reason}"
-                    );
-                }
+            if matches!(class, 'w' | 'W') {
+                assert!(
+                    reason.contains(DISCLAIMER),
+                    "`\\{class}`'s remedy disclaims agreement: {reason}"
+                );
             }
         }
     }
@@ -3462,21 +3540,22 @@ mod tests {
     /// **[#466]: `\p{…}` under the `u` flag was refused for lacking the flag.**
     ///
     /// The message said *ECMA-262 reads `\p{…}` only under the `u` flag, which
-    /// this rule does not carry* to a rule that carried it. **It is still
-    /// refused, for a reason that holds**: under `u` both sides read a
-    /// property, and they accept different spellings — `\p{nd}` and `\pN`
-    /// compile here and throw in the browser (probed 2026-09-17, node v24.15.0
-    /// against `regex` 1.13.1). The same pattern without the flag keeps the
-    /// flag reason, so the test tells the two arms apart.
+    /// this rule does not carry* to a rule that carried it. #466 gave the `u`
+    /// case a reason of its own: under `u` both sides read a property, and
+    /// they accept different spellings — `\p{nd}` and `\pN` compile here and
+    /// throw in the browser (probed 2026-09-17, node v24.15.0 against `regex`
+    /// 1.13.1).
     ///
-    /// **Seen red, 2026-09-17**: `refuse` passing no flags to
-    /// `divergence_reason` reddens the test at the `u`-flagged reason's first
-    /// assertion.
+    /// **Retargeted by [#944] criterion 10**: `u` is no longer `flags` that
+    /// store, so under it the rule is refused once, at `params.flags`, and the
+    /// pattern is not judged under it. Under every `flags` that stores, the
+    /// rule does not carry `u`, and `\p{…}` keeps the flag reason.
     ///
     /// [#466]: https://github.com/sujanto-gaws/kelir/issues/466
+    /// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
     #[test]
     fn a_unicode_property_is_refused_for_the_reason_its_flags_make_true() {
-        let refusal_for = |flags: &str| {
+        let details_for = |flags: &str| {
             let mut component = plain("digits");
             component["rules"] = json!([{
                 "rule": "regex", "scope": "both",
@@ -3485,24 +3564,25 @@ mod tests {
             }]);
             let details = definition_errors(&definition(vec![component]));
             assert_eq!(details.len(), 1, "flags `{flags}`: {details:?}");
-            assert_eq!(details[0].code, PATTERN_CLASS_NOT_PINNED);
-            details[0].message.clone()
+            (
+                details[0].code.clone(),
+                details[0].path.clone(),
+                details[0].message.clone(),
+            )
         };
 
-        let flagged = refusal_for("u");
-        assert!(flagged.contains("Under the `u` flag"), "{flagged}");
-        assert!(flagged.contains("different spellings"), "{flagged}");
-        assert!(
-            !flagged.contains("does not carry"),
-            "the rule carries `u`: {flagged}"
-        );
+        let (code, path, _) = details_for("u");
+        assert_eq!(code, RULE_PARAM_INVALID);
+        assert_eq!(path, "definition.components.0.rules.0.params.flags");
 
-        let unflagged = refusal_for("");
-        assert!(
-            unflagged.contains("which this rule does not carry"),
-            "{unflagged}"
-        );
-        assert!(!unflagged.contains("Under the `u` flag"), "{unflagged}");
+        for flags in ["", "i", "ims"] {
+            let (code, _, message) = details_for(flags);
+            assert_eq!(code, PATTERN_CLASS_NOT_PINNED, "{flags:?}");
+            assert!(
+                message.contains("which this rule does not carry"),
+                "{flags:?}: {message}"
+            );
+        }
     }
 
     /// **An escaped backslash is not an escape.** `\d` is a literal
@@ -3825,13 +3905,27 @@ mod tests {
 
     /// **AC2: an empty pattern is one defect, reported once.** It compiles, so
     /// the pattern checks have nothing of their own to say about it.
+    ///
+    /// **Retargeted by [#944] criterion 6**: its `flags: "u"` is now refused
+    /// too, so beside the empty pattern it is a second detail at its own path,
+    /// and the pattern is still not judged as a pattern.
+    ///
+    /// [#944]: https://github.com/sujanto-gaws/kelir/issues/944
     #[test]
     fn an_empty_pattern_is_reported_once_and_not_as_a_pattern_too() {
         let component = with_rule(plain("code"), "regex", json!({"pattern": "", "flags": "u"}));
 
         let details = definition_errors(&definition(vec![component]));
 
-        assert_eq!(codes(&details), [RULE_PARAM_MISSING]);
+        assert_eq!(codes(&details), [RULE_PARAM_MISSING, RULE_PARAM_INVALID]);
+        assert_eq!(
+            details[0].path,
+            "definition.components.0.rules.0.params.pattern"
+        );
+        assert_eq!(
+            details[1].path,
+            "definition.components.0.rules.0.params.flags"
+        );
     }
 
     // -- A `regex` rule's `flags` ([#735]) and the keyword pattern ([#736]) --
@@ -3901,6 +3995,142 @@ mod tests {
             details[0].path,
             "definition.components.0.rules.0.params.pattern"
         );
+    }
+
+    // -- A `regex` rule's string `flags` ([#944]) --
+    //
+    // [#944]: https://github.com/sujanto-gaws/kelir/issues/944
+
+    /// **#944 criterion 1: `i`, `m` and `s`, each at most once, in any order,
+    /// store**, as do an absent `flags` and `""`. The pattern is one the
+    /// checks pass under every one of them.
+    #[test]
+    fn a_string_flags_of_i_m_and_s_each_once_stores() {
+        for flags in ["", "i", "m", "s", "ms", "sim", "ims", "msi"] {
+            let component = with_rule(
+                plain("code"),
+                "regex",
+                json!({"pattern": "^[0-9]+$", "flags": flags}),
+            );
+            let details = definition_errors(&definition(vec![component]));
+            assert!(details.is_empty(), "{flags:?}: {details:?}");
+        }
+    }
+
+    /// **#944 criteria 2–6: any other character, and a repeated letter, is
+    /// one `RULE_PARAM_INVALID` at `params.flags`**, whose message names the
+    /// field, each offending character or repeated letter, and the remedy,
+    /// and is not the non-string message. The pattern is one `check_patterns`
+    /// would refuse under any flags that store, so a pattern refusal beside
+    /// the `flags` one would show it judged under flags nobody reads alike.
+    #[test]
+    fn a_string_flags_outside_i_m_and_s_or_repeating_one_is_refused_once() {
+        // (flags, each character the message must name)
+        let cases: [(&str, &[&str]); 14] = [
+            ("u", &["'u'"]),
+            ("g", &["'g'"]),
+            ("y", &["'y'"]),
+            ("d", &["'d'"]),
+            ("v", &["'v'"]),
+            ("true", &["'t'", "'r'", "'u'", "'e'"]),
+            ("I", &["'I'"]),
+            (" ", &["' '"]),
+            ("é", &["'é'"]),
+            ("iu", &["'u'"]),
+            ("ii", &["'i'"]),
+            ("imm", &["'m'"]),
+            ("sis", &["'s'"]),
+            ("gii", &["'g'", "'i'"]),
+        ];
+
+        for (flags, named) in cases {
+            let component = with_rule(
+                plain("code"),
+                "regex",
+                json!({"pattern": "^(a+)+$", "flags": flags}),
+            );
+
+            let details = definition_errors(&definition(vec![component]));
+
+            assert_eq!(
+                codes(&details),
+                [RULE_PARAM_INVALID],
+                "{flags:?}: {details:?}"
+            );
+            assert_eq!(
+                details[0].path, "definition.components.0.rules.0.params.flags",
+                "{flags:?}"
+            );
+            assert_eq!(details[0].rule, "regex");
+            let message = &details[0].message;
+            assert!(message.contains("`code`"), "{flags:?}: {message}");
+            for character in named {
+                assert!(message.contains(character), "{flags:?}: {message}");
+            }
+            assert!(
+                message
+                    .contains("use only the letters i, m and s, each once, or leave `flags` out"),
+                "{flags:?}: {message}"
+            );
+            assert!(
+                !message.contains("rather than a string"),
+                "{flags:?} is a string: {message}"
+            );
+        }
+    }
+
+    /// **#944 criterion 7: the refusal reads neither a rule's `scope` nor its
+    /// place.** A `client`-scoped rule still runs in the browser, which
+    /// throws on the letters; each detail names its own rule's index, behind
+    /// a rule that is not a `regex`, at the top level, in a fieldset, a
+    /// column, a tab and a data grid's row.
+    #[test]
+    fn a_refused_string_flags_is_refused_in_every_scope_and_place_at_its_own_index() {
+        let flagged = |key: &str| {
+            let mut component = plain(key);
+            component["rules"] = json!([
+                {"rule": "oneOf", "scope": "both", "params": {"values": [1]}, "message": "m"},
+                {"rule": "regex", "scope": "client",
+                 "params": {"pattern": "^[0-9]+$", "flags": "u"}, "message": "m"},
+                {"rule": "regex", "scope": "both",
+                 "params": {"pattern": "^[0-9]+$", "flags": "ii"}, "message": "m"},
+                {"rule": "regex", "scope": "server",
+                 "params": {"pattern": "^[0-9]+$", "flags": "g"}, "message": "m"},
+            ]);
+            component
+        };
+
+        let details = definition_errors(&definition(vec![
+            flagged("top"),
+            json!({"id": "panel", "role": "layout", "type": "fieldset",
+                   "components": [flagged("in_panel")]}),
+            json!({"id": "cols", "role": "layout", "type": "columns",
+                   "columns": [{"components": [flagged("in_column")]}]}),
+            json!({"id": "tabs", "role": "layout", "type": "tabs",
+                   "tabs": [{"title": "One", "components": [flagged("in_tab")]}]}),
+            datagrid("lines", vec![flagged("in_row")]),
+        ]));
+
+        let mut expected = Vec::new();
+        for place in [
+            "definition.components.0",
+            "definition.components.1.components.0",
+            "definition.components.2.columns.0.components.0",
+            "definition.components.3.tabs.0.components.0",
+            "definition.components.4.components.0",
+        ] {
+            for index in 1..=3 {
+                expected.push(format!("{place}.rules.{index}.params.flags"));
+            }
+        }
+        let mut found: Vec<String> = details
+            .iter()
+            .inspect(|detail| assert_eq!(detail.code, RULE_PARAM_INVALID, "{detail:?}"))
+            .map(|detail| detail.path.clone())
+            .collect();
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     /// **#735: a missing pattern and a non-string `flags` are two defects**,

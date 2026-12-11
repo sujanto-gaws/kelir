@@ -12,6 +12,19 @@ a major version (release process §1).
 
 ### Fixed
 
+- **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**
+  ([#944](https://github.com/sujanto-gaws/kelir/issues/944)). Any other
+  string was stored: submit honoured `i`, `m` and `s` and dropped the rest,
+  and the browser threw on an unknown or repeated letter, failing every
+  value, or read `u`, `v` and `y` as changing the match. A form definition
+  whose `flags` holds any other character, `g` and `d` included, or a letter
+  twice, is now refused at create, update and publish with a 422,
+  `RULE_PARAM_INVALID` at `…rules.M.params.flags`, the shape a non-string
+  `flags` already had, and its pattern is not also judged. An absent `flags`
+  and `""` still store. A published revision is not re-checked and submit is
+  unchanged; the remedy is a new revision. Nothing is migrated (Validation
+  Rule Registry 1.9.0, JFSS erratum E-9).
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
