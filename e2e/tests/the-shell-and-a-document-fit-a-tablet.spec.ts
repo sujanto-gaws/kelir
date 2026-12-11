@@ -193,6 +193,23 @@ function pageOverflow(page: Page): Promise<number> {
   )
 }
 
+/**
+ * Whether all of an element's text is reachable: nothing runs past its own box,
+ * or, if it is cut short, the whole of it is in a `title` (#1028 AC6).
+ *
+ * **The right edge alone cannot see this.** A title that does not wrap runs
+ * past its `<p>`, whose box still ends inside the page; clipped or truncated,
+ * the page does not scroll either, and the end of the name is simply gone.
+ */
+function showsWholeText(locator: Locator, text: string): Promise<boolean> {
+  return locator.evaluate(
+    (element, whole) =>
+      element.scrollWidth <= element.clientWidth ||
+      element.closest('[title]')?.getAttribute('title') === whole,
+    text,
+  )
+}
+
 /** Where a control's box ends, horizontally, in CSS pixels. */
 async function rightEdge(locator: Locator): Promise<number> {
   const box = await locator.boundingBox()
@@ -472,6 +489,9 @@ test('a long task name does not widen the notification centre at 768 px, sidebar
 }) => {
   // #1028. The centre titles a task-assigned notification with the task name.
   expect(longTaskName.length).toBeGreaterThanOrEqual(160)
+  // One unbroken run: a name with spaces in it wraps on its own and would
+  // pass against the unfixed centre.
+  expect(longTaskName, 'the task name holds 160 unbroken characters').toMatch(/X{160}/)
 
   await signIn(page, notified.username, notified.password)
   await page.goto('/notifications')
@@ -489,5 +509,32 @@ test('a long task name does not widen the notification centre at 768 px, sidebar
       await rightEdge(title),
       `the notification's title ends inside ${WIDTH}px on ${where}`,
     ).toBeLessThanOrEqual(WIDTH)
+    expect(
+      await showsWholeText(title, longTaskName),
+      `the whole task name can be read on ${where}`,
+    ).toBe(true)
   }
+})
+
+test('the sideways measure reads 0 for a page that fits and more for one that does not', async ({
+  page,
+}) => {
+  // #1028's campaign: every test above passes on `pageOverflow` reading 0, so
+  // it is shown once that it can read anything else. The probe is placed as
+  // the inbox's hidden header was, absolutely, with nothing positioned above
+  // it: that escaped `<body>`'s own measure and only the document's saw it.
+  await signInAsAdministrator(page)
+
+  expect(await pageOverflow(page), 'the dashboard does not scroll sideways').toBe(0)
+
+  await page.evaluate((left) => {
+    const probe = document.createElement('div')
+    probe.style.cssText = `position: absolute; top: 0; left: ${left}px; width: 10px; height: 10px`
+    document.body.append(probe)
+  }, WIDTH + 90)
+
+  expect(
+    await pageOverflow(page),
+    'a box ending 100 px past the viewport widens the page',
+  ).toBeGreaterThanOrEqual(100)
 })
