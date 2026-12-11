@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT i.id, i.instance_ref, i.document_id, i.workflow_definition_id,\n               d.workflow_key, d.name AS workflow_name, d.version AS definition_version,\n               i.status, i.current_state, i.outcome, i.business_key,\n               i.started_by, i.started_at, i.completed_at\n        FROM workflow_instances i\n        JOIN workflow_definitions d ON d.id = i.workflow_definition_id\n        WHERE i.tenant_id = $1 AND i.id = $2 AND i.deleted_at IS NULL\n        ",
+  "query": "\n        SELECT i.id, i.instance_ref, i.document_id, i.workflow_definition_id,\n               d.workflow_key, d.name AS workflow_name, d.version AS definition_version,\n               i.status, i.current_state, i.outcome, i.business_key,\n               i.started_by, i.started_at, i.completed_at\n        FROM workflow_instances i\n        -- In the instance's tenant (#918): an instance pinned to another\n        -- tenant's definition is no row, so nothing of that definition is read.\n        JOIN workflow_definitions d ON d.id = i.workflow_definition_id\n                                   AND d.tenant_id = i.tenant_id\n        WHERE i.tenant_id = $1 AND i.id = $2 AND i.deleted_at IS NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -97,5 +97,5 @@
       true
     ]
   },
-  "hash": "15931f88ee552aeabe08ae0b5ba1840a02c90c1b016a73dccbb3321c0f4181fe"
+  "hash": "a4ef3d6e3fbdd7c6688ce68d6640e8632c3184256a58abc6dea9eeb2207584fc"
 }

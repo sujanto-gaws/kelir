@@ -246,7 +246,10 @@ pub async fn find_instance<'e, E: PgExecutor<'e>>(
                i.status, i.current_state, i.outcome, i.business_key,
                i.started_by, i.started_at, i.completed_at
         FROM workflow_instances i
+        -- In the instance's tenant (#918): an instance pinned to another
+        -- tenant's definition is no row, so nothing of that definition is read.
         JOIN workflow_definitions d ON d.id = i.workflow_definition_id
+                                   AND d.tenant_id = i.tenant_id
         WHERE i.tenant_id = $1 AND i.id = $2 AND i.deleted_at IS NULL
         "#,
         tenant_id,

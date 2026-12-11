@@ -659,6 +659,14 @@ pub async fn has_live_instances<'e, E: PgExecutor<'e>>(
 /// `None` before: an internal error on a write path, a state shown by its code
 /// on a read path.
 ///
+/// **The two reads that join a definition to an instance withhold a foreign
+/// pin before it reaches here** ([#918]): `instance::find_instance` and
+/// `inbox::list_for_caller` compare the definition's tenant in the join, so
+/// such an instance is no row there, answered 404, and this function's miss
+/// is left to the callers that hold an instance id another way.
+///
+/// [#918]: https://github.com/sujanto-gaws/kelir/issues/918
+///
 /// No route writes such a link: a binding is checked in the caller's tenant
 /// when it is written, and an instance pins the revision its start loaded.
 /// Only a row written directly can, which is what makes this stay true rather
