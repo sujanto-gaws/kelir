@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE mdm_change_requests\n        SET updated_at = now(), updated_by = $3\n        WHERE tenant_id = $1 AND id = $2 AND resolved_at IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "80838361d45cd09f07002d8e9311b579a581d5aa8fd8e4bdd3bd129bd6cd1ab2"
+}

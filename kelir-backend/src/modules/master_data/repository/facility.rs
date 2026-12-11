@@ -231,6 +231,52 @@ pub async fn find_facility(
     }))
 }
 
+/// [`find_facility`] holding the facility's own row `FOR NO KEY UPDATE`, for a
+/// direct edit that decides and audits on the row it then writes
+/// ([#1062](https://github.com/sujanto-gaws/kelir/issues/1062)). `OF f`: the
+/// parent and the owner are joined for their codes and are not locked.
+pub async fn lock_facility_row(
+    connection: &mut sqlx::PgConnection,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<Option<Facility>, sqlx::Error> {
+    let row = sqlx::query!(
+        r#"
+        SELECT f.id, f.facility_code, f.name, f.facility_type, f.record_status,
+               parent.facility_code AS "parent_code?",
+               owner.party_code AS "owner_code?",
+               f.address_json, f.attributes_json, f.created_at, f.updated_at
+        FROM mdm_facilities f
+        LEFT JOIN mdm_facilities parent
+          ON parent.id = f.parent_facility_id AND parent.tenant_id = f.tenant_id
+             AND parent.deleted_at IS NULL
+        LEFT JOIN mdm_parties owner
+          ON owner.id = f.owner_party_id AND owner.tenant_id = f.tenant_id
+             AND owner.deleted_at IS NULL
+        WHERE f.tenant_id = $1 AND f.id = $2 AND f.deleted_at IS NULL
+        FOR NO KEY UPDATE OF f
+        "#,
+        tenant_id,
+        id
+    )
+    .fetch_optional(connection)
+    .await?;
+
+    Ok(row.map(|row| Facility {
+        id: row.id,
+        facility_id: row.facility_code,
+        name: row.name,
+        facility_type_id: row.facility_type.as_deref().and_then(FacilityType::from_db),
+        record_status_id: RecordStatus::from_db(&row.record_status),
+        parent_facility_id: row.parent_code,
+        owner_party_id: row.owner_code,
+        address: address_from(row.address_json),
+        additional_attributes: row.attributes_json,
+        created_stamp: row.created_at,
+        last_updated_stamp: row.updated_at,
+    }))
+}
+
 /// The surrogate id behind a `facilityId`, for resolving a parent reference.
 pub async fn find_facility_id_by_code(
     executor: impl PgExecutor<'_>,

@@ -1588,3 +1588,808 @@ async fn a_change_settled_inside_the_submit_is_audited() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// #1045 — a blank `description` or `externalId` is absent, on both sides
+// ---------------------------------------------------------------------------
+
+/// The three blank spellings #1045 names: empty, whitespace, and a lone
+/// U+200B, which `str::trim` keeps and `utils::text::non_blank` does not.
+const BLANKS: [&str; 3] = ["", "   ", "\u{200B}"];
+
+/// Each field a blank is absent in, with a visible other beside it.
+const BLANK_FIELDS: [(&str, &str); 2] =
+    [("description", "externalId"), ("externalId", "description")];
+
+/// A party with `description` and `externalId` stored, and a type governing
+/// it through `reviewer`'s approval.
+async fn described(app: &TestApp, token: &str, code: &str, reviewer: Uuid) -> (Uuid, Uuid) {
+    let key = format!("wf_{}", code.to_lowercase());
+    let workflow = publish_workflow(app, token, approval_workflow(&key, reviewer)).await;
+    let type_id = governed_type(app, token, code, workflow, Some("PARTY")).await;
+    let supplier = party(app, token, &code.replace('_', "-")).await;
+    let stored = app
+        .put(
+            &format!("/api/v1/master-data/parties/{supplier}"),
+            Some(token),
+            json!({ "description": "Kept", "externalId": "EXT-KEPT" }),
+        )
+        .await;
+    assert_eq!(stored.status, StatusCode::OK, "{}", stored.body);
+    (type_id, supplier)
+}
+
+/// The party's stored `description` and `externalId`, by their API names.
+async fn stored_fields(app: &TestApp, supplier: Uuid) -> Value {
+    let (description, external_id): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT description, external_id FROM mdm_parties WHERE id = $1")
+            .bind(supplier)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the party");
+    json!({ "description": description, "externalId": external_id })
+}
+
+/// **A blank beside another field leaves the stored value** ([#1045] criteria
+/// 1 and 6): the other field is applied, the blank one keeps what was stored,
+/// and `ChangeApproved` names no move of it. Each blank spelling, on each of
+/// `description` and `externalId`.
+///
+/// **Seen red on main**: the approval wrote the blank over the stored value.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn a_blank_beside_another_field_leaves_the_stored_value() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-beside").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_BESIDE", reviewer.id).await;
+
+    for (blank_field, other) in BLANK_FIELDS {
+        for (round, blank) in BLANKS.into_iter().enumerate() {
+            let kept = stored_fields(&app, supplier).await[blank_field].clone();
+            let visible = format!("{other}-{round}");
+            let form_data = json!({ blank_field: blank, other: visible });
+            let document = change_document(&app, &token, type_id, supplier, form_data).await;
+            let submitted = submit(&app, &token, document).await;
+            assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+            decide(&app, &reviewer, document, "APPROVE").await;
+
+            let stored = stored_fields(&app, supplier).await;
+            assert_eq!(stored[blank_field], kept, "{blank_field} = {blank:?}");
+            assert_eq!(stored[other], visible.as_str(), "{blank_field} = {blank:?}");
+
+            let rows = trail(&app, &token, "PARTY", supplier).await;
+            let approved = rows.last().expect("the approval's row");
+            assert_eq!(approved["eventType"], "Party.ChangeApproved");
+            assert!(
+                approved["newValue"].get(blank_field).is_none()
+                    && approved["oldValue"].get(blank_field).is_none(),
+                "{blank_field} = {blank:?} moved in the approval: {approved}"
+            );
+        }
+    }
+}
+
+/// **A change of only a blank is refused when it is raised** ([#1045]
+/// criteria 2 and 6): 422 `CHANGE_EMPTY`, and the submit rolls back whole —
+/// the document stays `DRAFT`, the record is not parked, and no change or
+/// audit row is written.
+///
+/// **Seen red on main**: the submit answered 200 and parked the record.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn a_change_of_only_a_blank_is_refused_when_raised() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-alone").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_ALONE", reviewer.id).await;
+
+    for (blank_field, _) in BLANK_FIELDS {
+        for blank in BLANKS {
+            let form_data = json!({ blank_field: blank });
+            let document = change_document(&app, &token, type_id, supplier, form_data).await;
+            let refused = submit(&app, &token, document).await;
+            refused.assert_refused_at("formData", "CHANGE_EMPTY");
+
+            let status: String = sqlx::query_scalar("SELECT status FROM documents WHERE id = $1")
+                .bind(document)
+                .fetch_one(&app.pool)
+                .await
+                .expect("the document");
+            assert_eq!(status, "DRAFT", "{blank_field} = {blank:?}");
+        }
+    }
+
+    assert_eq!(record_status(&app, supplier).await, "DRAFT", "not parked");
+    let changes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mdm_change_requests WHERE entity_id = $1")
+            .bind(supplier)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the change rows");
+    assert_eq!(changes, 0, "no change row");
+    let rows = trail(&app, &token, "PARTY", supplier).await;
+    assert_eq!(
+        events(&rows),
+        ["Party.Created CREATE", "Party.Updated UPDATE"],
+        "no audit row from a refused raise"
+    );
+}
+
+/// **Visible text is stored trimmed** ([#1045] criteria 3 and 6), and an
+/// invisible character at its edge is kept, as `non_blank` keeps it.
+///
+/// **Seen red on main**: `"  new text  "` was stored as sent.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn a_visible_governed_value_is_stored_trimmed() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-trim").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_TRIM", reviewer.id).await;
+
+    let form_data = json!({ "description": "  new text  ", "externalId": " \u{200B}EXT-EDGE " });
+    let document = change_document(&app, &token, type_id, supplier, form_data.clone()).await;
+    let submitted = submit(&app, &token, document).await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    decide(&app, &reviewer, document, "APPROVE").await;
+
+    assert_eq!(
+        stored_fields(&app, supplier).await,
+        json!({ "description": "new text", "externalId": "\u{200B}EXT-EDGE" })
+    );
+    // Criterion 8: the document is not rewritten; the approver saw it as sent.
+    let stored: Value = sqlx::query_scalar("SELECT form_data_json FROM documents WHERE id = $1")
+        .bind(document)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the document");
+    assert_eq!(stored, form_data);
+}
+
+/// **A blank-only change raised before the fix answers 409 at approval, and
+/// its rejection completes** ([#1045] criterion 7, the product owner's ruling
+/// of 2026-12-10). The document is put in that state behind the product's
+/// back, since the product no longer raises one.
+///
+/// **Seen red on main**: the approval answered 200 and stored the blank.
+///
+/// [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
+#[tokio::test]
+async fn an_old_blank_only_change_is_refused_at_approval_and_rejects() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-blank-old").await;
+    let (type_id, supplier) = described(&app, &token, "MDM_BLANK_OLD", reviewer.id).await;
+
+    let form_data = json!({ "description": "raised" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    let submitted = submit(&app, &token, document).await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    sqlx::query("UPDATE documents SET form_data_json = $2 WHERE id = $1")
+        .bind(document)
+        .bind(json!({ "description": "   " }))
+        .execute(&app.pool)
+        .await
+        .expect("the stored blank-only change");
+
+    let refused = decision(&app, &reviewer, document, "APPROVE").await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(message.contains("alter nothing"), "{message}");
+    assert!(open_task(&app, document).await.is_some(), "not stranded");
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+
+    decide(&app, &reviewer, document, "REJECT").await;
+    assert_eq!(record_status(&app, supplier).await, "DRAFT", "put back");
+    assert_eq!(stored_fields(&app, supplier).await["description"], "Kept");
+    let outcome: Option<String> =
+        sqlx::query_scalar("SELECT outcome FROM mdm_change_requests WHERE document_id = $1")
+            .bind(document)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the change row");
+    assert_eq!(outcome.as_deref(), Some("REFUSED"));
+}
+
+// ---------------------------------------------------------------------------
+// #1017 — a returned governed document is resubmitted, and its change updated
+// ---------------------------------------------------------------------------
+
+/// [`approval_workflow`], with a return to the owner and the way back: the
+/// returned state holds a correction task for `owner`, who may resubmit
+/// through the submit endpoint or withdraw through the task (`REJECT` to a
+/// state mapping `CANCELLED`, since a decision has no `CANCEL` verb).
+fn returnable_approval(key: &str, reviewer: Uuid, owner: Uuid) -> Value {
+    let mut workflow = approval_workflow(key, reviewer);
+    let to_owner = json!({ "assigneeType": "USER", "userId": owner.to_string() });
+    let by_reviewer = workflow["transitions"][0]["allowedBy"].clone();
+    let states = workflow["states"].as_array_mut().expect("states");
+    states.push(json!({
+        "code": "RETURNED", "name": "Sent back", "mapsToDocumentStatus": "RETURNED",
+        "task": { "taskDefinitionKey": "correct", "taskName": "Correct the change",
+                  "assignment": to_owner } }));
+    states.push(json!({
+        "code": "CANCELLED", "name": "Withdrawn", "mapsToDocumentStatus": "CANCELLED",
+        "isFinal": true }));
+    let transitions = workflow["transitions"].as_array_mut().expect("transitions");
+    transitions.push(
+        json!({ "from": "REVIEW", "to": "RETURNED", "action": "RETURN",
+                             "allowedBy": by_reviewer }),
+    );
+    transitions.push(
+        json!({ "from": "RETURNED", "to": "REVIEW", "action": "RESUBMIT",
+                             "allowedBy": "OWNER" }),
+    );
+    transitions.push(
+        json!({ "from": "RETURNED", "to": "CANCELLED", "action": "REJECT",
+                             "allowedBy": to_owner }),
+    );
+    workflow
+}
+
+/// A governed type over a party or facility whose change can be returned.
+async fn returnable_type(
+    app: &TestApp,
+    token: &str,
+    code: &str,
+    reviewer: Uuid,
+    entity: &str,
+) -> Uuid {
+    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(common::ADMIN_USERNAME)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the administrator");
+    let key = format!("wf_{}", code.to_lowercase());
+    let workflow = publish_workflow(app, token, returnable_approval(&key, reviewer, owner)).await;
+    governed_type(app, token, code, workflow, Some(entity)).await
+}
+
+/// Submits `document` and has `reviewer` return it.
+async fn submitted_and_returned(app: &TestApp, token: &str, reviewer: &Approver, document: Uuid) {
+    let submitted = submit(app, token, document).await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    decide(app, reviewer, document, "RETURN").await;
+    assert_eq!(document_status(app, document).await, "RETURNED");
+}
+
+async fn document_status(app: &TestApp, document: Uuid) -> String {
+    sqlx::query_scalar("SELECT status FROM documents WHERE id = $1")
+        .bind(document)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the document")
+}
+
+/// Edits a returned document's form.
+async fn correct(app: &TestApp, token: &str, document: Uuid, form_data: Value) {
+    let edited = app
+        .put(
+            &format!("/api/v1/documents/{document}"),
+            Some(token),
+            json!({ "formData": form_data }),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+}
+
+/// A document's change rows: id, created_at, updated_at, updated_by,
+/// previous_record_status and whether it is still open.
+type ChangeRow = (
+    Uuid,
+    chrono::DateTime<chrono::Utc>,
+    chrono::DateTime<chrono::Utc>,
+    Option<Uuid>,
+    String,
+    bool,
+);
+
+async fn change_rows(app: &TestApp, document: Uuid) -> Vec<ChangeRow> {
+    sqlx::query_as(
+        "SELECT id, created_at, updated_at, updated_by, previous_record_status,
+                resolved_at IS NULL
+         FROM mdm_change_requests WHERE document_id = $1",
+    )
+    .bind(document)
+    .fetch_all(&app.pool)
+    .await
+    .expect("the change rows")
+}
+
+/// **Submit, return, correct, resubmit, approve** ([#1017] criteria 1–4 and
+/// 7): the resubmit answers 200 and updates the open change — one row, the
+/// same `id` and `created_at`, `updated_at` and `updated_by` moved, the record
+/// still parked from where it was — with no audit row of its own; another
+/// document over the parked record is still refused; and the approval applies
+/// the corrected form.
+///
+/// `updated_by` is cleared and `updated_at` set back an hour after the first
+/// submit, so that a resubmit by the same caller is seen to move both.
+///
+/// **Seen red on main**: the resubmit answered 409, *already has a change
+/// awaiting approval*.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_returned_change_is_resubmitted_and_the_correction_applied() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUBMIT", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUBMIT-1").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+
+    sqlx::query(
+        "UPDATE mdm_change_requests
+         SET updated_by = NULL, updated_at = updated_at - interval '1 hour'
+         WHERE document_id = $1",
+    )
+    .bind(document)
+    .execute(&app.pool)
+    .await
+    .expect("set the change row back");
+    let raised = change_rows(&app, document).await;
+
+    let other = change_document(
+        &app,
+        &token,
+        type_id,
+        supplier,
+        json!({ "description": "C" }),
+    )
+    .await;
+    let refused = submit(&app, &token, other).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+
+    correct(&app, &token, document, json!({ "description": "B" })).await;
+    let resubmitted = submit(&app, &token, document).await;
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+    assert_eq!(document_status(&app, document).await, "PENDING_APPROVAL");
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+
+    let updated = change_rows(&app, document).await;
+    assert_eq!(updated.len(), 1, "one change row");
+    let ((id, created, before, ..), (now_id, now_created, after, by, previous, open)) =
+        (&raised[0], &updated[0]);
+    assert_eq!((now_id, now_created), (id, created), "the same change");
+    assert!(after > before, "updated_at moved");
+    assert!(by.is_some(), "updated_by moved");
+    assert_eq!((previous.as_str(), *open), ("DRAFT", true));
+
+    let attempts = app
+        .get(
+            &format!("/api/v1/master-data/parties/{supplier}/change-requests"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(attempts.status, StatusCode::OK, "{}", attempts.body);
+    assert_eq!(attempts.body["data"].as_array().expect("a list").len(), 1);
+    assert_eq!(
+        events(&trail(&app, &token, "PARTY", supplier).await),
+        [
+            "Party.Created CREATE",
+            "Party.ChangeRequested CHANGE_REQUEST"
+        ],
+        "no audit row from the resubmit"
+    );
+
+    decide(&app, &reviewer, document, "APPROVE").await;
+    let rows = trail(&app, &token, "PARTY", supplier).await;
+    assert_eq!(
+        events(&rows)[1..],
+        [
+            "Party.ChangeRequested CHANGE_REQUEST",
+            "Party.ChangeApproved APPROVE"
+        ]
+    );
+    assert_eq!(rows[2]["newValue"]["description"], "B");
+    assert_eq!(stored_fields(&app, supplier).await["description"], "B");
+}
+
+/// **A rejection after a resubmit puts the record back** ([#1017] criterion
+/// 5): `ACTIVE` again, the change refused, one `ChangeRejected`.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmitted_change_rejected_restores_the_record() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-reject").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_REJECT", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-REJECT").await;
+    activate(&app, &token, supplier).await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    let resubmitted = submit(&app, &token, document).await;
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+
+    decide(&app, &reviewer, document, "REJECT").await;
+    assert_eq!(record_status(&app, supplier).await, "ACTIVE");
+    let outcome: Option<String> =
+        sqlx::query_scalar("SELECT outcome FROM mdm_change_requests WHERE document_id = $1")
+            .bind(document)
+            .fetch_one(&app.pool)
+            .await
+            .expect("the change row");
+    assert_eq!(outcome.as_deref(), Some("REFUSED"));
+    let rows = trail(&app, &token, "PARTY", supplier).await;
+    let rejected = events(&rows)
+        .into_iter()
+        .filter(|event| event.starts_with("Party.Change"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rejected,
+        [
+            "Party.ChangeRequested CHANGE_REQUEST",
+            "Party.ChangeRejected REJECT"
+        ]
+    );
+}
+
+/// **A resubmit re-validates the corrected form** ([#1017] criterion 6): an
+/// empty change and a blank-only one each answer 422, and the whole submit
+/// rolls back — the document stays `RETURNED`, the change row is unmoved, the
+/// record stays parked, no audit row is written. (An unsupported field cannot
+/// reach the raise here: the submit's `secure` keeps only the pinned form's
+/// fields, so a stored `address` is dropped before `read_change` sees it.)
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_re_validates_the_corrected_change() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-invalid").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_INVALID", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-INVALID").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    let raised = change_rows(&app, document).await;
+    let audited = trail(&app, &token, "PARTY", supplier).await.len();
+
+    for (form_data, code) in [
+        (json!({}), "CHANGE_EMPTY"),
+        (json!({ "description": " \u{200B} " }), "CHANGE_EMPTY"),
+    ] {
+        correct(&app, &token, document, form_data).await;
+        submit(&app, &token, document)
+            .await
+            .assert_refused_at("formData", code);
+    }
+    assert_eq!(document_status(&app, document).await, "RETURNED");
+    assert_eq!(
+        change_rows(&app, document).await,
+        raised,
+        "the change is unmoved"
+    );
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+    assert_eq!(trail(&app, &token, "PARTY", supplier).await.len(), audited);
+}
+
+/// **A resubmit whose document now links another record is refused**
+/// ([#1017] criterion 8): 409, and neither record is touched.
+///
+/// **Seen red on main**: the resubmit answered 500, the second change row
+/// meeting `uq_mdm_change_requests_document_id`.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_re_pointed_at_another_record_is_refused() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-repoint").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_REPOINT", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-FIRST").await;
+    let elsewhere = party(&app, &token, "MDM-RESUB-OTHER").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    let raised = change_rows(&app, document).await;
+
+    let repointed = app
+        .put(
+            &format!("/api/v1/documents/{document}"),
+            Some(&token),
+            json!({ "entityType": "PARTY", "entityId": elsewhere }),
+        )
+        .await;
+    assert_eq!(repointed.status, StatusCode::OK, "{}", repointed.body);
+    let refused = submit(&app, &token, document).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+
+    assert_eq!(document_status(&app, document).await, "RETURNED");
+    assert_eq!(change_rows(&app, document).await, raised);
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+    assert_eq!(record_status(&app, elsewhere).await, "DRAFT");
+}
+
+/// **A record that moved on while the document was returned refuses the
+/// resubmit by name** ([#1017] criterion 9), through `moved_since_parked`.
+///
+/// **Seen red on main**: the resubmit answered 500.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_over_a_record_that_moved_on_is_refused_by_name() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-moved").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_MOVED", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-MOVED").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    move_the_record_behind_the_products_back(&app, supplier, "ACTIVE").await;
+
+    let refused = submit(&app, &token, document).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(message.contains("ACTIVE"), "{message}");
+    assert_eq!(document_status(&app, document).await, "RETURNED");
+}
+
+/// **The facility twin** ([#1017] criterion 10): returned, corrected,
+/// resubmitted and approved, with one `ChangeRequested`.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_returned_facility_change_is_resubmitted_and_applied() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-facility").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_FAC", reviewer.id, "FACILITY").await;
+    let site = facility(&app, &token, "MDM-RESUB-FAC").await;
+    let form_data = json!({ "name": "First name" });
+    let document = change_document_for(&app, &token, type_id, "FACILITY", site, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    correct(&app, &token, document, json!({ "name": "Corrected name" })).await;
+    let resubmitted = submit(&app, &token, document).await;
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+
+    decide(&app, &reviewer, document, "APPROVE").await;
+    let name: String = sqlx::query_scalar("SELECT name FROM mdm_facilities WHERE id = $1")
+        .bind(site)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the facility");
+    assert_eq!(name, "Corrected name");
+    assert_eq!(
+        events(&trail(&app, &token, "FACILITY", site).await)[1..],
+        [
+            "Facility.ChangeRequested CHANGE_REQUEST",
+            "Facility.ChangeApproved APPROVE"
+        ]
+    );
+}
+
+/// **Races, staged** ([#1017] criterion 12): a resubmit against the owner's
+/// cancel while returned, and two resubmits of one document, over several
+/// rounds. Each answers 200 or 409, never 500, with no deadlock, and no round
+/// ends resubmitted with the record unparked.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn resubmits_racing_a_cancel_or_each_other_settle_cleanly() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-race").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_RACE", reviewer.id, "PARTY").await;
+    let deadlocks = common::deadlocks_so_far(&app).await;
+
+    for round in 0..6 {
+        let supplier = party(&app, &token, &format!("MDM-RESUB-RACE-{round}")).await;
+        let form_data = json!({ "description": format!("round {round}") });
+        let document = change_document(&app, &token, type_id, supplier, form_data).await;
+        submitted_and_returned(&app, &token, &reviewer, document).await;
+        let task = open_task(&app, document)
+            .await
+            .expect("the correction task");
+
+        let (first, second) = if round % 2 == 0 {
+            let uri = format!("/api/v1/workflow/tasks/{task}/decision");
+            let cancel = app.post(&uri, Some(&token), json!({ "action": "REJECT" }));
+            tokio::join!(submit(&app, &token, document), cancel)
+        } else {
+            tokio::join!(
+                submit(&app, &token, document),
+                submit(&app, &token, document)
+            )
+        };
+
+        let answers = [first.status, second.status];
+        for (answer, body) in answers.iter().zip([&first.body, &second.body]) {
+            assert!(
+                [StatusCode::OK, StatusCode::CONFLICT].contains(answer),
+                "round {round}: {answer} {body}"
+            );
+        }
+        assert!(
+            answers.contains(&StatusCode::OK),
+            "round {round}: {answers:?}"
+        );
+        let parked = record_status(&app, supplier).await == "PENDING_APPROVAL";
+        let in_review = document_status(&app, document).await == "PENDING_APPROVAL";
+        assert_eq!(in_review, parked, "round {round}: resubmitted iff parked");
+    }
+
+    assert_eq!(
+        common::deadlocks_so_far(&app).await,
+        deadlocks,
+        "no deadlock"
+    );
+}
+
+/// **A resubmit locks the open change row before the record** ([#1017]
+/// criterion 11), `settle`'s order, shown without a race. The holder takes
+/// the change row, as a settlement does before the record; the resubmit
+/// waits on it. While it waits it must not hold the record, or the
+/// settlement's next step would close a cycle: the holder takes the party's
+/// row `NOWAIT` and is granted it. The resubmit then completes.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_locks_the_change_row_before_the_record() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let app = Arc::new(TestApp::spawn().await);
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-order").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_ORDER", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-ORDER").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+
+    let mut holder = app.pool.begin().await.expect("a transaction");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("the holder's pid");
+    sqlx::query("SELECT 1 FROM mdm_change_requests WHERE document_id = $1 FOR UPDATE")
+        .bind(document)
+        .execute(&mut *holder)
+        .await
+        .expect("hold the change row");
+
+    let resubmit = {
+        let app = Arc::clone(&app);
+        let token = token.clone();
+        tokio::spawn(async move { submit(&app, &token, document).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while common::lock_wait(&app.pool, pid).await.is_none() {
+        assert!(
+            !resubmit.is_finished(),
+            "the resubmit finished without waiting"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the resubmit was never seen waiting"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let record = sqlx::query("SELECT 1 FROM mdm_parties WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(supplier)
+        .execute(&mut *holder)
+        .await;
+    assert!(
+        record.is_ok(),
+        "the resubmit holds the record while it waits on the change row: {record:?}"
+    );
+    holder.commit().await.expect("release both");
+
+    let resubmitted = resubmit.await.expect("the resubmit runs");
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+}
+
+/// **A resubmit re-pointed at a record another change has parked is refused
+/// by name** ([#1017] criterion 8). The record it now names is parked, so the
+/// parked check alone would pass it and update this document's change while
+/// it named the other record: the re-pointing refusal is what stops it, with
+/// its own message, and neither change nor record moves.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_re_pointed_at_a_parked_record_is_refused() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-parked").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_PARKED", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-PARKED-1").await;
+    let elsewhere = party(&app, &token, "MDM-RESUB-PARKED-2").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+
+    let other = change_document(
+        &app,
+        &token,
+        type_id,
+        elsewhere,
+        json!({ "description": "C" }),
+    )
+    .await;
+    let parked = submit(&app, &token, other).await;
+    assert_eq!(parked.status, StatusCode::OK, "{}", parked.body);
+    let raised = change_rows(&app, document).await;
+    let other_raised = change_rows(&app, other).await;
+
+    let repointed = app
+        .put(
+            &format!("/api/v1/documents/{document}"),
+            Some(&token),
+            json!({ "entityType": "PARTY", "entityId": elsewhere }),
+        )
+        .await;
+    assert_eq!(repointed.status, StatusCode::OK, "{}", repointed.body);
+    let refused = submit(&app, &token, document).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let message = refused.body["error"]["message"]
+        .as_str()
+        .expect("a message");
+    assert!(
+        message.contains("raised against another record"),
+        "{message}"
+    );
+
+    assert_eq!(document_status(&app, document).await, "RETURNED");
+    assert_eq!(change_rows(&app, document).await, raised);
+    assert_eq!(change_rows(&app, other).await, other_raised);
+    assert_eq!(record_status(&app, supplier).await, "PENDING_APPROVAL");
+    assert_eq!(record_status(&app, elsewhere).await, "PENDING_APPROVAL");
+}
+
+/// **A resubmit moves `updated_by` to whoever resubmitted** ([#1017]
+/// criterion 2), over a value already there: the column is set to the
+/// reviewer before the resubmit, and the administrator's resubmit replaces
+/// it. A write that kept a stored `updated_by` would pass a test that starts
+/// from `NULL`.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+#[tokio::test]
+async fn a_resubmit_moves_updated_by_to_the_resubmitter() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-resubmit-by").await;
+    let type_id = returnable_type(&app, &token, "MDM_RESUB_BY", reviewer.id, "PARTY").await;
+    let supplier = party(&app, &token, "MDM-RESUB-BY").await;
+    let form_data = json!({ "description": "A" });
+    let document = change_document(&app, &token, type_id, supplier, form_data).await;
+    submitted_and_returned(&app, &token, &reviewer, document).await;
+    sqlx::query("UPDATE mdm_change_requests SET updated_by = $2 WHERE document_id = $1")
+        .bind(document)
+        .bind(reviewer.id)
+        .execute(&app.pool)
+        .await
+        .expect("another user's updated_by");
+
+    let resubmitted = submit(&app, &token, document).await;
+    assert_eq!(resubmitted.status, StatusCode::OK, "{}", resubmitted.body);
+
+    let administrator: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+        .bind(common::ADMIN_USERNAME)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the administrator");
+    let rows = change_rows(&app, document).await;
+    assert_eq!(rows.len(), 1, "one change row");
+    assert_eq!(
+        rows[0].3,
+        Some(administrator),
+        "updated_by is the resubmitter"
+    );
+}

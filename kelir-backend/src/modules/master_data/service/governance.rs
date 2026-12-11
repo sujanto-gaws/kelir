@@ -182,6 +182,22 @@ pub fn governed_entity(target_entity_type: Option<&str>) -> Option<GovernedEntit
 ///    what makes the answer true when two submissions arrive at once.
 ///
 /// Returns the `CHANGE_REQUEST` row the caller writes after the commit.
+///
+/// # A resubmission updates the change it already has ([#1017])
+///
+/// A `RETURNED` document settles nothing, so its change stays open and its
+/// record parked. Its resubmission re-validates the corrected form above, then
+/// moves the open change's `updated_at` and `updated_by` and writes nothing
+/// else, and returns `None`: no audit row (the product owner's ruling, plan 23
+/// §8). The approval reads the document's form, so the correction is what it
+/// applies.
+///
+/// **Locks: the open change row, then the record**, after the instance and the
+/// document the submit has taken. `settle` takes the change row before the
+/// record too, so the two cannot cycle; a first submit finds no change row and
+/// locks only the record, as before.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
 pub async fn raise(
     transaction: &mut sqlx::PgTransaction<'_>,
     tenant_id: Uuid,
@@ -190,10 +206,17 @@ pub async fn raise(
     document_id: Uuid,
     form_data: &Value,
     actor: Option<Uuid>,
-) -> Result<GovernedAudit, AppError> {
+) -> Result<Option<GovernedAudit>, AppError> {
     // The change itself, checked at the moment it is proposed rather than at
     // the moment it is approved. See `domain::governance`'s header.
     let _change = domain::read_change(entity, form_data)?;
+
+    if let Some(open) =
+        repo::lock_open_change_for_document(transaction, tenant_id, document_id).await?
+    {
+        resubmitted(transaction, tenant_id, entity, entity_id, &open, actor).await?;
+        return Ok(None);
+    }
 
     let current = repo::lock_record_status(transaction, tenant_id, entity, entity_id)
         .await?
@@ -252,13 +275,47 @@ pub async fn raise(
         });
     }
 
-    Ok(GovernedAudit {
+    Ok(Some(GovernedAudit {
         tenant_id,
         entity,
         entity_id,
         actor,
         step: Step::Requested { from: current },
-    })
+    }))
+}
+
+/// The resubmission of a document whose change is still open ([#1017]):
+/// refused if the document now links another record, or if its record is no
+/// longer parked; otherwise the change is marked as moved.
+///
+/// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+async fn resubmitted(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    entity: GovernedEntity,
+    entity_id: Uuid,
+    open: &domain::ChangeRequest,
+    actor: Option<Uuid>,
+) -> Result<(), AppError> {
+    // Before any record is locked, so a refusal touches neither.
+    if (open.entity, open.entity_id) != (entity, entity_id) {
+        return Err(domain::change_re_pointed());
+    }
+
+    let current = repo::lock_record_status(transaction, tenant_id, entity, entity_id).await?;
+
+    if !current.is_some_and(RecordStatus::is_parked) {
+        return Err(domain::moved_since_parked(current));
+    }
+
+    if repo::touch_change_request(transaction, tenant_id, open.id, actor).await? == 0 {
+        // Unreachable: the row was read open under `FOR UPDATE` above.
+        return Err(AppError::Internal {
+            source: anyhow::anyhow!("change {} was locked open and then not updated", open.id),
+        });
+    }
+
+    Ok(())
 }
 
 /// Applies or refuses the change a document was carrying, **in the transaction
@@ -594,13 +651,24 @@ async fn apply(
     // refusal: it was readable when it was raised, `mark_submitted` is the last
     // write to `form_data_json`, and an approval that cannot be applied is a
     // state this design says cannot happen. If it does, it says so.
+    //
+    // **One that reads and now alters nothing is a refusal** ([#1045]): a
+    // change of a blank alone, raised before a blank was read as absent. The
+    // approval is refused by name and the rejection, which never reads the
+    // change, completes.
+    //
+    // [#1045]: https://github.com/sujanto-gaws/kelir/issues/1045
     let proposed =
-        domain::read_change(change.entity, form_data).map_err(|error| AppError::Internal {
+        domain::parse_change(change.entity, form_data).map_err(|error| AppError::Internal {
             source: anyhow::anyhow!(
                 "document {} was approved carrying a change that no longer reads as one: {error:?}",
                 change.document_id
             ),
         })?;
+
+    if proposed.is_empty() {
+        return Err(domain::nothing_to_apply());
+    }
 
     let written = match proposed {
         domain::ProposedChange::Party(party) => {

@@ -309,6 +309,51 @@ a major version (release process §1).
   warning naming the variable and the workflow, not the value. Publish is
   unchanged. JWSS R-28.
 
+- **A governed party change's blank `description` or `externalId` leaves
+  the stored value** ([#1045](https://github.com/sujanto-gaws/kelir/issues/1045),
+  FR-MDM-010, the product owner's rulings of 2026-12-10). This closes the
+  `[1.0.0]` note that a governed change's `description` was not covered. A
+  blank one, empty, whitespace or invisible alone (such as U+200B), was
+  applied at approval over the stored value. It is now absent, as on a
+  direct edit: beside another field, the other is applied and the blank one
+  is left as it is, and `Party.ChangeApproved` names no move of it. Visible
+  text is stored trimmed, with an invisible character at its edge kept.
+  **A change of a blank alone is now refused when it is raised**, at
+  submit, with 422 `CHANGE_EMPTY`, and the submit rolls back. One raised
+  before the upgrade answers 409 `CONFLICT` at approval, saying why, and
+  its rejection completes. The document's stored form data is not
+  rewritten. No migration.
+
+- **A direct party or facility edit checks *awaiting approval* on the row it
+  locks** ([#1062](https://github.com/sujanto-gaws/kelir/issues/1062),
+  FR-MDM-010, FR-AUD-002). `PUT /api/v1/master-data/parties/{id}` and
+  `PUT /api/v1/master-data/facilities/{id}` read the record on the pool,
+  checked it there, and updated with no status predicate, so a governed
+  change parked in between did not stop the edit, and the audit row's
+  `old_value`, a party's status-change flag and its status-history row could
+  describe a row another edit had already replaced. Each edit now reads the
+  record again inside its transaction under `FOR NO KEY UPDATE`, the lock
+  its `UPDATE` already took, and refuses with the same 409 `CONFLICT`, or
+  answers 404 for a record deleted in between, from that read. Two party
+  edits naming each other in a relationship do not deadlock. A request that
+  does not race behaves as before. No migration.
+
+- **A returned governed document can be resubmitted**
+  ([#1017](https://github.com/sujanto-gaws/kelir/issues/1017), FR-MDM-010,
+  FR-WF-008, the product owner's ruling in plan 23 §8). A document whose type
+  governs a party or facility, returned for correction, answered 409
+  *already has a change awaiting approval* on resubmit, so its only way out
+  was to be cancelled. The resubmit now updates the open change: the
+  corrected form is validated again, the change's `updated_at` and
+  `updated_by` move, the record stays at `PENDING_APPROVAL`, **no new audit
+  event** is written, and the approval applies the corrected form. An
+  invalid correction answers 422 and the resubmit rolls back. **A new
+  refusal**: a resubmit whose document now links a different record from
+  the one its change parked answers 409 `CONFLICT`, and neither record is
+  touched; one whose record has moved out of `PENDING_APPROVAL` answers 409
+  naming where it is. A return still settles nothing, and a resubmit takes
+  no number. No migration.
+
 ## [1.0.0] — 2026-12-08
 
 `v1.0.0` is the 1.0 tag for the SRS's `Must` set. It follows two hardening

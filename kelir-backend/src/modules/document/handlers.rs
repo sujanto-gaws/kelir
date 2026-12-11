@@ -164,8 +164,8 @@ async fn delete_document(
         (status = 200, description = "Submitted, with its number assigned and the server's own form data stored", body = Document),
         (status = 403, description = "Missing document:submit"),
         (status = 404, description = "No such document"),
-        (status = 409, description = "The document is not a draft or a returned document, or its workflow changed while it was being submitted"),
-        (status = 422, description = "The form data does not satisfy its definition, the type has no numbering rule, or its selected workflow binding cannot start an approval: WORKFLOW_NOT_PUBLISHED at documentTypeId for a deleted or deprecated revision of the tenant, WORKFLOW_NOT_FOUND there for one of another tenant or none (#774)")
+        (status = 409, description = "The document is not a draft or a returned document, or its workflow changed while it was being submitted, or, for a governed master-data change: another change to its record is in flight, a returned document now links a record other than the one its open change was raised against, or that record is no longer at PENDING_APPROVAL (#1017)"),
+        (status = 422, description = "The form data does not satisfy its definition, the type has no numbering rule, or its selected workflow binding cannot start an approval: WORKFLOW_NOT_PUBLISHED at documentTypeId for a deleted or deprecated revision of the tenant, WORKFLOW_NOT_FOUND there for one of another tenant or none (#774), or a governed master-data change would alter nothing (CHANGE_EMPTY at formData; a blank value is no change, so a change of only blanks is empty, #1045)")
     ),
     security(("bearer" = []))
 )]

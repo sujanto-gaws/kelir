@@ -348,7 +348,9 @@ pub async fn submit_document(
     // either, and the workflow engine below learns neither (#255 AC6).
     //
     // Its audit row, and that of any settle the workflow reaches in this same
-    // transaction, is written after the commit (#1002).
+    // transaction, is written after the commit (#1002). A resubmission's
+    // change is already open: it is re-validated and updated, and has no
+    // audit row of its own (#1017).
     let mut after_commit = AfterCommit::raised(
         raise_governed_change(&mut transaction, tenant_id, id, &locked, &form_data, actor).await?,
     );
@@ -834,5 +836,4 @@ async fn raise_governed_change(
         actor,
     )
     .await
-    .map(Some)
 }

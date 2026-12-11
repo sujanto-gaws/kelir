@@ -309,7 +309,9 @@ async fn claim_task(
         (status = 404, description = "No such task"),
         (status = 409, description = "The task was already decided, or the process moved underneath \
                                       the decision, or this document carries a master-data change \
-                                      whose record is no longer at PENDING_APPROVAL (#322)"),
+                                      whose record is no longer at PENDING_APPROVAL (#322) or whose \
+                                      change holds only blank values and would alter nothing \
+                                      (#1045; reject it to close the task)"),
         (status = 422, description = "The definition has no such transition from where the process is, \
                                       or the transition requires a comment and none was given \
                                       (COMMENT_REQUIRED; a blank comment is none, and blank is \
