@@ -99,8 +99,9 @@ use object_store::aws::{AwsAuthorizer, AwsCredential};
 use object_store::client::HttpRequestBody;
 use object_store::path::Path as ObjectPath;
 use object_store::{
-    GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
-    PutMultipartOptions, PutOptions, PutPayload, PutResult, UploadPart,
+    CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload, ObjectMeta,
+    ObjectStore, ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+    UploadPart,
 };
 use serde_json::{json, Value};
 use sha2::Digest;
@@ -356,10 +357,11 @@ impl ObjectStore for Watched {
 
         let result = self.inner.get_opts(location, options).await?;
 
-        let (meta, range, attributes) = (
+        let (meta, range, attributes, extensions) = (
             result.meta.clone(),
             result.range.clone(),
             result.attributes.clone(),
+            result.extensions.clone(),
         );
         let flow = Arc::clone(&self.flow);
         let fail_after = self.fail_read_after;
@@ -405,11 +407,15 @@ impl ObjectStore for Watched {
             meta,
             range,
             attributes,
+            extensions,
         })
     }
 
-    async fn delete(&self, location: &ObjectPath) -> object_store::Result<()> {
-        self.inner.delete(location).await
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<ObjectPath>>,
+    ) -> BoxStream<'static, object_store::Result<ObjectPath>> {
+        self.inner.delete_stream(locations)
     }
 
     fn list(
@@ -426,16 +432,13 @@ impl ObjectStore for Watched {
         self.inner.list_with_delimiter(prefix).await
     }
 
-    async fn copy(&self, from: &ObjectPath, to: &ObjectPath) -> object_store::Result<()> {
-        self.inner.copy(from, to).await
-    }
-
-    async fn copy_if_not_exists(
+    async fn copy_opts(
         &self,
         from: &ObjectPath,
         to: &ObjectPath,
+        options: CopyOptions,
     ) -> object_store::Result<()> {
-        self.inner.copy_if_not_exists(from, to).await
+        self.inner.copy_opts(from, to, options).await
     }
 }
 
@@ -889,7 +892,9 @@ impl Watching {
             .body(HttpRequestBody::empty())
             .expect("a request");
 
-        AwsAuthorizer::new(&credential, "s3", &config.storage_region).authorize(&mut signed, None);
+        AwsAuthorizer::new(&credential, "s3", &config.storage_region)
+            .try_authorize(&mut signed, None)
+            .expect("the request is signed");
 
         let mut sending =
             reqwest::Client::new().request(signed.method().clone(), signed.uri().to_string());

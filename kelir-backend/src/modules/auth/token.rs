@@ -86,13 +86,11 @@ pub fn issue_access_token(
         iat: issued_at.timestamp(),
     };
 
-    let token = encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
-    .map_err(|error| AppError::Internal {
-        source: anyhow::anyhow!("failed to sign access token: {error}"),
+    let key = EncodingKey::from_secret(secret.as_bytes()).map_err(unusable_secret)?;
+    let token = encode(&Header::new(Algorithm::HS256), &claims, &key).map_err(|error| {
+        AppError::Internal {
+            source: anyhow::anyhow!("failed to sign access token: {error}"),
+        }
     })?;
 
     Ok((token, expires_at))
@@ -104,20 +102,40 @@ pub fn issue_access_token(
 /// not something a caller needs, and distinguishing "expired" from "forged"
 /// tells an attacker which half of the problem to work on.
 pub fn verify_access_token(secret: &str, token: &str) -> Result<AccessClaims, AppError> {
+    let key = DecodingKey::from_secret(secret.as_bytes()).map_err(unusable_secret)?;
+
+    decode::<AccessClaims>(token, &key, &access_token_validation())
+        .map(|data| data.claims)
+        .map_err(|error| {
+            tracing::debug!(error = ?error, "access token rejected");
+            AppError::Unauthorized
+        })
+}
+
+/// `jsonwebtoken` 12 refuses an empty HMAC secret when the key is built (#835).
+///
+/// **Unreachable from a running server**: `config.rs` refuses a blank
+/// `KELIR_JWT_SECRET` at startup in every environment. Should it happen, it is the server's
+/// fault and not the caller's, so it is the internal error rather than a 401
+/// or a panic.
+fn unusable_secret(error: jsonwebtoken::errors::Error) -> AppError {
+    AppError::Internal {
+        source: anyhow::anyhow!("the token signing secret is unusable: {error}"),
+    }
+}
+
+/// What an access token must satisfy besides its signature: HS256 only, and an
+/// `exp` that is present, an integer and not past, with no leeway.
+///
+/// **A function of its own so the tests can hold it apart from
+/// [`AccessClaims`]**, whose `exp: i64` refuses a missing or string `exp` by
+/// itself and would hide a `Validation` that stopped asking for one (#835).
+fn access_token_validation() -> Validation {
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
     validation.leeway = ACCESS_TOKEN_LEEWAY_SECONDS;
 
-    decode::<AccessClaims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map(|data| data.claims)
-    .map_err(|error| {
-        tracing::debug!(error = ?error, "access token rejected");
-        AppError::Unauthorized
-    })
+    validation
 }
 
 /// An opaque refresh token and the digest stored against it.
@@ -229,7 +247,7 @@ mod tests {
         let token = encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(SECRET.as_bytes()),
+            &EncodingKey::from_secret(SECRET.as_bytes()).expect("a key"),
         )
         .expect("signs");
 
@@ -252,7 +270,7 @@ mod tests {
         encode(
             &Header::new(Algorithm::HS256),
             &claims,
-            &EncodingKey::from_secret(SECRET.as_bytes()),
+            &EncodingKey::from_secret(SECRET.as_bytes()).expect("a key"),
         )
         .expect("signs")
     }
@@ -289,6 +307,127 @@ mod tests {
     fn rejects_nonsense() {
         assert!(verify_access_token(SECRET, "").is_err());
         assert!(verify_access_token(SECRET, "not.a.token").is_err());
+    }
+
+    /// Signed with [`SECRET`] under `algorithm`, over `claims` exactly as
+    /// given, so a test can leave `exp` out.
+    fn signed(algorithm: Algorithm, claims: &serde_json::Value) -> String {
+        encode(
+            &Header::new(algorithm),
+            claims,
+            &EncodingKey::from_secret(SECRET.as_bytes()).expect("a key"),
+        )
+        .expect("signs")
+    }
+
+    /// Claims that verify, as JSON so a test can bend one of them.
+    fn valid_claims() -> serde_json::Value {
+        let now = Utc::now().timestamp();
+
+        serde_json::json!({
+            "sub": Uuid::now_v7(),
+            "tenant_id": Uuid::now_v7(),
+            "username": "user.john",
+            "roles": [],
+            "permissions": [],
+            "exp": now + 600,
+            "iat": now - 300,
+        })
+    }
+
+    /// Refused by [`verify_access_token`] as `Unauthorized`, and by its
+    /// `Validation` alone, so a refusal only [`AccessClaims`]' field types
+    /// would make cannot stand in for one the `Validation` stopped making.
+    fn refused(token: &str) -> bool {
+        let by_validation = decode::<serde_json::Value>(
+            token,
+            &DecodingKey::from_secret(SECRET.as_bytes()).expect("a key"),
+            &access_token_validation(),
+        )
+        .is_err();
+
+        by_validation
+            && matches!(
+                verify_access_token(SECRET, token),
+                Err(AppError::Unauthorized)
+            )
+    }
+
+    /// #835 AC7. The control first: the same claims under HS256 verify.
+    #[test]
+    fn only_hs256_is_accepted_even_with_the_right_secret() {
+        assert!(!refused(&signed(Algorithm::HS256, &valid_claims())));
+        assert!(refused(&signed(Algorithm::HS384, &valid_claims())));
+        assert!(refused(&signed(Algorithm::HS512, &valid_claims())));
+    }
+
+    /// #835 AC7: `alg: none` and an empty signature.
+    #[test]
+    fn an_unsigned_token_is_refused() {
+        use base64::engine::{general_purpose::URL_SAFE_NO_PAD, Engine};
+
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(valid_claims().to_string());
+
+        assert!(refused(&format!("{header}.{payload}.")));
+    }
+
+    /// #835 AC7: an `exp` that is absent, or not an integer, is not one.
+    ///
+    /// **A float is refused by [`AccessClaims`] and not by the `Validation`**,
+    /// which reads a fractional NumericDate as RFC 7519 allows; so that case is
+    /// held through [`verify_access_token`] only. Recorded on 9.3.1.
+    #[test]
+    fn a_token_without_a_usable_exp_is_refused() {
+        let mut missing = valid_claims();
+        missing.as_object_mut().expect("an object").remove("exp");
+        assert!(refused(&signed(Algorithm::HS256, &missing)));
+
+        let mut string = valid_claims();
+        string["exp"] = serde_json::json!((Utc::now().timestamp() + 600).to_string());
+        assert!(refused(&signed(Algorithm::HS256, &string)));
+
+        let mut float = valid_claims();
+        float["exp"] = serde_json::json!(Utc::now().timestamp() as f64 + 600.5);
+        assert!(matches!(
+            verify_access_token(SECRET, &signed(Algorithm::HS256, &float)),
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    /// #835 AC7, as `main` answered under 9.3.1 before the upgrade: a token
+    /// carrying an `aud` is refused, because none is expected and one that is
+    /// present is checked; a future `nbf` is accepted, because `nbf` is not.
+    #[test]
+    fn aud_and_nbf_are_answered_as_before_the_upgrade() {
+        let mut audience = valid_claims();
+        audience["aud"] = serde_json::json!("kelir");
+        assert!(refused(&signed(Algorithm::HS256, &audience)));
+
+        let mut not_before = valid_claims();
+        not_before["nbf"] = serde_json::json!(Utc::now().timestamp() + 3600);
+        assert!(verify_access_token(SECRET, &signed(Algorithm::HS256, &not_before)).is_ok());
+    }
+
+    /// Minted by `jsonwebtoken` 9.3.1 with [`SECRET`] and an `exp` in 2100, so
+    /// a token issued before the upgrade is one after it, through a rolling
+    /// restart (#835 AC7).
+    const GOLDEN_9_3_1: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.\
+        eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJ0ZW5hbnRfaWQiOiIwMDAwMDAwMC0w\
+        MDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDIiLCJ1c2VybmFtZSI6InVzZXIuam9obiIsInJvbGVzIjpbIlJPTEUtQURN\
+        SU4iXSwicGVybWlzc2lvbnMiOlsiaWRlbnRpdHk6dXNlcjpyZWFkIl0sImV4cCI6NDEwMjQ0NDgwMCwiaWF0Ijo0MTAy\
+        NDQzOTAwfQ.F7XvzdMCxYOEgu3WOnewUDjG4G0lZ9tdGnJBurLI-PM";
+
+    #[test]
+    fn a_token_minted_by_the_previous_library_still_verifies() {
+        let claims = verify_access_token(SECRET, GOLDEN_9_3_1).expect("verifies");
+
+        assert_eq!(claims.sub, Uuid::from_u128(1));
+        assert_eq!(claims.tenant_id, Uuid::from_u128(2));
+        assert_eq!(claims.username, "user.john");
+        assert_eq!(claims.roles, ["ROLE-ADMIN"]);
+        assert_eq!(claims.permissions, ["identity:user:read"]);
+        assert_eq!((claims.iat, claims.exp), (4_102_443_900, 4_102_444_800));
     }
 
     #[test]

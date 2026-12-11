@@ -417,7 +417,7 @@ async fn by_decision_d_104_a_locked_users_access_token_works_until_it_expires() 
 fn aged(access: &str, seconds: i64) -> String {
     let mut claims = jsonwebtoken::decode::<Value>(
         access,
-        &jsonwebtoken::DecodingKey::from_secret(common::JWT_SECRET.as_bytes()),
+        &jsonwebtoken::DecodingKey::from_secret(common::JWT_SECRET.as_bytes()).expect("a key"),
         &jsonwebtoken::Validation::new(Algorithm::HS256),
     )
     .expect("the application's own token verifies under the test secret")
@@ -1051,7 +1051,7 @@ fn signed_token(claims: &Value) -> String {
     encode(
         &Header::new(Algorithm::HS256),
         claims,
-        &EncodingKey::from_secret(common::JWT_SECRET.as_bytes()),
+        &EncodingKey::from_secret(common::JWT_SECRET.as_bytes()).expect("a key"),
     )
     .expect("claims sign")
 }
@@ -2407,7 +2407,7 @@ async fn a_refresh_whose_token_is_deleted_while_it_waits_is_refused_and_not_toke
 fn roles_claim(access: &str) -> Vec<String> {
     let claims = jsonwebtoken::decode::<Value>(
         access,
-        &jsonwebtoken::DecodingKey::from_secret(common::JWT_SECRET.as_bytes()),
+        &jsonwebtoken::DecodingKey::from_secret(common::JWT_SECRET.as_bytes()).expect("a key"),
         &jsonwebtoken::Validation::new(Algorithm::HS256),
     )
     .expect("the application's own token verifies under the test secret")

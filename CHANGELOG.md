@@ -182,6 +182,20 @@ a major version (release process §1).
   covers the three screens with the sidebar open and closed. What a
   notification says, and table behaviour, are unchanged.
 
+- **`object_store` 0.14, `jsonwebtoken` 12 and `lettre` 0.11.26 close nine
+  advisories** ([#835](https://github.com/sujanto-gaws/kelir/issues/835)).
+  `quick-xml` moves to 0.41.0 (RUSTSEC-2026-0194, -0195), `jsonwebtoken` to
+  12.0.0 (GHSA-h395-gr6q-cpjc), `lettre` to 0.11.26 (RUSTSEC-2026-0665 to
+  -0669, among them SMTP command and header injection) and `quinn-udp` to
+  0.5.16 (RUSTSEC-2026-0538). Tokens, stored objects and object keys are
+  unchanged: a token issued before the upgrade still verifies, an object
+  written before it reads back under the same `storage_reference`, and a
+  missing object is still 404 *Attachment file not found* whether the store
+  names the key or the bucket. `jsonwebtoken` uses its `rust_crypto` backend.
+  `object_store` brings `reqwest` 0.13 beside the integration client's 0.12;
+  `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
+  advisories under *Known limitations* ignored.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
@@ -510,6 +524,17 @@ a major version (release process §1).
   touched; one whose record has moved out of `PENDING_APPROVAL` answers 409
   naming where it is. A return still settles nothing, and a resubmit takes
   no number. No migration.
+
+### Known limitations
+
+- **Four dependency advisories stay, accepted by the product owner**
+  ([#835](https://github.com/sujanto-gaws/kelir/issues/835), 2026-12-11).
+  `rsa` RUSTSEC-2023-0071 is not shipped: 0.9.10 is reached only through
+  `sqlx-mysql`, which is not enabled, and no 0.9 fix exists (`jsonwebtoken`
+  12 ships the patched 0.10). `libsqlite3-sys` RUSTSEC-2026-0459 is not
+  shipped (`sqlx-sqlite` is off), and its fix needs a newer `sqlx`.
+  `chrono` RUSTSEC-2026-0543 and `humantime` RUSTSEC-2026-0542 (still through
+  `object_store`) are *unmaintained* warnings with no patched version.
 
 ## [1.0.0] — 2026-12-08
 

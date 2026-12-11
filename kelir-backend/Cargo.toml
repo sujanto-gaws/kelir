@@ -20,7 +20,17 @@ datalogic-rs = { version = "=5.2.0", features = ["serde_json"] }
 # allocate its result there.
 bumpalo = "3"
 # JWT access tokens (architecture 01 section 18.1).
-jsonwebtoken = "9"
+#
+# **Since 10 the caller picks a crypto backend, and this picks `rust_crypto`**
+# (#835, the product owner's rulings of 2026-12-11): pure Rust, so it asks the
+# release image for no C build of its own. **12 and not 10**, because 10's
+# `rust_crypto` ships `rsa` 0.9, `crypto-bigint` 0.5 and `curve25519-dalek` 4,
+# each under an advisory no 10.x can reach the fix for (RUSTSEC-2023-0071,
+# -2026-0387, -2026-0620); 12 brings the fixed versions. Kelir signs and accepts
+# HS256 only (`auth::token`). `use_pem` is off: no key here is PEM.
+jsonwebtoken = { version = "12.0.0", default-features = false, features = [
+    "rust_crypto",
+] }
 rand = "0.8"
 # JFSS §5's `pattern` keyword and the Validation Rule Registry §3.1 `regex`
 # rule, on the server side of a `both`-scoped check. Added by #164: the browser
@@ -54,7 +64,7 @@ regex = "1"
 # provisions the bucket; the application is given credentials that can put and
 # get objects in one, which is the privilege it should hold. `deploy/docker`
 # creates it, and CI creates it in the job that needs it.
-object_store = { version = "0.12", features = ["aws"] }
+object_store = { version = "0.14", features = ["aws"] }
 # The `Stream` an object is read as: a download's body and the scan's input
 # (#834). Already in the tree through `object_store`, at this version, so it adds
 # no crate to the build.
@@ -120,8 +130,10 @@ uuid = { version = "1", features = ["v7", "serde"] }
 # hand-written URL parser is the thing this avoids owning.
 url = "2"
 # The outbound HTTP client behind an administrator's test call (FR-INT-002,
-# #547). Already in the tree through `object_store`, at this version and with
-# these features, so it adds no new crate to the build.
+# #547). **Not the `reqwest` `object_store` uses**: 0.14 moved to 0.13, and this
+# stays on 0.12 so the outbound trust roots do not change (the product owner's
+# ruling of 2026-12-11 on #835). Moving it is a follow-up; hyper and rustls are
+# still one copy each.
 #
 # `default-features = false` for `lettre`'s reason: the default is
 # `native-tls`, and every other TLS user here is rustls. `system-proxy` goes
@@ -154,7 +166,7 @@ jsonschema = { version = "0.51.0", default-features = false }
 # **This is not the notification module.** Phase 6 owns templates, channels,
 # retries and the outbox; this sends one message directly, which is the
 # smallest thing that makes the reset flow real rather than logged.
-lettre = { version = "0.11.23", default-features = false, features = [
+lettre = { version = "0.11.26", default-features = false, features = [
     "smtp-transport",
     "tokio1-rustls",
     "tokio1-rustls-tls",

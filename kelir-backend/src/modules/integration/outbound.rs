@@ -162,6 +162,8 @@ pub async fn send(
     correlation_id: &str,
     timeout: Duration,
 ) -> Result<RawAnswer, TestCallError> {
+    // `reqwest` 0.12 names `ring` when no rustls provider is installed;
+    // `crate::rustls_providers` holds that it still does.
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()

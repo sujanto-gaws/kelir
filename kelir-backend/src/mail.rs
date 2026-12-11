@@ -133,6 +133,8 @@ impl Mailer {
         } else {
             AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(config.smtp_host.trim())
                 .port(config.smtp_port)
+                // lettre names a rustls provider when none is installed;
+                // `crate::rustls_providers` holds that it still does.
                 .tls(Tls::Required(TlsParameters::new(
                     config.smtp_host.trim().to_owned(),
                 )?))
