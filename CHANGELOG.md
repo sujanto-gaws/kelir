@@ -104,6 +104,17 @@ a major version (release process §1).
   guide §8). A provisioned host keeps the old timer until the provisioner is
   re-run, above.
 
+- **A claimed task whose user or owner no longer resolves can be found**
+  ([#893](https://github.com/sujanto-gaws/kelir/issues/893), FR-WF-004,
+  FR-WF-017). Since [#762](https://github.com/sujanto-gaws/kelir/issues/762)
+  the inbox hides a claimed task whose every decision edge fails to resolve,
+  and when one of them names a user or the document's owner nothing listed
+  it. Installation guide §9 now prints a query that does, across tenants:
+  each such task, its holder and the unresolved edge, resolved as the inbox
+  resolves it, with the rows that have a data remedy told from those that
+  have none. A test runs it as printed. No route, no cancel (**D-141** E,
+  ADR-0042), no migration and no API change.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
