@@ -236,11 +236,19 @@
 //! * **Its edges name a person who does not resolve** ([#762]): a `USER`
 //!   whose `userId` is not a uuid, or names a deleted user, another tenant's
 //!   or nobody, or an `OWNER` on a document whose creator is unrecorded,
-//!   deleted or another tenant's. These edges name no role, so **nothing finds
-//!   a claimed one**: neither the stranded task query nor the Roles screen's
-//!   list, which reads a claimed task only through an edge naming the role
-//!   ([#893]). An unclaimed one is listed there under the role it is offered
-//!   to, as any unclaimed task is, and that is its only finder.
+//!   deleted or another tenant's. These edges name no role, so neither the
+//!   stranded task query nor the Roles screen's list finds a claimed one: the
+//!   list reads a claimed task only through an edge naming the role. **The
+//!   finder printed in the same §9 entry does** ([#893]). Its `NOT EXISTS` is
+//!   this clause, so it lists a claimed open task exactly when this clause
+//!   hides it and one of its decision edges is `USER` or `OWNER`, one row per
+//!   such edge, across tenants; `task_inbox.rs` runs it as printed against
+//!   the #762 oracle. A change to this clause is a change to that query. Such
+//!   a task now arises when its user or the document's creator is deleted
+//!   after the raise, since a user delete counts no open work (**D-152** B,
+//!   with [#909]'s claim race), or was raised before #765. An unclaimed one is
+//!   listed on the Roles screen under the role it is offered to, as any
+//!   unclaimed task is, and that is its only finder.
 //!   A reassign is refused as `TARGET_CANNOT_DECIDE`, as for the second kind.
 //!   The remedy is the data where data can reach: restoring the user by SQL,
 //!   clearing `users.deleted_at`, since no route restores one, or setting the
@@ -266,6 +274,7 @@
 //! [#767]: https://github.com/sujanto-gaws/kelir/issues/767
 //! [#893]: https://github.com/sujanto-gaws/kelir/issues/893
 //! [#902]: https://github.com/sujanto-gaws/kelir/issues/902
+//! [#909]: https://github.com/sujanto-gaws/kelir/issues/909
 //!
 //! # This lives in `workflow` and is called from `task_inbox`
 //!

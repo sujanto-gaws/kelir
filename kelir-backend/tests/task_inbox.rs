@@ -3283,6 +3283,54 @@ fn stranded_task_query() -> String {
     body[start..start + end].to_string()
 }
 
+/// The finder §9 prints for a claimed task whose `USER` or `OWNER` edges do
+/// not resolve ([#893]), read from the document, so the test runs what an
+/// operator would paste. Its fence must open in the entry, before the next.
+///
+/// [#893]: https://github.com/sujanto-gaws/kelir/issues/893
+fn claimed_person_task_query() -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../docs/operations/01. Installation and Deployment.md");
+    let document = std::fs::read_to_string(&path).expect("Installation and Deployment reads");
+
+    let entry = document
+        .find("**A task its holder had claimed has vanished from their inbox, and its edges name a person.**")
+        .expect("§9 still has the entry for a task whose edges name a person");
+    let rest = &document[entry..];
+    let next = rest
+        .find("**A check of the audit chain")
+        .expect("§9 still has the entry after it");
+    let fence = rest[..next]
+        .find("```sql")
+        .expect("the entry for a task whose edges name a person prints no query (#893)");
+    let body = &rest[fence..];
+    let start = body.find('\n').expect("the fence ends its line") + 1;
+    let end = body[start..].find("```").expect("the query's fence closes");
+
+    body[start..start + end].to_string()
+}
+
+/// The finder's rows, as `(tenant_code, task_ref, edge_action)`, sorted.
+async fn claimed_person_rows(app: &TestApp) -> Vec<(String, String, String)> {
+    use sqlx::Row;
+    let rows = sqlx::query(&claimed_person_task_query())
+        .fetch_all(&app.pool)
+        .await
+        .expect("the finder as printed runs");
+    let mut found: Vec<(String, String, String)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.get("tenant_code"),
+                row.get("task_ref"),
+                row.get("edge_action"),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
 /// A tenant's administrator, holding every permission in the catalogue in
 /// that tenant, signed in there.
 async fn tenant_administrator(app: &TestApp, tenant_code: &str, username: &str) -> (Uuid, String) {
@@ -11868,6 +11916,25 @@ async fn delete_user_through_the_api(app: &TestApp, token: &str, user: Uuid) {
     );
 }
 
+/// The actions of `task`'s decision edges out of its current state whose
+/// `allowedBy` is `USER` or `OWNER`, as the projection holds them.
+async fn person_edge_actions(app: &TestApp, task: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT tr.action FROM workflow_tasks t
+           JOIN workflow_instances i ON i.id = t.workflow_instance_id
+           JOIN workflow_transitions tr
+             ON tr.workflow_definition_id = i.workflow_definition_id
+            AND tr.from_state = i.current_state
+          WHERE t.id = $1
+            AND tr.action IN ('APPROVE', 'REJECT', 'RETURN')
+            AND tr.allowed_by_json->>'assigneeType' IN ('USER', 'OWNER')",
+    )
+    .bind(task)
+    .fetch_all(&app.pool)
+    .await
+    .expect("the task's person edges")
+}
+
 /// **The inbox and the engine agree on which `USER` and `OWNER` edges
 /// resolve** ([#762]).
 ///
@@ -12580,6 +12647,43 @@ async fn the_inbox_and_the_engine_agree_on_which_user_and_owner_edges_resolve() 
         listed.push(pages.swap_remove(0));
     }
 
+    // #893: the finder printed in §9 lists exactly the claimed rows the engine
+    // refuses whose edges name a person, and those are exactly the claimed
+    // rows the inbox hides that carry such an edge. Asked again after every
+    // decision below, which closes the rows that resolve and changes nothing
+    // the engine refuses.
+    let mut pinned = Vec::new();
+    let mut hidden = Vec::new();
+    for (_, holder, task, expected, claimed) in &tasks {
+        if !*claimed {
+            continue;
+        }
+        let task_ref = task_ref_of(&app, *task).await;
+        // One row per edge naming a person: a mixed row's other edge is not
+        // printed.
+        for action in person_edge_actions(&app, *task).await {
+            let row = ("SYSTEM".to_owned(), task_ref.clone(), action);
+            if *expected == Unresolved {
+                pinned.push(row.clone());
+            }
+            if !listed[*holder].contains(task) {
+                hidden.push(row);
+            }
+        }
+    }
+    pinned.sort();
+    hidden.sort();
+    assert_eq!(
+        hidden, pinned,
+        "the inbox hides a different set of claimed tasks with a person edge from the one the \
+         engine refuses"
+    );
+    let found_before = claimed_person_rows(&app).await;
+    assert_eq!(
+        found_before, pinned,
+        "the #893 finder, as printed in Installation and Deployment §9, lists a different set"
+    );
+
     let mut disagreements = Vec::new();
     for (case, holder, task, expected, claimed) in tasks {
         let (holder_id, token) = (holders[holder].0, holders[holder].1.as_str());
@@ -12629,6 +12733,428 @@ async fn the_inbox_and_the_engine_agree_on_which_user_and_owner_edges_resolve() 
         "the inbox and the engine disagree:\n{}",
         disagreements.join("\n")
     );
+    assert_eq!(
+        claimed_person_rows(&app).await,
+        found_before,
+        "the #893 finder's list changed when the tasks that resolve were decided"
+    );
+}
+
+/// A queue role in `tenant` holding [`WAITING_PERMISSIONS`], and a holder of
+/// it signed in there: their id and token.
+async fn tenant_holder(
+    app: &TestApp,
+    tenant: Uuid,
+    tenant_code: &str,
+    username: &str,
+) -> (Uuid, String) {
+    let queue = fixtures::create_role_with_permissions(
+        &app.pool,
+        tenant,
+        "TI-893-QUEUE",
+        WAITING_PERMISSIONS,
+    )
+    .await;
+    let id = fixtures::create_user(
+        &app.pool,
+        tenant,
+        username,
+        &format!("{username}@example.test"),
+        common::ADMIN_PASSWORD,
+        &[queue],
+    )
+    .await;
+    let token = app
+        .sign_in_to(tenant_code, username, common::ADMIN_PASSWORD)
+        .await;
+    (id, token)
+}
+
+/// A document titled `title` on a new definition whose task is offered to
+/// `TI-893-QUEUE` and decided by `approve` and `reject`, submitted by `admin`
+/// while they resolve and claimed by `holder`. Returns the task.
+async fn claimed_while_live(
+    app: &TestApp,
+    admin: &str,
+    holder: &str,
+    key: &str,
+    title: &str,
+    (approve, reject): (Value, Value),
+) -> Uuid {
+    let definition = two_edge_workflow(key, "TI-893-QUEUE", approve, reject);
+    let workflow = publish_workflow_definition(app, admin, key, definition).await;
+    let type_id = document_type(app, admin, &key.to_uppercase(), workflow).await;
+    let document = submitted_document(app, admin, type_id, title).await;
+    let task = open_task_of(app, document).await;
+    claim(app, holder, task).await;
+    task
+}
+
+/// **The #893 finder spans tenants, says whose each row is, and lists only an
+/// open, live, claimed task** ([#893]).
+///
+/// Each task is raised and claimed while its edges resolve, and stranded by
+/// SQL after: its holder, whom its `USER` edges name, is deleted. One such
+/// task in each of two tenants is listed, each under its own `tenant_code`,
+/// with one row per edge and the holder's deletion beside it. So is a task
+/// whose other edge names a role deleted in its tenant and live, by the same
+/// code, in the other: a live role elsewhere rescues nothing. Copies of the
+/// first task are not listed once closed, `DELEGATED` or soft-deleted.
+///
+/// **Seen red** against the guide before #893, which printed no query for
+/// the entry.
+///
+/// [#893]: https://github.com/sujanto-gaws/kelir/issues/893
+#[tokio::test]
+async fn the_claimed_person_task_finder_spans_tenants() {
+    let app = TestApp::spawn_with(|config| config.multi_tenant = true).await;
+    let token = app
+        .sign_in_to("SYSTEM", common::ADMIN_USERNAME, common::ADMIN_PASSWORD)
+        .await;
+    let (other, other_token) = tenant_administrator(&app, "TNT-893", "ti.893.admin").await;
+
+    let (here_id, here) =
+        tenant_holder(&app, fixtures::SYSTEM_TENANT_ID, "SYSTEM", "ti.893.here").await;
+    let (there_id, there) = tenant_holder(&app, other, "TNT-893", "ti.893.there").await;
+    let gone_here = bare_role(&app, "TI-893-GONE").await;
+    fixtures::create_role_with_permissions(&app.pool, other, "TI-893-GONE", &[]).await;
+
+    let names = |id: Uuid| (user_rule(&id.to_string()), user_rule(&id.to_string()));
+    let mut here_tasks = Vec::new();
+    for (key, title) in [
+        ("ti_893_listed", "Listed"),
+        ("ti_893_closed", "Closed"),
+        ("ti_893_delegated", "Delegated"),
+        ("ti_893_removed", "Soft-deleted"),
+    ] {
+        here_tasks.push(claimed_while_live(&app, &token, &here, key, title, names(here_id)).await);
+    }
+    let mixed = claimed_while_live(
+        &app,
+        &token,
+        &here,
+        "ti_893_mixed",
+        "Beside a role live only elsewhere",
+        (user_rule(&here_id.to_string()), json!("ROLE:TI-893-GONE")),
+    )
+    .await;
+    let abroad = claimed_while_live(
+        &app,
+        &other_token,
+        &there,
+        "ti_893_listed",
+        "Listed in another tenant",
+        names(there_id),
+    )
+    .await;
+
+    for (statement, task) in [
+        (
+            "UPDATE workflow_tasks SET status = 'COMPLETED' WHERE id = $1",
+            here_tasks[1],
+        ),
+        (
+            "UPDATE workflow_tasks SET status = 'DELEGATED' WHERE id = $1",
+            here_tasks[2],
+        ),
+        (
+            "UPDATE workflow_tasks SET deleted_at = now() WHERE id = $1",
+            here_tasks[3],
+        ),
+    ] {
+        sqlx::query(statement)
+            .bind(task)
+            .execute(&app.pool)
+            .await
+            .expect("set the copy apart");
+    }
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = ANY($1)")
+        .bind(vec![here_id, there_id])
+        .execute(&app.pool)
+        .await
+        .expect("delete the holders, as the API's user delete does");
+    soft_delete_role(&app, gone_here).await;
+
+    let mut expected = Vec::new();
+    for (tenant, task, actions) in [
+        ("SYSTEM", here_tasks[0], &["APPROVE", "REJECT"][..]),
+        ("SYSTEM", mixed, &["APPROVE"][..]),
+        ("TNT-893", abroad, &["APPROVE", "REJECT"][..]),
+    ] {
+        let task_ref = task_ref_of(&app, task).await;
+        for action in actions {
+            expected.push((tenant.to_owned(), task_ref.clone(), (*action).to_owned()));
+        }
+    }
+    expected.sort();
+    assert_eq!(claimed_person_rows(&app).await, expected);
+
+    use sqlx::Row;
+    let rows = sqlx::query(&claimed_person_task_query())
+        .fetch_all(&app.pool)
+        .await
+        .expect("the finder as printed runs");
+    for row in &rows {
+        let (tenant, holder): (String, String) = (row.get("tenant_code"), row.get("holder"));
+        let deleted: Option<chrono::DateTime<chrono::Utc>> = row.get("holder_deleted_at");
+        assert_eq!(
+            (holder.as_str(), deleted.is_some()),
+            (
+                if tenant == "SYSTEM" {
+                    "ti.893.here"
+                } else {
+                    "ti.893.there"
+                },
+                true
+            ),
+            "{tenant}: the row names the wrong holder"
+        );
+    }
+}
+
+/// **The #893 finder reads only the decisions out of a task's current state,
+/// and a department edge that resolves keeps a task off it** ([#893]).
+///
+/// Added by `test-engineer`'s campaign on 2026-12-11. The two tests above
+/// stage one-state definitions whose only edges are `APPROVE` and `REJECT`,
+/// and none sets a department edge beside a person edge, so they still passed
+/// the finder printed with its current-state restriction dropped from either
+/// join, its action filter or `RETURN` dropped from either, its owner's or
+/// requested department branch made `true` or `false`, or a department's
+/// `deleted_at` or tenant predicate dropped. Each task here is raised and
+/// claimed while its edges resolve, and stranded by SQL after: the holder its
+/// `USER` edges name is deleted.
+///
+/// * **`moved`** has left `FIRST`, whose `APPROVE` names the holder and whose
+///   `REJECT` names the live queue role, and waits in `SECOND`, whose
+///   `APPROVE`, `REJECT` and `RETURN` name the holder and whose `CANCEL` names
+///   the live owner. Listed once for each of the three decisions: `FIRST`'s
+///   live role is not the current state's, and `CANCEL` is not a decision.
+/// * **One-state rows**, whose `APPROVE` and `RETURN` name the holder and
+///   whose `REJECT` is the queue role scoped to a department: the owner's,
+///   the requested one, or one by code. Each is listed exactly when that
+///   department does not resolve: deleted, another tenant's, or live only in
+///   another tenant. `returnable` sends back through the live queue role
+///   instead, and is not listed.
+///
+/// Each task is listed exactly when the inbox's gate hides it from its holder.
+///
+/// [#893]: https://github.com/sujanto-gaws/kelir/issues/893
+#[tokio::test]
+async fn the_claimed_person_task_finder_reads_only_decisions_out_of_the_current_state() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let (holder_id, holder) =
+        tenant_holder(&app, fixtures::SYSTEM_TENANT_ID, "SYSTEM", "ti.893.moved").await;
+    let person = user_rule(&holder_id.to_string());
+    let queue = json!("ROLE:TI-893-QUEUE");
+    let owner = json!("OWNER");
+    let owner_department = json!({
+        "assigneeType": "DEPARTMENT_ROLE",
+        "roleCode": "TI-893-QUEUE",
+        "departmentScope": "OWNER_DEPARTMENT",
+    });
+
+    let state = |code: &str| {
+        json!({ "code": code, "name": code, "mapsToDocumentStatus": "PENDING_APPROVAL",
+                "task": { "taskDefinitionKey": code.to_lowercase(), "taskName": "Decide",
+                          "assignment": { "assigneeType": "ROLE", "roleCode": "TI-893-QUEUE" } } })
+    };
+    let edge = |from: &str, to: &str, action: &str, allowed_by: &Value| json!({ "from": from, "to": to, "action": action, "allowedBy": allowed_by });
+    let definition = |key: &str, states: &[&str], mut transitions: Vec<Value>| {
+        let mut all: Vec<Value> = states.iter().map(|code| state(code)).collect();
+        all.push(json!({ "code": "RETURNED", "name": "Sent back",
+                         "mapsToDocumentStatus": "RETURNED" }));
+        all.push(json!({ "code": "COMPLETED", "name": "Completed",
+                         "mapsToDocumentStatus": "COMPLETED", "isFinal": true }));
+        all.push(json!({ "code": "REJECTED", "name": "Rejected",
+                         "mapsToDocumentStatus": "REJECTED", "isFinal": true }));
+        transitions.push(edge("RETURNED", "FIRST", "RESUBMIT", &owner));
+        json!({ "workflowKey": key, "version": "1.0.0", "name": key,
+                "initialState": "FIRST", "states": all, "transitions": transitions })
+    };
+
+    let moved_definition = definition(
+        "ti_893_moved",
+        &["FIRST", "SECOND"],
+        vec![
+            edge("FIRST", "SECOND", "APPROVE", &person),
+            edge("FIRST", "REJECTED", "REJECT", &queue),
+            edge("SECOND", "COMPLETED", "APPROVE", &person),
+            edge("SECOND", "REJECTED", "REJECT", &person),
+            edge("SECOND", "RETURNED", "RETURN", &person),
+            edge("SECOND", "REJECTED", "CANCEL", &owner),
+        ],
+    );
+    let workflow =
+        publish_workflow_definition(&app, &token, "ti_893_moved", moved_definition).await;
+    let type_id = document_type(&app, &token, "TI_893_MOVED", workflow).await;
+    let document = submitted_document(&app, &token, type_id, "Moved on").await;
+    let first = open_task_of(&app, document).await;
+    claim(&app, &holder, first).await;
+    let approved = decision(&app, &holder, first, "APPROVE").await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let moved = open_task_of(&app, document).await;
+    assert_ne!(moved, first, "FIRST's approval raised SECOND's task");
+    claim(&app, &holder, moved).await;
+
+    // The one-state rows: each `REJECT` rule, then what is done after the
+    // claim, and whether the finder lists the task.
+    let requested = json!({
+        "assigneeType": "DEPARTMENT_ROLE",
+        "roleCode": "TI-893-QUEUE",
+        "departmentScope": "REQUESTED_DEPARTMENT",
+    });
+    let by_code = |code: &str| {
+        json!({ "assigneeType": "DEPARTMENT_ROLE", "roleCode": "TI-893-QUEUE",
+                "departmentScope": code })
+    };
+    let elsewhere = fixtures::create_tenant(&app.pool, "TNT-893-DEPT", "Another tenant").await;
+    department(&app, "TI-893-CODE-LIVE").await;
+    let code_gone = department(&app, "TI-893-CODE-GONE").await;
+    department_in(&app, elsewhere, "TI-893-CODE-GONE").await;
+    let requested_live = department(&app, "TI-893-REQ-LIVE").await;
+    let requested_gone = department(&app, "TI-893-REQ-GONE").await;
+    let requested_abroad = department_in(&app, elsewhere, "TI-893-REQ-ABROAD").await;
+
+    #[derive(Clone, Copy)]
+    enum After {
+        Nothing,
+        Creator(&'static str, bool),
+        Requested(Uuid),
+    }
+    let rows = [
+        ("returnable", queue.clone(), After::Nothing, false),
+        (
+            "owner's department",
+            owner_department.clone(),
+            After::Creator("ti.893.placed", false),
+            false,
+        ),
+        (
+            "owner's department gone",
+            owner_department.clone(),
+            After::Creator("ti.893.unplaced", true),
+            true,
+        ),
+        (
+            "requested department",
+            requested.clone(),
+            After::Requested(requested_live),
+            false,
+        ),
+        (
+            "requested department gone",
+            requested.clone(),
+            After::Requested(requested_gone),
+            true,
+        ),
+        (
+            "requested department of another tenant",
+            requested,
+            After::Requested(requested_abroad),
+            true,
+        ),
+        (
+            "department by code",
+            by_code("TI-893-CODE-LIVE"),
+            After::Nothing,
+            false,
+        ),
+        (
+            "department by code gone, live elsewhere",
+            by_code("TI-893-CODE-GONE"),
+            After::Nothing,
+            true,
+        ),
+    ];
+    let mut tasks = vec![("moved", moved, true)];
+    for (index, (name, rule, after, listed)) in rows.into_iter().enumerate() {
+        let key = format!("ti_893_one_{index}");
+        // `returnable` sends back through the live role and rejects through
+        // the holder; every other row the reverse.
+        let (reject, send_back) = if name == "returnable" {
+            (person.clone(), rule)
+        } else {
+            (rule, person.clone())
+        };
+        let one = definition(
+            &key,
+            &["FIRST"],
+            vec![
+                edge("FIRST", "COMPLETED", "APPROVE", &person),
+                edge("FIRST", "REJECTED", "REJECT", &reject),
+                edge("FIRST", "RETURNED", "RETURN", &send_back),
+            ],
+        );
+        let workflow = publish_workflow_definition(&app, &token, &key, one).await;
+        let type_id = document_type(&app, &token, &key.to_uppercase(), workflow).await;
+        let document = submitted_document(&app, &token, type_id, name).await;
+        let task = open_task_of(&app, document).await;
+        claim(&app, &holder, task).await;
+        match after {
+            After::Nothing => {}
+            After::Creator(username, gone) => {
+                let place = department(&app, &username.replace('.', "-").to_uppercase()).await;
+                let creator = fixtures::create_user(
+                    &app.pool,
+                    fixtures::SYSTEM_TENANT_ID,
+                    username,
+                    &format!("{username}@example.test"),
+                    common::ADMIN_PASSWORD,
+                    &[],
+                )
+                .await;
+                place_user_in(&app, creator, Some(place)).await;
+                set_creator(&app, task, Some(creator)).await;
+                if gone {
+                    soft_delete_department(&app, place).await;
+                }
+            }
+            After::Requested(place) => set_requested_department(&app, task, Some(place)).await,
+        }
+        tasks.push((name, task, listed));
+    }
+
+    soft_delete_department(&app, code_gone).await;
+    soft_delete_department(&app, requested_gone).await;
+    sqlx::query("UPDATE users SET deleted_at = now() WHERE id = $1")
+        .bind(holder_id)
+        .execute(&app.pool)
+        .await
+        .expect("delete the holder, as the API's user delete does");
+
+    // One row for each decision whose edge names the holder: all three on
+    // `moved`, `APPROVE` and `RETURN` on a one-state row.
+    let mut expected = Vec::new();
+    for (name, task, listed) in &tasks {
+        if !*listed {
+            continue;
+        }
+        let task_ref = task_ref_of(&app, *task).await;
+        let actions: &[&str] = if *name == "moved" {
+            &["APPROVE", "REJECT", "RETURN"]
+        } else {
+            &["APPROVE", "RETURN"]
+        };
+        for action in actions {
+            expected.push(("SYSTEM".to_owned(), task_ref.clone(), (*action).to_owned()));
+        }
+    }
+    expected.sort();
+    assert_eq!(
+        claimed_person_rows(&app).await,
+        expected,
+        "the #893 finder, as printed in Installation and Deployment §9, lists a different set"
+    );
+
+    for (name, task, listed) in tasks {
+        assert_eq!(
+            is_visible_to(&app, holder_id, task).await,
+            !listed,
+            "{name}: the inbox's gate and the finder disagree"
+        );
+    }
 }
 
 /// **An unclaimed task with unresolvable `USER` edges is not offered, and not

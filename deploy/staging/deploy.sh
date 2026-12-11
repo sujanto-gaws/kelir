@@ -165,6 +165,40 @@ check_bundle_caching() {
         || die "${absent}, which does not exist, answered Cache-Control: ${absent_cache:-(none)}, expected no-cache — the single-page fallback would be kept under a missing chunk's URL; the immutable rule must match only a file that exists"
 }
 
+# **`/deployment` reaches the backend** (#883), read from the address the
+# stack answers on, and a function so that it can be run on its own, as
+# `check_bundle_caching` is.
+#
+# The login form reads `multiTenant` from it before anyone signs in (D-18).
+# A Caddyfile whose `@backend` matcher does not name it sends it to the
+# single-page fallback, which answers `200 text/html` with the document:
+# nothing fails, and the form shows no tenant field. So a 2xx is not enough.
+# The answer must be JSON and carry a boolean `multiTenant`.
+#
+# `-f` is absent, as for `/version.json` below: the status and the type are
+# read from `-w`, so a 404 and an HTML 200 are each named rather than one
+# exit code.
+check_deployment_route() {
+    local base="$1" response meta status type body
+    local boolean='"multiTenant"[[:space:]]*:[[:space:]]*(true|false)[[:space:]]*[,}]'
+
+    printf '  %-16s ' "/deployment"
+    response="$(curl -sS --max-time 5 -w '\n%{http_code} %{content_type}' "${base}/deployment")" \
+        || die "/deployment could not be fetched from ${base}"
+    meta="$(printf '%s' "${response}" | tail -1)"
+    status="${meta%% *}"
+    type="${meta#* }"
+    body="$(printf '%s' "${response}" | sed '$d')"
+
+    if [[ "${status}" == 2[0-9][0-9] && "${type}" == application/json* ]]; then
+        printf '%s\n' "${body}"
+    else
+        printf '%s %s\n' "${status}" "${type}"
+    fi
+    [[ "${status}" == 2[0-9][0-9] && "${type}" == application/json* && "${body}" =~ ${boolean} ]] \
+        || die "/deployment answered ${status} ${type:-(no type)}, expected 2xx application/json with a boolean multiTenant — the host's Caddyfile predates #883 and does not proxy /deployment, so the login form cannot tell whether to ask for a tenant; copy the shipped Caddyfile to ${KELIR_APP_DIR} and recreate Caddy"
+}
+
 [[ -f "${COMPOSE_FILE}" ]] || die "compose file not found: ${COMPOSE_FILE}"
 [[ -f "${KELIR_APP_DIR}/.env" ]] || die "${KELIR_APP_DIR}/.env not found — copy .env.staging.example and fill it in"
 
@@ -611,6 +645,11 @@ fi
 # `/assets/`, and every Kelir bundle has been Vite's, which names them there
 # by hash.
 check_bundle_caching "${KELIR_PUBLIC_URL}"
+
+# **The login form's one unauthenticated read** (#883; `check_deployment_route`
+# above). Like the caching rules, the matcher arrives with the Caddyfile and
+# not with an image, so no version floor applies.
+check_deployment_route "${KELIR_PUBLIC_URL}"
 
 # The harness command, as this stack needs it (#593). With an overlay layered,
 # one flow needs the upstream's token; without one, that flow has nothing to

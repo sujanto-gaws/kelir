@@ -10,6 +10,45 @@ a major version (release process §1).
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Copy the shipped `Caddyfile`, and recreate Caddy**
+  ([#883](https://github.com/sujanto-gaws/kelir/issues/883)). The compose
+  file mounts it from the app directory, and the image does not carry it.
+  Until it is copied, `GET /deployment` answers the single-page app's
+  `index.html`, the login form of a multi-tenant deployment shows no tenant
+  field until a refused attempt, and the new `deploy.sh` stops after the
+  stack is up with *the host's Caddyfile predates #883*. On the
+  staging-shape host, from the release's `deploy/staging/`, after carrying
+  over any edits to `/opt/kelir/Caddyfile` as `[1.0.0]`'s note says
+  ([#1079](https://github.com/sujanto-gaws/kelir/issues/1079)):
+
+  ```bash
+  cp docker-compose.staging.yml Caddyfile .env.staging.example deploy.sh /opt/kelir/
+  cd /opt/kelir && ./deploy.sh <version>
+  # deploying the version already running: compose keeps the Caddy container, so recreate it
+  KELIR_VERSION=<version> docker compose -f docker-compose.staging.yml up -d --force-recreate --no-deps caddy
+  curl -i <site>/deployment    # Content-Type: application/json, {"multiTenant":…}
+  ```
+
+  On any other host, copy the release's `Caddyfile` wherever its Caddy reads
+  it, and recreate Caddy.
+- **Re-run the provisioner to rewrite the backup timer**
+  ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037)). A host
+  provisioned before this release keeps `RandomizedDelaySec=15m` until then,
+  and its worst-case gap between two backups stays 24 h 15 min. From the
+  release's `deploy/staging/`, as Installation guide §6.1 says:
+
+  ```bash
+  sudo KELIR_APP_DIR=/opt/kelir ./provision-ubuntu-24.sh
+  systemctl cat kelir-backup.timer          # RandomizedDelaySec=0
+  systemctl list-timers kelir-backup        # next at 02:30:00, host time
+  ```
+
+  The provisioner's `systemctl daemon-reload` is enough: the running timer
+  adopts the new delay with no `systemctl restart kelir-backup.timer`,
+  measured on 2026-12-11 under systemd 255, the version Ubuntu 24.04 ships.
+
 ### Fixed
 
 - **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**
@@ -40,6 +79,41 @@ a major version (release process §1).
   transaction. Shapes, statuses, refusals and audit events are unchanged.
   Submitting a document and creating one still read back after the commit,
   and #1061 stays open for them.
+
+- **`GET /deployment` reaches the backend through the shipped Caddyfile**
+  ([#883](https://github.com/sujanto-gaws/kelir/issues/883), FR-IDM-009).
+  The `@backend` matcher named `/api/*`, `/health`, `/health/*` and
+  `/version`, so `/deployment` fell to the single-page app and answered
+  `200 text/html` with `index.html`. The login form read no `multiTenant`
+  from it, and a multi-tenant deployment's form showed no tenant field until
+  a refused attempt. The matcher now names `/deployment` as an exact path,
+  and `/version.json`, the client routes and #771's caching rules are
+  unchanged. A test holds the matcher to every route the backend serves at
+  its root, and `deploy.sh`'s smoke test now requires `/deployment` to
+  answer JSON with a boolean `multiTenant`. The backend route is unchanged.
+  The copy is an upgrade step, above.
+
+- **The backup timer meets the 24-hour RPO**
+  ([#1037](https://github.com/sujanto-gaws/kelir/issues/1037),
+  NFR-AVA-004). The provisioner wrote `RandomizedDelaySec=15m`, so, read
+  from the timer as the restore drill reads it, the worst-case gap between
+  two backups was 87,300 s against 86,400 s. The timer now runs daily at
+  02:30 with `RandomizedDelaySec=0`, a worst case of 86,400 s, and a test
+  reads the provisioner's timer on every CI run. `AccuracySec` and a
+  `Persistent=true` catch-up are not modelled in that reading (Installation
+  guide §8). A provisioned host keeps the old timer until the provisioner is
+  re-run, above.
+
+- **A claimed task whose user or owner no longer resolves can be found**
+  ([#893](https://github.com/sujanto-gaws/kelir/issues/893), FR-WF-004,
+  FR-WF-017). Since [#762](https://github.com/sujanto-gaws/kelir/issues/762)
+  the inbox hides a claimed task whose every decision edge fails to resolve,
+  and when one of them names a user or the document's owner nothing listed
+  it. Installation guide §9 now prints a query that does, across tenants:
+  each such task, its holder and the unresolved edge, resolved as the inbox
+  resolves it, with the rows that have a data remedy told from those that
+  have none. A test runs it as printed. No route, no cancel (**D-141** E,
+  ADR-0042), no migration and no API change.
 
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
@@ -4516,7 +4590,6 @@ FR-RAD-008). **D-64** records the decision and what it obliges.
   extractors were enough for that property; the first route to take a file is
   what made the claim false.
 
-
 - **The activity timeline no longer asks for `activity:read`** (#250 AC2,
   decision **D-47**). It reads through the document's own read permission and
   nothing else, which is what `modules::activity`'s four-record table,
@@ -4747,7 +4820,6 @@ FR-RAD-008). **D-64** records the decision and what it obliges.
   reproduce inside a workflow's closing transaction, and a change naming one is
   **refused when it is raised**, with the field named, rather than approved and
   half-applied.
-
 
 - **A task handed back to the person who delegated it is no longer decided
   "on their own behalf"** (FR-WF-009, FR-TASK-008,
@@ -5349,7 +5421,6 @@ whose process has finished is transitionable again.
   **Append-only by construction.** `workflow_history` has no `deleted_at`,
   `updated_at` or `updated_by`, so a soft delete has nowhere to write and an
   edit has nothing to stamp.
-
 
 - **Workflow definitions** (FR-WF-001, 002, 003). Authored as
   [JWSS](docs/schema/JSON%20Workflow%20Schema.md) documents, validated **on
