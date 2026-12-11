@@ -155,7 +155,12 @@ pub struct DecisionResult {
 /// set the inbox hides. Asked after the role check, so a caller who does not
 /// hold the role still answers 403 and learns nothing about the edges.
 ///
+/// **A task whose instance runs another tenant's definition answers 404
+/// `Workflow instance`** ([#918]), as a reassign does, asked just before the
+/// 422 so the two are told apart.
+///
 /// [#761]: https://github.com/sujanto-gaws/kelir/issues/761
+/// [#918]: https://github.com/sujanto-gaws/kelir/issues/918
 pub async fn claim_task(
     state: &AppState,
     caller: &Authenticated,
@@ -203,6 +208,16 @@ pub async fn claim_task(
     {
         return Err(AppError::Forbidden);
     }
+
+    // **An instance pinned to another tenant's definition is no instance**
+    // (#918, the product owner's ruling of 2026-12-11): 404 `Workflow
+    // instance`, as a reassign answers, and not the 422 below, whose clause
+    // finds no edge of this tenant to judge such a task by and would call it
+    // undecidable. `find_instance` joins the definition in the instance's
+    // tenant; asked under the instance lock taken above.
+    instance_repo::find_instance(&mut *transaction, tenant_id, locked.workflow_instance_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Workflow instance"))?;
 
     // A task nobody can decide is not offered, and not claimed either (#761,
     // the product owner's option A). Asked with the inbox's own clause, through

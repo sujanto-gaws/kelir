@@ -761,17 +761,21 @@ async fn the_inbox_total_withholds_what_the_page_withholds() {
 /// **#918 AC1, the product owner's ruling of 2026-12-10: the inbox's gates
 /// read the page's tenant predicates.** With the instance pinned to another
 /// tenant's definition, `is_visible_to` (the detail's gate) and
-/// `can_be_decided` (the claim's) answer `false`, and a claim by a holder of
-/// the task's role is refused 422 `ASSIGNMENT_UNRESOLVED`, as a task
-/// nobody can decide is, and the task is left unclaimed. The clause they
-/// splice reads `workflow_transitions` of the caller's tenant only, so a
-/// foreign pin had no decision edge to judge and passed it.
+/// `can_be_decided` (the claim's) answer `false`. The clause they splice reads
+/// `workflow_transitions` of the caller's tenant only, so a foreign pin had no
+/// decision edge to judge and passed it.
+///
+/// **A claim by a holder of the task's role answers 404 `Workflow instance`**,
+/// as a reassign does, and the task is left unclaimed (the product owner's
+/// ruling of 2026-12-11): the instance is withheld, which is not the 422
+/// `ASSIGNMENT_UNRESOLVED` of a task nobody can decide.
 ///
 /// Both are asked directly as well as through the claim, because the detail
 /// read behind `is_visible_to` answers 404 on its own and would hide the gate.
 ///
 /// **Seen red** on the branch before the ruling: both answered `true`, and the
-/// claim answered 200 and assigned the task.
+/// claim answered 200 and assigned the task; then, with both gates `false`,
+/// the claim answered 422 `ASSIGNMENT_UNRESOLVED`.
 #[tokio::test]
 async fn the_inbox_gates_refuse_a_task_on_another_tenants_definition() {
     use kelir_backend::modules::workflow::repository::inbox;
@@ -800,18 +804,7 @@ async fn the_inbox_gates_refuse_a_task_on_another_tenants_definition() {
             json!({}),
         )
         .await;
-    assert_eq!(
-        claimed.status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "a task on another tenant's definition was claimed: {}",
-        claimed.body
-    );
-    assert_eq!(claimed.body["error"]["code"], "VALIDATION_ERROR");
-    assert_eq!(
-        claimed.body["error"]["details"][0]["code"],
-        "ASSIGNMENT_UNRESOLVED"
-    );
-    assert_names_nothing_foreign(&claimed.body);
+    assert_not_found(&claimed, "Workflow instance");
 
     let assignee: Option<Uuid> =
         sqlx::query_scalar("SELECT assignee_user_id FROM workflow_tasks WHERE id = $1")

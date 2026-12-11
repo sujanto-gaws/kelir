@@ -45,11 +45,11 @@ a major version (release process §1).
   revision showed that revision's name, key and version. Both joins, and the
   inbox's instance and document joins, now compare the tenant: the inbox
   withholds such a task from its list and its count, and its `meta.total`,
-  its claim and its decision agree with the list, so the detail answers 404
-  `Task` and a claim is refused with the task left unclaimed; the instance
-  and document workflow reads answer 404 `Workflow instance`, and a reassign
-  answers that 404 where it answered 500. No row the API can write changes
-  its answer.
+  its claim and its decision agree with the list. Its detail answers 404
+  `Task`; the instance and document workflow reads answer 404 `Workflow
+  instance`, a claim answers that 404 and leaves the task unclaimed where it
+  took it, and a reassign answers it where it answered 500. No row the API
+  can write changes its answer.
 
 - **A publish refuses a path past a variable that has no keys**
   ([#823](https://github.com/sujanto-gaws/kelir/issues/823), FR-WF-014).
