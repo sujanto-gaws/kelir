@@ -233,6 +233,16 @@ pub async fn ensure_administrator(
 
     identity_repo::replace_user_roles(&mut transaction, tenant_id, id, &[admin_role_id]).await?;
 
+    // What was stored, read in the transaction as `create_user` reads it
+    // (#1006): the fields an edit audits, and the username. Never the hash.
+    let user = identity_repo::find_user_in(&mut transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::Internal {
+            source: anyhow::anyhow!("the first administrator vanished after it was written"),
+        })?;
+    let mut created = user.audit_value();
+    created["username"] = serde_json::json!(user.username);
+
     transaction.commit().await?;
 
     // The account is auditable from the moment it exists, so its creation is
@@ -254,7 +264,7 @@ pub async fn ensure_administrator(
             ip_address: None,
             reason: Some("first-run administrator created from configuration"),
             old_value: None,
-            new_value: None,
+            new_value: Some(created),
         },
     )
     .await;

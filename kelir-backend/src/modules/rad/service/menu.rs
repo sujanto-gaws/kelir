@@ -81,8 +81,12 @@ pub async fn create_menu(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened
+    // after the checks above (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_menu(
-        &state.pool,
+        &mut *transaction,
         &NewMenu {
             id,
             tenant_id,
@@ -102,7 +106,9 @@ pub async fn create_menu(
     // Read back before the record is written, so the record says what the row
     // holds rather than what the request asked for (#135) — keys are trimmed
     // and defaults fill fields the caller omitted, so the two differ here.
-    let created = load(&state.pool, tenant_id, id).await?;
+    let created = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

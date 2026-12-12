@@ -228,6 +228,12 @@ pub async fn sign_in(
 
     // Hashing is CPU-bound and deliberately slow; running it on the async
     // runtime would stall other requests (coding standard §2.4).
+    //
+    // **An accepted residual** (#1061, the product owner, 2026-12-12): the
+    // count above has committed, and when it locked the account a join error
+    // below returns before `Security.AccountLocked` is written. It fires only
+    // if the hashing task panics or is cancelled. Auditing the lock before the
+    // verify would record a lock that a correct password then clears (#1003).
     let stored_hash = credentials.password_hash.clone();
     let candidate = password.to_owned();
     let verified = tokio::task::spawn_blocking(move || verify_password(&candidate, &stored_hash))
@@ -322,18 +328,38 @@ pub async fn sign_in(
     // when it was checked, its token was stored under the user's row with that
     // hash still current (ADR-0048), and the write's revoke has since ended
     // that token. Refusing now would answer 401 for a session already stored.
-    if !identity_repo::record_successful_login(
+    //
+    // **After the commit, and a failure is logged rather than returned**
+    // (#1061, the product owner, 2026-12-12). Inside the transaction its
+    // `UPDATE` would upgrade the `FOR SHARE` that
+    // `lock_password_hash_for_session` holds on the same row, and two
+    // concurrent sign-ins of one user, each holding `FOR SHARE` and waiting to
+    // upgrade, would deadlock. Returned, a failure answered 500 for a session
+    // already stored and wrote no `Security.SignedIn`. The `warn` line is the
+    // compensation: the counter is left nearer a lockout than it should be,
+    // and an operator can see why.
+    match identity_repo::record_successful_login(
         &state.pool,
         tenant_id,
         credentials.id,
         &credentials.password_hash,
     )
-    .await?
+    .await
     {
-        tracing::info!(
-            user_id = %credentials.id,
-            "sign-in succeeded on a password written over since; its count was left as it is"
-        );
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!(
+                user_id = %credentials.id,
+                "sign-in succeeded on a password written over since; its count was left as it is"
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                user_id = %credentials.id,
+                error = %error,
+                "sign-in succeeded but its failure count was not reset"
+            );
+        }
     }
 
     // FR-AUTH-008: successful sign-in is an audited event.

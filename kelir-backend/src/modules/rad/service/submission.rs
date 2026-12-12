@@ -85,8 +85,12 @@ pub async fn submit_form(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened
+    // after the form read above (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_submission(
-        &state.pool,
+        &mut *transaction,
         &NewSubmission {
             id,
             tenant_id,
@@ -102,11 +106,13 @@ pub async fn submit_form(
     // holds rather than what the service believed it stored (#135). Those are
     // different claims, and this is the one endpoint whose whole purpose is to
     // make good on the difference.
-    let stored = repo::find_submission(&state.pool, tenant_id, id)
+    let stored = repo::find_submission(&mut *transaction, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("submission {id} vanished after it was written"),
         })?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

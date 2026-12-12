@@ -81,10 +81,7 @@
 //! their own transaction left it. Read after the commit, a delete waiting on
 //! the row's lock could remove it first, and the request answered 500 for a
 //! change that had committed, with no audit row. A create and a new revision
-//! still read back on the pool after the commit, which Coding Standard §2.5
-//! now forbids for a create too (#794): a fault on that read still answers
-//! 500 for a committed change. They were not among #794's sites, and #1061
-//! carries them to batch B6.
+//! read back in the transaction that inserts them too (#794, #1061).
 //!
 //! That is what keeps them out of a cycle with the paths that take a revision
 //! later. A submit holds its document and the document's type when
@@ -197,8 +194,12 @@ pub async fn create_definition(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened
+    // after the read above (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_definition(
-        &state.pool,
+        &mut *transaction,
         &repo::NewDefinition {
             id,
             tenant_id,
@@ -216,8 +217,11 @@ pub async fn create_definition(
     .map_err(duplicate_to_conflict)?;
 
     // Read back before the record is written, so the record says what the row
-    // holds rather than what the request asked for (#135).
-    let created = load(&state.pool, tenant_id, id).await?;
+    // holds rather than what the request asked for (#135), and before the
+    // commit, so a fault on the read stores nothing (#1061).
+    let created = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -648,8 +652,11 @@ pub async fn create_revision(
 
     let new_id = Uuid::now_v7();
 
+    // As `create_definition`: one transaction, opened after the reads above.
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_definition(
-        &state.pool,
+        &mut *transaction,
         &repo::NewDefinition {
             id: new_id,
             tenant_id,
@@ -672,7 +679,9 @@ pub async fn create_revision(
     .await
     .map_err(duplicate_to_conflict)?;
 
-    let created = load(&state.pool, tenant_id, new_id).await?;
+    let created = load(&mut *transaction, tenant_id, new_id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

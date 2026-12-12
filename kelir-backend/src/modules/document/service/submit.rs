@@ -35,11 +35,9 @@
 //! 6. Allocate the number, if a gapless rule left it to be taken here.
 //! 7. Write the number, the status, `submitted_at` and the **server's** payload.
 //! 8. Append the history row.
-//! 9. Commit, then audit as a submit carrying the number. **The document is
-//!    still read back on the pool between the two**, which Coding Standard
-//!    §2.5 forbids: a fault on that read answers 500 for a submit that
-//!    committed, with no audit row. It stays until batch B6 moves it into the
-//!    transaction ([#1061](https://github.com/sujanto-gaws/kelir/issues/1061)).
+//! 9. Read the document back in the transaction, commit, then audit as a
+//!    submit carrying the number
+//!    ([#1061](https://github.com/sujanto-gaws/kelir/issues/1061)).
 //!
 //! **On a gapless rule the re-evaluation precedes the allocation, and that is
 //! the whole item.** Numbering first burns a number on every refused
@@ -461,13 +459,17 @@ pub async fn submit_document(
         started
     });
 
-    transaction.commit().await?;
-
-    let submitted = repo::find_document(&state.pool, tenant_id, id)
+    // Read back in the transaction, after the workflow has moved the status
+    // (#1061): its `status` is the workflow's initial state when one started.
+    // Read on the pool after the commit, a fault answered 500 for a submit that
+    // committed, and wrote neither its audit row nor the governed rows below.
+    let submitted = repo::find_document_in(&mut transaction, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("document {id} vanished after it was submitted"),
         })?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

@@ -62,16 +62,21 @@
 //! **One branch per route.** A cell sends one request, so a route with several
 //! branches is walked down one of them; [`VARIANTS`] adds the ones listed
 //! there and no others. **GET handlers are not swept** for a write they should
-//! not make. **A lost row is not provoked**: every row is written after the
-//! commit by `record_or_warn`, which logs a failed insert and loses the row,
-//! and no test here injects that failure.
+//! not make. **A lost row is not provoked here**: every row is written after
+//! the commit by `record_or_warn`, which logs a failed insert and loses the
+//! row, and no test here injects that failure. **A statement failing between a
+//! commit and its audit is provoked elsewhere** ([#1061]):
+//! `commit_then_audit.rs` faults a read back with `common::gate`'s `ReadFault`
+//! and a statement that is part of the change with its `WriteFault`, and
+//! `no_fallible_between_commit_and_audit.rs` refuses a `?` between the two in
+//! the source.
 //!
 //! **Content.** A cell asserts that the row exists and whom it names, not what
-//! its `old_value` and `new_value` say. Five findings are pinned below. Each
+//! its `old_value` and `new_value` say. Six findings are pinned below. Each
 //! open one is pinned by a test named for today's behaviour, asserting the
 //! exact wrong value, and passes today. **The row that fixes a finding
 //! inverts its test and renames it**; it is not `#[ignore]`d, and nothing is
-//! weakened to make it pass. A to E are fixed, and their tests assert the
+//! weakened to make it pass. A to E and G are fixed, and their tests assert the
 //! corrected rows. Their route cells assert only what is right today.
 //!
 //! | Finding | Issue | Pinned by |
@@ -81,6 +86,7 @@
 //! | C: a change master-data governance applied wrote no row on the record; fixed | [#1002] | `a_governed_change_audits_the_party_when_raised_and_when_settled` |
 //! | D: a lockout engaging wrote no row of its own; fixed | [#1003] | `a_lockout_engaging_audits_the_lock_on_the_user_with_no_actor` |
 //! | E: a scan result wrote no row; fixed | [#1004] | `a_scan_result_audits_the_attachment_with_no_actor` |
+//! | G: five deletes wrote no `old_value`, and the bootstrap administrator no `new_value`; fixed | [#1006] | `delete_old_values.rs`, one test per delete, and `the_bootstrap_administrator_is_audited_with_no_actor` here |
 //!
 //! [#795]'s shape, the request audited for the stored row, was fixed for users
 //! by #795's fix (#994, row 23). A was the same shape on roles, B on tenants.
@@ -101,8 +107,9 @@
 //! | The permission grants in migrations | nothing; **ruled exempt** (I): the migration history is their trace | no test: a migration runs before any tenant has a chain to write to, and `_sqlx_migrations` records each one with its checksum |
 //!
 //! [#1005] (F) is **out of scope for `v1.0.0`** by the same ruling; its test
-//! pins what is audited today. [#1006] (G, deletes with no `old_value`) is a
-//! *should* and is not asserted here.
+//! pins what is audited today. [#1006] (G, deletes with no `old_value`) is
+//! fixed: the bootstrap's `new_value` is asserted here, and the five deletes'
+//! `old_value` in `delete_old_values.rs`.
 //!
 //! # AUD-003: an approval read back through the trail
 //!
@@ -129,6 +136,7 @@
 //! [#1004]: https://github.com/sujanto-gaws/kelir/issues/1004
 //! [#1005]: https://github.com/sujanto-gaws/kelir/issues/1005
 //! [#1006]: https://github.com/sujanto-gaws/kelir/issues/1006
+//! [#1061]: https://github.com/sujanto-gaws/kelir/issues/1061
 
 mod common;
 
@@ -2965,6 +2973,12 @@ async fn a_scan_result_audits_the_attachment_with_no_actor() {
 
 /// **The bootstrap administrator is audited**, as `User.Created` with no actor:
 /// nobody created it but the deployment.
+///
+/// **Its `new_value` is the stored row** (G, [#1006]), as `create_user`'s is:
+/// the fields an edit audits and the username, with the administrator role
+/// it was granted, and no password hash.
+///
+/// [#1006]: https://github.com/sujanto-gaws/kelir/issues/1006
 #[tokio::test]
 async fn the_bootstrap_administrator_is_audited_with_no_actor() {
     let walk = Walk::start().await;
@@ -2978,7 +2992,27 @@ async fn the_bootstrap_administrator_is_audited_with_no_actor() {
     assert_eq!(created.len(), 1, "{}", listed(&created));
     assert_eq!(created[0].object_type, "USER");
     assert_eq!(created[0].actor_user_id, None);
+    assert_eq!(created[0].ip_address, None);
+    assert_eq!(
+        created[0].reason.as_deref(),
+        Some("first-run administrator created from configuration")
+    );
     assert!(!created[0].action.trim().is_empty());
+
+    let new_value = created[0]
+        .new_value
+        .as_ref()
+        .unwrap_or_else(|| panic!("no new_value: {}", listed(&created)));
+    assert_eq!(new_value["username"], json!(common::ADMIN_USERNAME));
+    assert_eq!(new_value["displayName"], json!("Administrator"));
+    assert_eq!(new_value["status"], json!("ACTIVE"));
+    assert_eq!(new_value["departmentId"], Value::Null);
+    assert_eq!(new_value["roleIds"], json!([fixtures::ADMIN_ROLE_ID]));
+    assert!(new_value["email"].is_string(), "{new_value}");
+    for secret in ["passwordHash", "password", "password_hash"] {
+        assert!(new_value.get(secret).is_none(), "{secret} in {new_value}");
+    }
+    assert_eq!(created[0].old_value, None);
 }
 
 /// **F, [#1005], out of scope for `v1.0.0`.** An approval lands in a state

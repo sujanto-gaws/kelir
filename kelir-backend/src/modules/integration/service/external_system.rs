@@ -1,6 +1,7 @@
 //! Registering, reading, editing and deactivating external systems.
 
 use serde_json::json;
+use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use super::{duplicate_to_conflict, system_not_found};
@@ -81,8 +82,11 @@ pub async fn register_external_system(
     let id = Uuid::now_v7();
     let retry_policy = request.retry_policy.clone().unwrap_or_default();
 
+    // The insert and the read of what it wrote, in one transaction (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_external_system(
-        &state.pool,
+        &mut *transaction,
         &NewExternalSystem {
             id,
             tenant_id,
@@ -105,7 +109,9 @@ pub async fn register_external_system(
         )
     })?;
 
-    let created = load(state, tenant_id, id).await?;
+    let created = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -169,8 +175,12 @@ pub async fn update_external_system(
         .as_ref()
         .map(|value| trimmed(value.as_deref()));
 
+    // The write and the read of what it wrote, in one transaction (#1061).
+    // `before` stays on the pool above (#1132).
+    let mut transaction = state.pool.begin().await?;
+
     let affected = repo::update_external_system(
-        &state.pool,
+        &mut *transaction,
         tenant_id,
         id,
         &ExternalSystemFields {
@@ -194,16 +204,19 @@ pub async fn update_external_system(
     if affected == 0 {
         // Deactivated between the read above and the write: the repository's
         // predicate refused the status change, and the answer is the refusal
-        // the read would have given.
+        // the read would have given. Read on the transaction, which holds
+        // this request's connection.
         return Err(
-            match repo::find_external_system(&state.pool, tenant_id, id).await? {
+            match repo::find_external_system(&mut *transaction, tenant_id, id).await? {
                 Some(_) => activation_is_not_an_edit(),
                 None => system_not_found(),
             },
         );
     }
 
-    let after = load(state, tenant_id, id).await?;
+    let after = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     // What changed, not what was requested (#135).
     let mut changes = ChangeSet::new();
@@ -269,12 +282,19 @@ pub async fn deactivate_external_system(
         return Ok(before);
     }
 
-    if repo::deactivate_external_system(&state.pool, tenant_id, id, actor).await? == 0 {
+    // The write and the read of what it wrote, in one transaction (#1061).
+    let mut transaction = state.pool.begin().await?;
+
+    if repo::deactivate_external_system(&mut *transaction, tenant_id, id, actor).await? == 0 {
         // A concurrent deactivation won; the system is in the state asked for.
-        return load(state, tenant_id, id).await;
+        // Nothing was written, so the transaction is dropped before the read.
+        drop(transaction);
+        return load(&state.pool, tenant_id, id).await;
     }
 
-    let after = load(state, tenant_id, id).await?;
+    let after = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -322,12 +342,19 @@ pub async fn activate_external_system(
         return Ok(before);
     }
 
-    if repo::activate_external_system(&state.pool, tenant_id, id, actor).await? == 0 {
+    // The write and the read of what it wrote, in one transaction (#1061).
+    let mut transaction = state.pool.begin().await?;
+
+    if repo::activate_external_system(&mut *transaction, tenant_id, id, actor).await? == 0 {
         // A concurrent activation won; the system is in the state asked for.
-        return load(state, tenant_id, id).await;
+        // Nothing was written, so the transaction is dropped before the read.
+        drop(transaction);
+        return load(&state.pool, tenant_id, id).await;
     }
 
-    let after = load(state, tenant_id, id).await?;
+    let after = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -349,8 +376,12 @@ pub async fn activate_external_system(
     Ok(after)
 }
 
-async fn load(state: &AppState, tenant_id: Uuid, id: Uuid) -> Result<ExternalSystem, AppError> {
-    repo::find_external_system(&state.pool, tenant_id, id)
+async fn load<'e, E: PgExecutor<'e>>(
+    executor: E,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<ExternalSystem, AppError> {
+    repo::find_external_system(executor, tenant_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("external system {id} vanished after it was written"),

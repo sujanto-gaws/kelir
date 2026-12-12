@@ -14,7 +14,7 @@
 //! than in succession — reset its only counter on every allocation that changed
 //! department, and issued `000001` forever.
 
-use sqlx::{PgExecutor, PgPool};
+use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use super::numbering::{GapPolicy, NumberingRule, SequenceScope};
@@ -368,12 +368,38 @@ pub async fn highest_issued<'e, E: PgExecutor<'e>>(
     .await
 }
 
+/// Locks a type's active rule row `FOR UPDATE` before a clear reads it, so
+/// the rule its audit names as cleared is the one its [`deactivate`] changes
+/// (#1006): a [`replace_rule`] that commits between the type read and the
+/// clear is seen, and one in flight is waited on. `false` when the type has
+/// no active rule.
+///
+/// Not a `query!` macro, so the offline cache needs no entry for it; the
+/// statement is static and binds its values.
+pub async fn lock_active_rule(
+    executor: impl PgExecutor<'_>,
+    tenant_id: Uuid,
+    document_type_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM document_type_numbering_rules \
+         WHERE tenant_id = $1 AND document_type_id = $2 \
+           AND is_active AND deleted_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(document_type_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(locked.is_some())
+}
+
 /// Deactivates a type's rule without replacing it.
 ///
 /// The buckets stay. A type whose numbering is cleared and later re-configured
 /// continues where it left off, because the numbers it issued were issued.
 pub async fn deactivate(
-    pool: &PgPool,
+    executor: impl PgExecutor<'_>,
     tenant_id: Uuid,
     document_type_id: Uuid,
     actor: Option<Uuid>,
@@ -388,7 +414,7 @@ pub async fn deactivate(
         document_type_id,
         actor,
     )
-    .execute(pool)
+    .execute(executor)
     .await
     .map(|result| result.rows_affected())
 }
