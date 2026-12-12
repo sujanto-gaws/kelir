@@ -196,6 +196,13 @@ a major version (release process §1).
   `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
   advisories under *Known limitations* ignored.
 
+- **`pin-project-lite` moves off its yanked 0.2.17**
+  ([#1066](https://github.com/sujanto-gaws/kelir/issues/1066)). It is on a
+  shipped path, through `event-listener` to `sqlx-core`, and `cargo audit`
+  warned that 0.2.17 is yanked. A lock-only `cargo update -p
+  pin-project-lite` takes it to 0.2.19; nothing else moves. It was a warning,
+  not an advisory.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
