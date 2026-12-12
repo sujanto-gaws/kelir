@@ -142,7 +142,7 @@ describe('the kelir-chunk-packages plugin', () => {
     expect(styled).toEqual({})
   })
 
-  // Every query Vite 6's `vite:css-post` leaves unextracted, because it turns
+  // Every query Vite 7's `vite:css-post` leaves unextracted, because it turns
   // the stylesheet into JavaScript: a string, the file's text, its address, a
   // worker, or a CommonJS wrapper.
   it.each([

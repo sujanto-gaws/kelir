@@ -196,6 +196,25 @@ a major version (release process §1).
   `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
   advisories under *Known limitations* ignored.
 
+- **The frontend builds with Vite 7, and eleven dev-only npm advisories close**
+  ([#836](https://github.com/sujanto-gaws/kelir/issues/836),
+  [#1066](https://github.com/sujanto-gaws/kelir/issues/1066) in part, the
+  product owner's rulings of 2026-12-12). `vite` moves from 6.4.5 to 7.3.8
+  and `@vitejs/plugin-vue` from 5.2.4 to 6.1.1, one copy of Vite each.
+  `eslint` moves to 10.15.0 and `typescript-eslint` to 8.73.0, and in the
+  lock alone `cross-spawn` to 7.1.2, `undici` to 8.14.1 and `minimatch` to
+  11.0.12. That clears `cross-spawn`'s critical GHSA-ghv9-86vm-4v8m with
+  GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f, `undici`'s eight, and
+  `minimatch`'s GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 on the copy
+  `eslint` uses. **The production build's browser floor rises** to Vite 7's
+  default, `baseline-widely-available`: Chrome and Edge 107, Firefox 104
+  and Safari 16, from Chrome 87, Edge 88, Firefox 78 and Safari 14
+  (NFR-CMP-001 names no versions). The bundle splits as before:
+  `check:bundle` passes, and the first load is 98 kB gzipped. Read on
+  2026-12-12 with npm 11.21.3 on Node 24.23.0,
+  `npm audit --omit=dev --package-lock-only` finds none before and after,
+  and the full audit finds 4 moderate, from 14. Node needs no change.
+
 - **A form's computed-path refusal no longer claims a loop**
   ([#947](https://github.com/sujanto-gaws/kelir/issues/947)). The
   `EXPRESSION_PATH_COMPUTED` detail a publish gives for a computed `var`,
@@ -535,6 +554,18 @@ a major version (release process §1).
   shipped (`sqlx-sqlite` is off), and its fix needs a newer `sqlx`.
   `chrono` RUSTSEC-2026-0543 and `humantime` RUSTSEC-2026-0542 (still through
   `object_store`) are *unmaintained* warnings with no patched version.
+- **Four moderate npm advisories stay, all dev-only and in the unit tests'
+  tooling** ([#836](https://github.com/sujanto-gaws/kelir/issues/836),
+  [#1066](https://github.com/sujanto-gaws/kelir/issues/1066), 2026-12-12).
+  `@vue/test-utils` 2.4.11 asks `js-beautify ^1.14.9`, and `js-beautify`
+  1.15.4 brings `glob` 10.5.0 (GHSA-3g3m-2fjr-6pw4, GHSA-c6wh-w8c3-cv3g) and
+  `editorconfig` 1.0.7, each with its own `minimatch` 9.0.9
+  (GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4). No move inside the declared
+  ranges clears them: `@vue/test-utils` 2.6.0 reaches `js-beautify` 2, whose
+  `editorconfig` 3.0.2 and `glob` 13 are still flagged. An `overrides` block
+  would hide them, not close them, and is not used. Nothing here reaches the
+  built bundle. The yanked `pin-project-lite` 0.2.17 (#1066) goes to its own
+  lock-only chore, and CI still runs no dependency audit.
 
 ## [1.0.0] — 2026-12-08
 
