@@ -14,6 +14,14 @@
 //! commit answered 500 for a row that was stored, with no audit row.
 //! [`ReadFault`] is that fault.
 //!
+//! **[`WriteFault`] faults a statement that is not a read** ([#1061]). A
+//! revoke or a history row that ran between a commit and its audit, as a
+//! second autocommit, failed with the change already stored, and the request
+//! answered 500 with no audit row. `ReadFault` cannot reach it: it stands in
+//! for a `SELECT`, and these are an `INSERT` and an `UPDATE`. A test arms one
+//! on the statement to see the change roll back with it, now that each joins
+//! its change's transaction.
+//!
 //! [#785]: https://github.com/sujanto-gaws/kelir/issues/785
 //! [#787]: https://github.com/sujanto-gaws/kelir/issues/787
 //! [#794]: https://github.com/sujanto-gaws/kelir/issues/794
@@ -225,6 +233,85 @@ impl ReadFault {
                 .execute(&app.pool)
                 .await
                 .unwrap_or_else(|error| panic!("disarm the read fault: {error}\n{statement}"));
+        }
+    }
+}
+
+/// The message a faulted write raises, so a test can tell it from any other.
+pub const WRITE_FAULT: &str = "write fault: a faulted statement";
+
+/// The statement a [`WriteFault`] fails.
+#[derive(Clone, Copy, Debug)]
+pub enum WriteOp {
+    Insert,
+    Update,
+}
+
+impl WriteOp {
+    fn as_sql(self) -> &'static str {
+        match self {
+            WriteOp::Insert => "INSERT",
+            WriteOp::Update => "UPDATE",
+        }
+    }
+}
+
+/// A fault on the writes to one table's rows that `predicate` matches.
+///
+/// A `BEFORE INSERT OR UPDATE` row trigger on the table, which raises
+/// [`WRITE_FAULT`] when the statement is `op` and `predicate` holds. The
+/// predicate is SQL over `NEW` and `OLD`, such as
+/// `NEW.revoked_reason = 'ACCOUNT_DELETED'`; `OLD` is null on an `INSERT`.
+/// The statement fails, and so does the transaction it is in.
+///
+/// One per table at a time: the trigger and its function are named for the
+/// table.
+pub struct WriteFault {
+    table: String,
+}
+
+impl WriteFault {
+    pub async fn arm(app: &TestApp, table: &str, op: WriteOp, predicate: &str) -> Self {
+        let op = op.as_sql();
+        for statement in [
+            format!(
+                "CREATE FUNCTION test_write_fault_{table}() RETURNS trigger
+                 LANGUAGE plpgsql AS $$
+                 BEGIN
+                     IF TG_OP = '{op}' AND ({predicate}) THEN
+                         RAISE EXCEPTION '{WRITE_FAULT} on %', TG_TABLE_NAME;
+                     END IF;
+                     RETURN NEW;
+                 END
+                 $$"
+            ),
+            format!(
+                "CREATE TRIGGER test_write_fault BEFORE INSERT OR UPDATE ON {table}
+                 FOR EACH ROW EXECUTE FUNCTION test_write_fault_{table}()"
+            ),
+        ] {
+            sqlx::query(&statement)
+                .execute(&app.pool)
+                .await
+                .unwrap_or_else(|error| panic!("the write fault: {error}\n{statement}"));
+        }
+
+        WriteFault {
+            table: table.to_owned(),
+        }
+    }
+
+    /// Drops the trigger and its function.
+    pub async fn disarm(self, app: &TestApp) {
+        let table = self.table;
+        for statement in [
+            format!("DROP TRIGGER test_write_fault ON {table}"),
+            format!("DROP FUNCTION test_write_fault_{table}"),
+        ] {
+            sqlx::query(&statement)
+                .execute(&app.pool)
+                .await
+                .unwrap_or_else(|error| panic!("disarm the write fault: {error}\n{statement}"));
         }
     }
 }
