@@ -16,7 +16,9 @@
 //! a create's id before it answers. `update_read_back.rs` races the updates a
 //! delete can follow. Each is sent with one of the router's connections free,
 //! so a transaction opened before a pool read, or an audit moved into one,
-//! fails it too.
+//! fails it too. A deactivation or an activation that lost its race wrote
+//! nothing, and answers from the pool once its transaction is dropped; a
+//! trigger that skips its `UPDATE` stages the loss.
 //!
 //! **A statement that is part of the change, run as a second autocommit**: a
 //! revoke of refresh tokens, and a party's history row. Each now joins the
@@ -27,8 +29,8 @@
 //! **One statement stays after the commit on purpose**: a sign-in's reset of
 //! its failure count. Inside the transaction it would upgrade the `FOR SHARE`
 //! the sign-in holds on the user's row, and two sign-ins of one user would
-//! deadlock (the product owner, 2026-12-12). A fault in it is logged at `warn`
-//! and the sign-in succeeds, audited.
+//! deadlock (the product owner, 2026-12-12); a test holds two there at once.
+//! A fault in it is logged at `warn` and the sign-in succeeds, audited.
 //!
 //! [`ReadFault`]: common::gate::ReadFault
 //! [`WriteFault`]: common::gate::WriteFault
@@ -38,12 +40,14 @@ mod common;
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-use common::gate::{ReadFault, WriteFault, WriteOp, WRITE_FAULT};
+use common::gate::{ReadFault, WriteFault, WriteOp, PATIENCE, WRITE_FAULT};
 use common::{fixtures, TestApp, TestResponse, ADMIN_PASSWORD, ADMIN_USERNAME};
 
 async fn staged() -> (TestApp, String) {
@@ -573,6 +577,104 @@ async fn an_external_system_activated_answers_and_audits_past_a_read_fault() {
         app.post(&format!("{SYSTEMS}/{id}/activate"), Some(&token), json!({})),
     )
     .await;
+}
+
+/// Sends `write` with one of the router's connections free, while a
+/// `BEFORE UPDATE` trigger skips every row of `external_systems`: the write's
+/// `UPDATE` affects none, as it would had a concurrent write won.
+async fn lost_race<W>(app: &TestApp, write: W) -> TestResponse
+where
+    W: Future<Output = TestResponse>,
+{
+    for statement in [
+        "CREATE FUNCTION test_lost_race() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RETURN NULL; END $$",
+        "CREATE TRIGGER test_lost_race BEFORE UPDATE ON external_systems
+         FOR EACH ROW EXECUTE FUNCTION test_lost_race()",
+    ] {
+        sqlx::query(statement)
+            .execute(&app.pool)
+            .await
+            .expect("arm the lost race");
+    }
+
+    let response = one_connection_free(app, write).await;
+
+    for statement in [
+        "DROP TRIGGER test_lost_race ON external_systems",
+        "DROP FUNCTION test_lost_race",
+    ] {
+        sqlx::query(statement)
+            .execute(&app.pool)
+            .await
+            .expect("disarm the lost race");
+    }
+    response
+}
+
+/// **A deactivation that lost its race answers with one connection free.** It
+/// wrote nothing, so it may answer from the pool, but only once its
+/// transaction is dropped: a read on the pool with the transaction still open
+/// waits for the connection the transaction holds, and answers 500 after the
+/// acquire timeout (#118). Pins the mutation that reads before the `drop`.
+#[tokio::test]
+async fn a_deactivation_that_lost_its_race_answers_with_one_connection() {
+    let (app, token) = staged().await;
+    let id = system(&app, &token, "SYS_DEACTIVATE_LOST").await;
+
+    let answered = lost_race(
+        &app,
+        app.post(
+            &format!("{SYSTEMS}/{id}/deactivate"),
+            Some(&token),
+            json!({}),
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            answered.status,
+            answered.body["data"]["id"].clone(),
+            audited(&app, id, "ExternalSystem.Deactivated").await
+        ),
+        (StatusCode::OK, json!(id), 0),
+        "(status, id, ExternalSystem.Deactivated rows): {}",
+        answered.body
+    );
+}
+
+/// **An activation that lost its race answers with one connection free**, as a
+/// deactivation does. Pins the same mutation in `activate_external_system`.
+#[tokio::test]
+async fn an_activation_that_lost_its_race_answers_with_one_connection() {
+    let (app, token) = staged().await;
+    let id = system(&app, &token, "SYS_ACTIVATE_LOST").await;
+    let deactivated = app
+        .post(
+            &format!("{SYSTEMS}/{id}/deactivate"),
+            Some(&token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(deactivated.status, StatusCode::OK, "{}", deactivated.body);
+
+    let answered = lost_race(
+        &app,
+        app.post(&format!("{SYSTEMS}/{id}/activate"), Some(&token), json!({})),
+    )
+    .await;
+
+    assert_eq!(
+        (
+            answered.status,
+            answered.body["data"]["id"].clone(),
+            audited(&app, id, "ExternalSystem.Activated").await
+        ),
+        (StatusCode::OK, json!(id), 0),
+        "(status, id, ExternalSystem.Activated rows): {}",
+        answered.body
+    );
 }
 
 #[tokio::test]
@@ -1284,4 +1386,123 @@ async fn a_sign_in_whose_count_reset_fails_signs_in_and_warns() {
     assert!(line.contains("WARN"), "{line}");
     assert!(line.contains(&id.to_string()), "{line}");
     assert!(line.contains(WRITE_FAULT), "{line}");
+}
+
+/// The advisory key the next test stops each session insert on; its issue's
+/// number.
+const SESSION_GATE: i64 = 1061;
+
+/// **Two sign-ins of one user that hold its row at once both store their
+/// session**, which is why the reset stays after the commit. Each sign-in holds
+/// `FOR SHARE` on the user's row until it commits. A reset inside the
+/// transaction would upgrade that to an `UPDATE`'s lock, and two at once
+/// deadlock: PostgreSQL aborts one, its reset's error is logged and the
+/// sign-in goes on, and `commit()` on the aborted transaction rolls back and
+/// returns `Ok`, so it answers 200 for a session never stored. A trigger
+/// stops each session insert, which runs under the row's lock, until both are
+/// stopped. Pins the mutation that moves the reset into the transaction.
+#[tokio::test]
+async fn two_sign_ins_holding_the_row_at_once_both_store_their_session() {
+    const USER: &str = "both.at.once";
+
+    let app = TestApp::spawn().await;
+    let id = fixtures::create_user(
+        &app.pool,
+        fixtures::SYSTEM_TENANT_ID,
+        USER,
+        "both.at.once@example.test",
+        ADMIN_PASSWORD,
+        &[],
+    )
+    .await;
+
+    for statement in [
+        format!(
+            "CREATE FUNCTION test_session_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.user_id = '{id}' THEN
+                     PERFORM pg_advisory_xact_lock_shared({SESSION_GATE});
+                 END IF;
+                 RETURN NEW;
+             END $$"
+        ),
+        "CREATE TRIGGER test_session_gate BEFORE INSERT ON refresh_tokens
+         FOR EACH ROW EXECUTE FUNCTION test_session_gate()"
+            .to_owned(),
+    ] {
+        sqlx::query(&statement)
+            .execute(&app.pool)
+            .await
+            .expect("arm the session gate");
+    }
+
+    let mut gate = PgConnection::connect_with(&app.pool.connect_options())
+        .await
+        .expect("the session gate's connection");
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(SESSION_GATE)
+        .execute(&mut gate)
+        .await
+        .expect("close the session gate");
+
+    let sign_in = || {
+        app.post(
+            "/api/v1/auth/login",
+            None,
+            json!({ "username": USER, "password": ADMIN_PASSWORD }),
+        )
+    };
+    let open = async {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        let stopped = loop {
+            let stopped: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks
+                  WHERE locktype = 'advisory' AND objid::text::bigint = $1 AND objsubid = 1
+                    AND NOT granted
+                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            )
+            .bind(SESSION_GATE)
+            .fetch_one(&app.pool)
+            .await
+            .expect("read pg_locks");
+            if stopped >= 2 || tokio::time::Instant::now() > deadline {
+                break stopped;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(SESSION_GATE)
+            .execute(&mut gate)
+            .await
+            .expect("open the session gate");
+        stopped
+    };
+    let (first, second, stopped) = tokio::join!(sign_in(), sign_in(), open);
+    gate.close().await.expect("close the gate's connection");
+
+    for statement in [
+        "DROP TRIGGER test_session_gate ON refresh_tokens",
+        "DROP FUNCTION test_session_gate",
+    ] {
+        sqlx::query(statement)
+            .execute(&app.pool)
+            .await
+            .expect("disarm the session gate");
+    }
+
+    assert_eq!(
+        stopped, 2,
+        "both sign-ins held the row at the gate together"
+    );
+    assert_eq!(
+        (
+            first.status,
+            second.status,
+            live_tokens_of_user(&app, id).await
+        ),
+        (StatusCode::OK, StatusCode::OK, 2),
+        "(status, status, sessions stored): {} {}",
+        first.body,
+        second.body
+    );
 }
