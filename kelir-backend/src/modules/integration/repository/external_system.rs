@@ -190,9 +190,11 @@ pub async fn lock_external_system(
     id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     let locked: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM external_systems \
-         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
-         FOR UPDATE",
+        r#"
+        SELECT id FROM external_systems
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        FOR UPDATE
+        "#,
     )
     .bind(tenant_id)
     .bind(id)

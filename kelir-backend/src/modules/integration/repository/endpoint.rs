@@ -146,10 +146,12 @@ pub async fn lock_endpoint(
     id: Uuid,
 ) -> Result<bool, sqlx::Error> {
     let locked: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM integration_endpoints \
-         WHERE tenant_id = $1 AND external_system_id = $2 AND id = $3 \
-           AND deleted_at IS NULL \
-         FOR UPDATE",
+        r#"
+        SELECT id FROM integration_endpoints
+        WHERE tenant_id = $1 AND external_system_id = $2 AND id = $3
+          AND deleted_at IS NULL
+        FOR UPDATE
+        "#,
     )
     .bind(tenant_id)
     .bind(external_system_id)
