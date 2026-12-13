@@ -256,10 +256,10 @@ pub async fn insert_external_system<'e, E: PgExecutor<'e>>(
 ///
 /// **`AND ($14 IS NULL OR status <> 'INACTIVE')`** refuses a `status` change
 /// on a system that is inactive, which is activation (#520, 2026-09-25). The
-/// service reads the row first and refuses there, so in production this
-/// predicate is reached only by a deactivation landing between that read and
-/// this write. The service re-reads a zero count and answers it with the same
-/// refusal.
+/// service reads the row under its lock (#1132) and refuses there, so no
+/// deactivation can land between that read and this write, and through the
+/// service the predicate is not reached. It stays as a defence in depth; the
+/// service answers a zero count with the same refusal.
 ///
 /// **Each layer holds without the other**, and that was measured rather than
 /// argued (Seen red, 2026-09-25): with the service's check removed,
@@ -319,9 +319,10 @@ pub async fn update_external_system<'e, E: PgExecutor<'e>>(
 ///
 /// **`AND status <> 'INACTIVE'` makes a repeat a no-op rather than a second
 /// write**, so the service can tell *deactivated now* from *already inactive*
-/// by the count and record the first only. The service reads the row first and
-/// returns early for an inactive one, so this predicate is reached by a second
-/// deactivation racing the first — **this layer is unexercised** by the tests.
+/// by the count and record the first only. The service reads the row under its
+/// lock (#1132) and returns early for an inactive one, so a second deactivation
+/// waits for the first and returns early too. Through the service this
+/// predicate is not reached; it stays as a defence in depth.
 pub async fn deactivate_external_system<'e, E: PgExecutor<'e>>(
     executor: E,
     tenant_id: Uuid,
@@ -346,9 +347,10 @@ pub async fn deactivate_external_system<'e, E: PgExecutor<'e>>(
 /// Puts a system back in service: `status` becomes `ACTIVE`.
 ///
 /// **`AND status <> 'ACTIVE'` makes a repeat a no-op**, as
-/// [`deactivate_external_system`]'s predicate does: the service returns early
-/// for an active system, so in production this is reached by a second
-/// activation racing the first.
+/// [`deactivate_external_system`]'s predicate does: the service reads the row
+/// under its lock (#1132) and returns early for an active system, so a second
+/// activation waits for the first and returns early too. Through the service
+/// this predicate is not reached.
 ///
 /// **Each layer holds without the other** (Seen red, 2026-09-25): with the
 /// service's early return removed, `a_system_is_deactivated_and_activated_again`
