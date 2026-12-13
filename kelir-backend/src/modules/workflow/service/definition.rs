@@ -816,13 +816,17 @@ pub async fn definitions_naming_role(
     Ok(repo::definitions_naming_role(&mut **transaction, tenant_id, role_id).await?)
 }
 
-/// A stable stand-in for the definition in an audit record.
+/// A stable stand-in for the definition in an audit record: `{bytes, states,
+/// transitions, digest}`, of the stored definition before and after.
 ///
 /// `rad::service::form::definition_marker`'s reasoning, on the other definition
-/// kind: what a reader of the trail needs is *whether* it changed, and a state
-/// and transition count answers that without storing the document a second time.
-/// It is not a hash, because a hash tells a reader nothing they can act on when
-/// two differ.
+/// kind. **`digest` answers *whether* it changed** ([`audit::document_digest`],
+/// [#1060]): a condition threshold moved from `1000` to `5000`, or a role code
+/// from `FIN` to `OPS`, keeps the length and both counts and changes the
+/// digest. It does not say *what* changed; the two revisions do. Rows written
+/// before #1060 have no `digest`.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 fn definition_marker(definition: &Value) -> Value {
     let graph = Graph::parse(definition, 0);
 
@@ -830,6 +834,7 @@ fn definition_marker(definition: &Value) -> Value {
         "bytes": definition.to_string().len(),
         "states": graph.states.len(),
         "transitions": graph.transitions.len(),
+        "digest": audit::document_digest(definition),
     })
 }
 
