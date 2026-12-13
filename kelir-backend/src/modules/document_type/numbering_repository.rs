@@ -33,10 +33,11 @@ pub struct ActiveRule {
 /// **No `FOR UPDATE`, and its absence is the point.** The rule row used to be
 /// locked because it held the counter the next statement was about to advance.
 /// It no longer holds one, so locking it would serialise every allocation of a
-/// type behind a row nothing writes — precisely the coarse lock
-/// `lock_active_rule`'s own comment argued against when it chose the row over
-/// the table. The contended resource is the bucket, and [`allocate_bucket`]
-/// contends for exactly that one.
+/// type behind a row nothing writes — precisely the coarse lock the earlier
+/// rule-row lock's own comment argued against when it chose the row over the
+/// table. The contended resource is the bucket, and [`allocate_bucket`]
+/// contends for exactly that one. [`lock_active_rule`] is a different lock: a
+/// clear takes it to read the rule it deactivates, and allocation never does.
 pub async fn find_active_rule<'e, E: PgExecutor<'e>>(
     executor: E,
     tenant_id: Uuid,

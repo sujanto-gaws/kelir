@@ -1400,7 +1400,9 @@ const SESSION_GATE: i64 = 1061;
 /// sign-in goes on, and `commit()` on the aborted transaction rolls back and
 /// returns `Ok`, so it answers 200 for a session never stored. A trigger
 /// stops each session insert, which runs under the row's lock, until both are
-/// stopped. Pins the mutation that moves the reset into the transaction.
+/// stopped. Pins the mutation that moves the reset into the transaction. If
+/// the two do not both reach the trigger within `PATIENCE`, the test fails on
+/// that assertion: a false red from scheduling, not a regression.
 #[tokio::test]
 async fn two_sign_ins_holding_the_row_at_once_both_store_their_session() {
     const USER: &str = "both.at.once";
