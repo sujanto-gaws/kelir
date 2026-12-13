@@ -323,7 +323,16 @@ impl User {
     /// roles are the ones granted, in the order [`super::repository`] reads
     /// them, by role code.
     ///
+    /// **`lockedUntil` is the stored value, raw** ([#1060], the product
+    /// owner's ruling of 2026-12-13): what `GET` shows, including a time
+    /// already past, which no longer refuses a sign-in. An edit can change it
+    /// only one way: setting `status` to `ACTIVE` clears it, which is the
+    /// administrator's unlock, so an unlock's halves show the time and then
+    /// null. Every other edit leaves it, and shows the same value in both.
+    /// Rows written before #1060 have five keys and no `lockedUntil`.
+    ///
     /// [#795]: https://github.com/sujanto-gaws/kelir/issues/795
+    /// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
     pub fn audit_value(&self) -> serde_json::Value {
         serde_json::json!({
             "email": self.email,
@@ -331,6 +340,7 @@ impl User {
             "status": self.status,
             "departmentId": self.department_id,
             "roleIds": self.roles.iter().map(|role| role.id).collect::<Vec<_>>(),
+            "lockedUntil": self.locked_until,
         })
     }
 }
@@ -1034,6 +1044,7 @@ mod tests {
                 "status": "LOCKED",
                 "departmentId": department,
                 "roleIds": [role],
+                "lockedUntil": null,
             })
         );
 
@@ -1041,6 +1052,16 @@ mod tests {
         user.roles.clear();
         assert_eq!(user.audit_value()["departmentId"], serde_json::Value::Null);
         assert_eq!(user.audit_value()["roleIds"], serde_json::json!([]));
+
+        // The stored time, as the API serialises it (#1060).
+        let locked = Utc::now();
+        user.locked_until = Some(locked);
+        assert_eq!(
+            user.audit_value()["lockedUntil"],
+            serde_json::json!(locked),
+            "{}",
+            user.audit_value()
+        );
     }
 
     #[test]

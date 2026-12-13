@@ -937,7 +937,8 @@ async fn grantable_role(app: &TestApp, code: &str) -> Uuid {
     fixtures::create_role_with_permissions(&app.pool, fixtures::SYSTEM_TENANT_ID, code, &[]).await
 }
 
-/// The five fields a `User.Updated` half holds, as the stored row has them.
+/// The six fields a `User.Updated` half holds, as the stored row has them,
+/// for a user who is not locked out (`lockedUntil` null, #1060).
 /// `roleIds` is compared as a set: [`normalized`] sorts both sides.
 fn user_row(
     email: &str,
@@ -952,6 +953,7 @@ fn user_row(
         "status": status,
         "departmentId": department_id,
         "roleIds": role_ids,
+        "lockedUntil": null,
     }))
 }
 
@@ -1073,6 +1075,59 @@ async fn a_partial_user_edit_audits_the_stored_row_before_and_after() {
             &[role]
         )
     );
+}
+
+/// **[#1060]: an administrator's unlock is audited.** Setting `status` to
+/// `ACTIVE` clears a failed-login lockout, and `User.Updated` had no
+/// `lockedUntil`, so the unlock was audited with equal halves. The halves now
+/// carry the stored `lockedUntil`, raw, as `GET` shows it: the time and then
+/// null for the unlock, and the same time in both for an edit that leaves the
+/// lock alone, whether it sends no status or a status other than `ACTIVE`.
+///
+/// **Seen red on `main`** (6b60454): no `lockedUntil` in either half.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+#[tokio::test]
+async fn an_unlock_audits_the_lockout_it_cleared() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let created = app
+        .post(
+            "/api/v1/identity/users",
+            Some(&token),
+            payload("audited.unlock"),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = user_id_of(&app, "audited.unlock").await;
+    let uri = format!("/api/v1/identity/users/{id}");
+
+    sqlx::query("UPDATE users SET locked_until = now() + interval '1 hour' WHERE id = $1")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .expect("lock the user out");
+    let shown = app.get(&uri, Some(&token)).await.body["data"]["lockedUntil"].clone();
+    assert!(shown.is_string(), "GET shows the lockout: {shown}");
+
+    for body in [
+        json!({ "displayName": "Still Locked Out" }),
+        json!({ "status": "LOCKED" }),
+        json!({ "status": "INACTIVE" }),
+    ] {
+        let (old, new) = edited(&app, &token, id, body.clone()).await;
+        assert_eq!(
+            (&old["lockedUntil"], &new["lockedUntil"]),
+            (&shown, &shown),
+            "{body} leaves the lockout"
+        );
+    }
+
+    let (old, new) = edited(&app, &token, id, json!({ "status": "ACTIVE" })).await;
+    assert_eq!(old["lockedUntil"], shown, "the lockout the unlock cleared");
+    assert_eq!(new["lockedUntil"], serde_json::Value::Null, "{new}");
+    let now = app.get(&uri, Some(&token)).await.body["data"]["lockedUntil"].clone();
+    assert_eq!(now, serde_json::Value::Null, "the unlock was stored");
 }
 
 /// **[#795]: placing a user in a department, taking them out of it and
