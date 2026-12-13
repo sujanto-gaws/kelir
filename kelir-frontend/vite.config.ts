@@ -170,7 +170,7 @@ function chunkPackages(): Plugin {
  * Whether a module is a stylesheet, which Vite extracts into a CSS file of its
  * chunk's own.
  *
- * **Not every `.css` id is.** Vite 6's `vite:css-post` extracts a stylesheet
+ * **Not every `.css` id is.** Vite 7's `vite:css-post` extracts a stylesheet
  * only when no query turns it into JavaScript: `?inline` makes it a string of
  * the whole stylesheet, `?raw` the file's text, `?url` its address, and
  * `?worker` or `?sharedworker` a worker; `?commonjs-proxy` is a CommonJS
