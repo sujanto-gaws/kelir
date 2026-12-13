@@ -73,20 +73,42 @@ enum Step {
     Requested { from: RecordStatus },
     /// Approved and applied: the fields that moved, as stored before and after.
     Approved { old_value: Value, new_value: Value },
-    /// Refused: nothing was written to the record, so there are no values.
-    Rejected { reason: String },
-    /// Withdrawn: the document ended `CANCELLED`. No values, as a refusal.
-    Withdrawn { reason: String },
+    /// Refused: no field of the change was written. `restored` is the status
+    /// move [`settle`] made, when it made one; see [`Restored`].
+    Rejected {
+        reason: String,
+        restored: Option<Restored>,
+    },
+    /// Withdrawn: the document ended `CANCELLED`. As a refusal.
+    Withdrawn {
+        reason: String,
+        restored: Option<Restored>,
+    },
+}
+
+/// The record status a refusal put back ([#1060]): from the status read under
+/// [`settle`]'s lock, `PENDING_APPROVAL`, to the `previous_record_status` it
+/// wrote. A refusal's row carries it as `{"recordStatusId": …}` on each side,
+/// `Requested`'s vocabulary run backwards.
+///
+/// **[`moved_on`]'s refusal has none**: it writes nothing to the record, so
+/// its row carries no values.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+#[derive(Debug)]
+struct Restored {
+    from: RecordStatus,
+    to: RecordStatus,
 }
 
 impl Step {
     /// A change not applied: withdrawn if its document ended `CANCELLED`,
     /// rejected otherwise (the product owner, 2026-11-24).
-    fn refused(ended_as: &str, reason: String) -> Self {
+    fn refused(ended_as: &str, reason: String, restored: Option<Restored>) -> Self {
         if ended_as == "CANCELLED" {
-            Self::Withdrawn { reason }
+            Self::Withdrawn { reason, restored }
         } else {
-            Self::Rejected { reason }
+            Self::Rejected { reason, restored }
         }
     }
 }
@@ -109,8 +131,13 @@ impl GovernedAudit {
                 old_value,
                 new_value,
             } => (Some(old_value.clone()), Some(new_value.clone()), None),
-            Step::Rejected { reason } | Step::Withdrawn { reason } => {
-                (None, None, Some(reason.as_str()))
+            Step::Rejected { reason, restored } | Step::Withdrawn { reason, restored } => {
+                let status = |status: RecordStatus| json!({ "recordStatusId": status.as_db() });
+                (
+                    restored.as_ref().map(|moved| status(moved.from)),
+                    restored.as_ref().map(|moved| status(moved.to)),
+                    Some(reason.as_str()),
+                )
             }
         };
 
@@ -331,10 +358,11 @@ async fn resubmitted(
 /// * **`APPROVED`** — the change is written to the record and the record becomes
 ///   `ACTIVE`. Approving a change is what makes a record active, which is the
 ///   `DRAFT → PENDING_APPROVAL → ACTIVE` path `record_status` was drawn for.
-/// * **anything else terminal** — `REJECTED` and `CANCELLED` — the record is put
-///   back where it was and **not written** ([#255] AC4). `previous_record_status`
-///   is why *back* is not guessed: an `ACTIVE` supplier whose change is refused
-///   is still an active supplier.
+/// * **anything else terminal** — `REJECTED` and `CANCELLED` — the record's
+///   status is put back where it was and **no field of the change is written**
+///   ([#255] AC4). `previous_record_status` is why *back* is not guessed: an
+///   `ACTIVE` supplier whose change is refused is still an active supplier.
+///   The status move is a write, and its audit row says so ([#1060]).
 ///
 /// A non-terminal status settles nothing: a document moving to `PENDING` or
 /// `IN_REVIEW` is a change still being decided.
@@ -370,13 +398,15 @@ async fn resubmitted(
 ///
 /// **The audit row is returned, not written** ([#1002]); see
 /// [`GovernedAudit`]. An approval's carries the fields that moved, read under
-/// this transaction's lock before and after; a refusal's carries the document
-/// and `ended_as` in `reason`, and no values, and is a withdrawal when
-/// `ended_as` is `CANCELLED`. A document whose change is
+/// this transaction's lock before and after. A refusal's carries the document
+/// and `ended_as` in `reason`, and the status move it made: `recordStatusId`
+/// from `PENDING_APPROVAL` to `previous_record_status` ([#1060]). It is a
+/// withdrawal when `ended_as` is `CANCELLED`. A document whose change is
 /// already settled, or that carried none, returns `None`, so a second settle
 /// writes no second row.
 ///
 /// [#1002]: https://github.com/sujanto-gaws/kelir/issues/1002
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 pub async fn settle(
     transaction: &mut sqlx::PgTransaction<'_>,
     tenant_id: Uuid,
@@ -399,7 +429,7 @@ pub async fn settle(
     let current =
         repo::lock_record_status(transaction, tenant_id, change.entity, change.entity_id).await?;
 
-    if !current.is_some_and(RecordStatus::is_parked) {
+    let Some(parked) = current.filter(|status| status.is_parked()) else {
         return moved_on(
             transaction,
             tenant_id,
@@ -411,7 +441,7 @@ pub async fn settle(
         )
         .await
         .map(Some);
-    }
+    };
 
     let target = if approved {
         RecordStatus::Active
@@ -434,7 +464,7 @@ pub async fn settle(
         tenant_id,
         change.entity,
         change.entity_id,
-        RecordStatus::PendingApproval,
+        parked,
         target,
         actor,
     )
@@ -472,11 +502,16 @@ pub async fn settle(
                 new_value,
             }
         }
+        // The status read under the lock, and the status written (#1060).
         None => Step::refused(
             ended_as,
             format!(
                 "document {document_id} ended {ended_as}; the change it carried was not applied"
             ),
+            Some(Restored {
+                from: parked,
+                to: target,
+            }),
         ),
     };
 
@@ -564,7 +599,11 @@ async fn approved_values(
 /// **Nothing is written on either path** — no field is applied, and no status is
 /// moved. The record has been moved by somebody else, and putting it back would
 /// be this function inventing an intent from a `previous_record_status` that is
-/// now describing a record two states ago.
+/// now describing a record two states ago. So the rejection's audit row carries
+/// no values, unlike the refusal [`settle`] completes itself, which moved the
+/// status back ([#1060]).
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 ///
 /// **`REFUSED` rather than a new outcome.** `mdm_change_requests.outcome`'s own
 /// column comment reads *`REFUSED` when the process ended any other way*, and
@@ -601,6 +640,7 @@ async fn moved_on(
                 change.document_id,
                 current.map_or("gone", RecordStatus::as_db)
             ),
+            None,
         ),
     })
 }
@@ -771,8 +811,8 @@ mod tests {
                     old_value: json!({}),
                     new_value: json!({}),
                 },
-                Step::refused(DocumentStatus::Rejected.as_db(), String::new()),
-                Step::refused(DocumentStatus::Cancelled.as_db(), String::new()),
+                Step::refused(DocumentStatus::Rejected.as_db(), String::new(), None),
+                Step::refused(DocumentStatus::Cancelled.as_db(), String::new(), None),
             ];
             let names: Vec<String> = steps
                 .into_iter()
