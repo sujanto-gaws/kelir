@@ -104,8 +104,12 @@ pub async fn create_form(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened
+    // after the check above (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_form(
-        &state.pool,
+        &mut *transaction,
         &NewForm {
             id,
             tenant_id,
@@ -122,8 +126,11 @@ pub async fn create_form(
     .map_err(duplicate_to_conflict)?;
 
     // Read back before the record is written, so the record says what the row
-    // holds rather than what the request asked for (#135).
-    let created = load(&state.pool, tenant_id, id).await?;
+    // holds rather than what the request asked for (#135), and before the
+    // commit, so a fault on the read stores nothing (#1061).
+    let created = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -391,8 +398,11 @@ pub async fn create_revision(
 
     let new_id = Uuid::now_v7();
 
+    // As `create_form`: one transaction, opened after the reads above.
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_form(
-        &state.pool,
+        &mut *transaction,
         &NewForm {
             id: new_id,
             tenant_id,
@@ -408,7 +418,9 @@ pub async fn create_revision(
     .await
     .map_err(duplicate_to_conflict)?;
 
-    let created = load(&state.pool, tenant_id, new_id).await?;
+    let created = load(&mut *transaction, tenant_id, new_id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,

@@ -428,6 +428,19 @@ pub async fn delete_facility(
         )));
     }
 
+    // The stored row before the delete, read under the lock above (#1006):
+    // what `Facility.Created` names it by, and the fields an edit audits.
+    let before = load(&mut *transaction, tenant_id, id).await?;
+    let removed_value = json!({
+        "facilityId": before.facility_id,
+        "name": before.name,
+        "facilityTypeId": before.facility_type_id,
+        "parentFacilityId": before.parent_facility_id,
+        "ownerPartyId": before.owner_party_id,
+        "address": before.address,
+        "additionalAttributes": before.additional_attributes,
+    });
+
     let removed = repo::soft_delete_facility(&mut *transaction, tenant_id, id, actor).await?;
 
     if removed == 0 {
@@ -447,7 +460,7 @@ pub async fn delete_facility(
             actor_user_id: actor,
             ip_address: caller.ip_address(),
             reason: None,
-            old_value: None,
+            old_value: Some(removed_value),
             new_value: None,
         },
     )

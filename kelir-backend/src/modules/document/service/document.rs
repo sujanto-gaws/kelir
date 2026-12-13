@@ -219,10 +219,12 @@ pub async fn create_document(
     )
     .await?;
 
-    transaction.commit().await?;
+    // Read back before the record is written (#135), and in the transaction
+    // (#1061): read on the pool after the commit, a fault answered 500 for a
+    // document that was stored, and wrote no audit row.
+    let created = load_in(&mut transaction, tenant_id, id).await?;
 
-    // Read back before the record is written (#135).
-    let created = load(state, tenant_id, id).await?;
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -801,11 +803,8 @@ fn insert_error(error: sqlx::Error) -> AppError {
     }
 }
 
-async fn load(state: &AppState, tenant_id: Uuid, id: Uuid) -> Result<Document, AppError> {
-    load_in(&mut *state.pool.acquire().await?, tenant_id, id).await
-}
-
-/// [`load`] on the caller's transaction, before it commits (#787).
+/// A document read on the caller's transaction, before it commits (#787,
+/// #1061).
 async fn load_in(
     connection: &mut PgConnection,
     tenant_id: Uuid,

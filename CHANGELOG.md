@@ -80,6 +80,44 @@ a major version (release process §1).
   Submitting a document and creating one still read back after the commit,
   and #1061 stays open for them.
 
+- **Nothing that can fail stands between a commit and its audit row, and
+  five deletes record what they deleted**
+  ([#1061](https://github.com/sujanto-gaws/kelir/issues/1061),
+  [#1006](https://github.com/sujanto-gaws/kelir/issues/1006)).
+  - **A read back.** Creating or submitting a document, creating a workflow
+    or a revision of one, registering, editing, deactivating or activating
+    an external system, creating or editing an endpoint, creating a
+    credential, creating a form or a revision of one, creating a menu, and
+    submitting a form each read its row back on the pool after the commit.
+    A fault on that read answered 500 for a change that had committed, and
+    wrote no audit row; a submit also lost the governed raise's row.
+    Creating a party wrote its audit row and then answered 500 when the
+    read for its answer failed. Each now reads back in its transaction,
+    before the commit.
+  - **A second statement, which now rolls the change back** (the product
+    owner, 2026-12-12). Deactivating a user by an edit or by a delete,
+    suspending or deleting a tenant, and deleting a party each ran its
+    revoke of refresh tokens, or its history row, after the commit or as a
+    second autocommit. A failure there left the change stored, the sessions
+    renewable or the history short, answered 500, and wrote no audit row.
+    It is now part of the change's transaction, so the same failure stores
+    nothing: the user stays active, the tenant live, the party undeleted.
+  - **A sign-in whose failure-count reset fails now signs in**, audited,
+    and logs the failure at `warn`. It answered 500 for a session already
+    stored. The reset stays after the commit, because inside it two
+    sign-ins of one user would deadlock.
+  - **Deletes record the row** (#1006). `User.Deactivated`,
+    `Tenant.Deleted`, `Party.Deleted`, `Facility.Deleted` and
+    `DocumentTypeNumberingRule.Cleared` now carry an `old_value`: the row as
+    it stood before the delete, read in the delete's transaction, with the
+    fields its edit audits and the identifiers its create records. A rule's
+    clear now runs in one transaction and locks the rule before it reads it.
+    The bootstrap administrator's `User.Created` carries its `new_value`, as
+    every other user's does.
+
+  Shapes, statuses, refusals and event types are unchanged. A test now
+  refuses a `?` between a commit and its audit call in the source.
+
 - **`GET /deployment` reaches the backend through the shipped Caddyfile**
   ([#883](https://github.com/sujanto-gaws/kelir/issues/883), FR-IDM-009).
   The `@backend` matcher named `/api/*`, `/health`, `/health/*` and

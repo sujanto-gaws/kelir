@@ -233,14 +233,25 @@ pub async fn update_user(
         .await?
         .ok_or_else(|| AppError::not_found("User"))?;
 
-    transaction.commit().await?;
-
     // Deactivating an account must stop its sessions being renewed, not merely
     // block new sign-ins. An access token already issued is not reached by
-    // this: it works until it expires (SDD §11.1, decision D-104).
-    if matches!(request.status, Some(status) if !status.can_sign_in()) {
-        let revoked =
-            repo::revoke_all_for_user(&state.pool, id, RevokeReason::AccountDeactivated).await?;
+    // this: it works until it expires (SDD §11.1, decision D-104). **In the
+    // edit's transaction** (#1061): run after the commit, a failed revoke left
+    // the status stored, the sessions renewable and the edit unaudited, and
+    // answered 500. Here it rolls the edit back with it, as a password write's
+    // revoke does (ADR-0048).
+    let revoked = if matches!(request.status, Some(status) if !status.can_sign_in()) {
+        Some(
+            repo::revoke_all_for_user(&mut *transaction, id, RevokeReason::AccountDeactivated)
+                .await?,
+        )
+    } else {
+        None
+    };
+
+    transaction.commit().await?;
+
+    if let Some(revoked) = revoked {
         tracing::info!(user_id = %id, revoked, "revoked sessions for a deactivated account");
     }
 
@@ -282,10 +293,27 @@ pub async fn deactivate_user(
     }
 
     let tenant_id = caller.tenant_id();
-    let removed =
-        repo::soft_delete_user(&state.pool, tenant_id, id, Some(caller.user_id())).await?;
 
-    if removed == 0 {
+    // The delete, its revoke and the "before" it audits are one transaction
+    // (#1061, #1006). Two autocommits left a user deleted with live refresh
+    // tokens when the revoke failed, and either failure answered 500 with no
+    // audit row.
+    let mut transaction = state.pool.begin().await?;
+
+    // Locked before it is read, as `update_user` does, so the "before" is the
+    // row this delete changes and not one an edit committed since (#795).
+    if !repo::lock_user_for_edit(&mut *transaction, tenant_id, id).await? {
+        return Err(AppError::not_found("User"));
+    }
+    let before = repo::find_user_in(&mut transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("User"))?;
+    // What `User.Created` names it by, beside the fields an edit audits.
+    let mut removed = before.audit_value();
+    removed["username"] = serde_json::json!(before.username);
+
+    if repo::soft_delete_user(&mut *transaction, tenant_id, id, Some(caller.user_id())).await? == 0
+    {
         return Err(AppError::not_found("User"));
     }
 
@@ -294,7 +322,9 @@ pub async fn deactivate_user(
     // `middleware::auth` refuses a deleted user's token on its next request
     // (#650, decision D-105). Setting `status` to `INACTIVE` in `update_user`
     // is the other case, D-104's, and does not end a token.
-    repo::revoke_all_for_user(&state.pool, id, RevokeReason::AccountDeleted).await?;
+    repo::revoke_all_for_user(&mut *transaction, id, RevokeReason::AccountDeleted).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -307,7 +337,8 @@ pub async fn deactivate_user(
             actor_user_id: Some(caller.user_id()),
             ip_address: caller.ip_address(),
             reason: None,
-            old_value: None,
+            // The stored row before the delete set it `INACTIVE` (#1006).
+            old_value: Some(removed),
             new_value: None,
         },
     )

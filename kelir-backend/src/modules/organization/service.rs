@@ -518,8 +518,6 @@ pub async fn update_tenant(
             source: anyhow::anyhow!("tenant {id} vanished between writing and reading it"),
         })?;
 
-    transaction.commit().await?;
-
     // Taking a tenant offline must stop its users' sessions being renewed, not
     // merely stop new sign-ins. `resolve_for_sign_in` refuses a suspended
     // tenant, and a refresh reads the tenant's status itself (`admits_session`,
@@ -528,10 +526,21 @@ pub async fn update_tenant(
     // `update_user` does for an account. An access token already issued is not
     // reached by this: it works until it expires, at most 15 minutes from issue
     // (SDD §11.1, decision D-104). Suspension and deactivation are a status;
-    // only deletion ends a token at once (D-105).
-    if matches!(request.status, Some(status) if !status.admits_sign_in()) {
-        let revoked =
-            repository::revoke_sessions(&state.pool, id, RevokeReason::TenantSuspended).await?;
+    // only deletion ends a token at once (D-105). **In the edit's transaction**
+    // (#1061), so a failed revoke rolls the suspension back rather than leave
+    // it stored and unaudited behind a 500.
+    let revoked = if matches!(request.status, Some(status) if !status.admits_sign_in()) {
+        Some(
+            repository::revoke_sessions(&mut *transaction, id, RevokeReason::TenantSuspended)
+                .await?,
+        )
+    } else {
+        None
+    };
+
+    transaction.commit().await?;
+
+    if let Some(revoked) = revoked {
         tracing::info!(tenant_id = %id, revoked, "revoked sessions for a suspended tenant");
     }
 
@@ -583,13 +592,31 @@ pub async fn delete_tenant(
         ));
     }
 
-    let removed = repository::soft_delete(&state.pool, id, Some(caller.user_id())).await?;
+    // The delete, its revoke and the "before" it audits are one transaction
+    // (#1061, #1006): two autocommits left a tenant deleted with renewable
+    // sessions when the revoke failed, and answered 500 with no audit row.
+    let mut transaction = state.pool.begin().await?;
 
-    if removed == 0 {
+    // Locked before it is read, as `update_tenant` does (#1001).
+    if !repository::lock_for_edit(&mut *transaction, id).await? {
+        return Err(AppError::not_found("Tenant"));
+    }
+    let before = repository::find(&mut *transaction, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Tenant"))?;
+    // What `Tenant.Created` names it by, beside the fields an edit audits.
+    let mut removed = before.audit_value();
+    removed["tenantCode"] = serde_json::json!(before.tenant_code);
+
+    if repository::soft_delete(&mut *transaction, id, Some(caller.user_id())).await? == 0 {
         return Err(AppError::not_found("Tenant"));
     }
 
-    let revoked = repository::revoke_sessions(&state.pool, id, RevokeReason::TenantDeleted).await?;
+    let revoked =
+        repository::revoke_sessions(&mut *transaction, id, RevokeReason::TenantDeleted).await?;
+
+    transaction.commit().await?;
+
     tracing::info!(tenant_id = %id, revoked, "revoked sessions for a deleted tenant");
 
     audit::record_or_warn(
@@ -603,7 +630,8 @@ pub async fn delete_tenant(
             actor_user_id: Some(caller.user_id()),
             ip_address: caller.ip_address(),
             reason: None,
-            old_value: None,
+            // The stored row before the delete set it `INACTIVE` (#1006).
+            old_value: Some(removed),
             new_value: None,
         },
     )

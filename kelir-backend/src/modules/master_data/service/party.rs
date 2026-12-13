@@ -225,6 +225,11 @@ pub async fn create_party(
     )
     .await?;
 
+    // The answer, read in the transaction as `update_party` reads it (#1061):
+    // read on the pool after the audit, a fault answered 500 for a party that
+    // was stored and audited.
+    let answer = load_aggregate(&mut transaction, caller, id).await?;
+
     transaction.commit().await?;
 
     audit::record_or_warn(
@@ -248,7 +253,7 @@ pub async fn create_party(
     )
     .await;
 
-    load_aggregate(&mut *state.pool.acquire().await?, caller, id).await
+    Ok(answer)
 }
 
 pub async fn update_party(
@@ -576,6 +581,21 @@ pub async fn delete_party(
 
     governance::refuse_if_awaiting_approval(parked)?;
 
+    // The stored row before the delete sets it `PARTY_DISABLED`, read under
+    // the lock above (#1006): what `Party.Created` names it by, and the
+    // fields an edit audits.
+    let before = repo::find_party(&mut *transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Party"))?;
+    let removed_value = json!({
+        "partyId": before.party_code,
+        "partyTypeId": before.party_type,
+        "statusId": before.status,
+        "externalId": before.external_id,
+        "description": before.description,
+        "additionalAttributes": before.attributes_json,
+    });
+
     let removed = repo::soft_delete_party(&mut *transaction, tenant_id, id, actor).await?;
 
     if removed == 0 {
@@ -593,13 +613,13 @@ pub async fn delete_party(
         repo::soft_delete_role_profile(&mut transaction, tenant_id, id, role_type, actor).await?;
     }
 
-    transaction.commit().await?;
-
-    // Append to the history before the audit event, for the same reason the
-    // create path writes one: `deleted_at` records that it happened, and this
-    // records who and when in the vocabulary the aggregate reads back.
+    // Append to the history, for the same reason the create path writes one:
+    // `deleted_at` records that it happened, and this records who and when in
+    // the vocabulary the aggregate reads back. **In the delete's transaction**
+    // (#1061): written on the pool after the commit, a failure left the party
+    // deleted with no history row and no audit row, behind a 500.
     repo::insert_status(
-        &state.pool,
+        &mut *transaction,
         tenant_id,
         id,
         PartyStatusCode::PartyDisabled.as_db(),
@@ -607,6 +627,8 @@ pub async fn delete_party(
         Some("party deleted"),
     )
     .await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -619,7 +641,7 @@ pub async fn delete_party(
             actor_user_id: actor,
             ip_address: caller.ip_address(),
             reason: None,
-            old_value: None,
+            old_value: Some(removed_value),
             new_value: None,
         },
     )

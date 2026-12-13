@@ -198,9 +198,33 @@ pub async fn clear_rule(
         .await?
         .ok_or_else(|| AppError::not_found("Document type"))?;
 
-    if repo::deactivate(&state.pool, tenant_id, document_type_id, actor).await? == 0 {
+    // The rule is locked, read and deactivated in one transaction (#1006), so
+    // the rule its audit names as cleared is the one the `UPDATE` changed: a
+    // `set_rule` that commits after the type read is the rule cleared, and
+    // one in flight is waited on.
+    let mut transaction = state.pool.begin().await?;
+
+    if !repo::lock_active_rule(&mut *transaction, tenant_id, document_type_id).await? {
         return Err(AppError::not_found("Numbering rule"));
     }
+    let before = repo::find_rule(&mut *transaction, tenant_id, document_type_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Numbering rule"))?;
+
+    if repo::deactivate(&mut *transaction, tenant_id, document_type_id, actor).await? == 0 {
+        return Err(AppError::not_found("Numbering rule"));
+    }
+
+    transaction.commit().await?;
+
+    // `Set`'s five, as the rule stood before the clear.
+    let old_value = serde_json::json!({
+        "ruleTemplate": before.rule_template,
+        "sequenceScope": before.sequence_scope,
+        "sequencePadding": before.sequence_padding,
+        "gapPolicy": before.gap_policy,
+        "nextSequence": before.next_sequence,
+    });
 
     audit::record_or_warn(
         &state.pool,
@@ -213,7 +237,7 @@ pub async fn clear_rule(
             actor_user_id: actor,
             ip_address: caller.ip_address(),
             reason: None,
-            old_value: None,
+            old_value: Some(old_value),
             new_value: None,
         },
     )

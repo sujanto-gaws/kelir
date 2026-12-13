@@ -2,6 +2,7 @@
 //! owner's answer 1).
 
 use serde_json::json;
+use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use super::{duplicate_to_conflict, require_system};
@@ -79,8 +80,12 @@ pub async fn create_endpoint(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened
+    // after the system check (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_endpoint(
-        &state.pool,
+        &mut *transaction,
         &NewEndpoint {
             id,
             tenant_id,
@@ -101,7 +106,9 @@ pub async fn create_endpoint(
         )
     })?;
 
-    let created = load(state, tenant_id, system_id, id).await?;
+    let created = load(&mut *transaction, tenant_id, system_id, id).await?;
+
+    transaction.commit().await?;
 
     audit::record_or_warn(
         &state.pool,
@@ -150,8 +157,12 @@ pub async fn update_endpoint(
         .await?
         .ok_or_else(endpoint_not_found)?;
 
+    // The write and the read of what it wrote, in one transaction (#1061).
+    // `before` stays on the pool above (#1132).
+    let mut transaction = state.pool.begin().await?;
+
     let affected = repo::update_endpoint(
-        &state.pool,
+        &mut *transaction,
         tenant_id,
         system_id,
         id,
@@ -173,7 +184,9 @@ pub async fn update_endpoint(
         return Err(endpoint_not_found());
     }
 
-    let after = load(state, tenant_id, system_id, id).await?;
+    let after = load(&mut *transaction, tenant_id, system_id, id).await?;
+
+    transaction.commit().await?;
 
     let mut changes = ChangeSet::new();
     changes.field("name", &before.name, &after.name);
@@ -203,13 +216,13 @@ pub async fn update_endpoint(
     Ok(after)
 }
 
-async fn load(
-    state: &AppState,
+async fn load<'e, E: PgExecutor<'e>>(
+    executor: E,
     tenant_id: Uuid,
     system_id: Uuid,
     id: Uuid,
 ) -> Result<IntegrationEndpoint, AppError> {
-    repo::find_endpoint(&state.pool, tenant_id, system_id, id)
+    repo::find_endpoint(executor, tenant_id, system_id, id)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("integration endpoint {id} vanished after it was written"),

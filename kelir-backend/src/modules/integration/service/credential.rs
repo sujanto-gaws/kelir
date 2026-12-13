@@ -87,8 +87,12 @@ pub async fn create_credential(
 
     let id = Uuid::now_v7();
 
+    // The insert and the read of what it wrote, in one transaction opened
+    // after the system check (#1061).
+    let mut transaction = state.pool.begin().await?;
+
     repo::insert_credential(
-        &state.pool,
+        &mut *transaction,
         &NewCredential {
             id,
             tenant_id,
@@ -103,7 +107,9 @@ pub async fn create_credential(
     )
     .await?;
 
-    let created = load(&state.pool, tenant_id, system_id, id).await?;
+    let created = load(&mut *transaction, tenant_id, system_id, id).await?;
+
+    transaction.commit().await?;
 
     // The reference is in the record, and it is readable there under
     // `integration:credential:read` alone — `ObjectType::readable_by` says so —
