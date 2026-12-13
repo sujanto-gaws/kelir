@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::utils::search::like_contains;
 
+use crate::modules::audit::canonical_json;
 use crate::modules::rad::domain::{Form, FormStatus, FormSummary};
 
 /// The columns a create writes.
@@ -186,12 +187,19 @@ pub async fn insert_form<'e, E: PgExecutor<'e>>(
     executor: E,
     form: &NewForm<'_>,
 ) -> Result<(), sqlx::Error> {
+    // The definition goes in as `canonical_json`'s text, not as a `Value`, as
+    // `audit::record`'s payloads do. `serde_json` renders a float with an
+    // integral value as `200.0`, which `jsonb` stores and prints with that
+    // scale, while `canonical_json` prints `200`; bound as a `Value`, the stored
+    // text would not be the text `audit::document_digest` hashes, and the
+    // digest in `RadForm.Updated` would not be the column's SHA-256 (#1060).
+    // `definition_digest_numbers.rs` holds this to it.
     sqlx::query!(
         r#"
         INSERT INTO rad_forms
             (id, tenant_id, form_key, title, revision, jfss_version,
              definition_json, entity_id, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9)
         "#,
         form.id,
         form.tenant_id,
@@ -199,7 +207,7 @@ pub async fn insert_form<'e, E: PgExecutor<'e>>(
         form.title,
         form.revision,
         form.jfss_version,
-        form.definition_json,
+        canonical_json(form.definition_json),
         form.entity_id,
         form.created_by,
     )
@@ -227,11 +235,12 @@ pub async fn update_draft<'e, E: PgExecutor<'e>>(
         Some(value) => (true, value),
     };
 
+    // Canonical text, as `insert_form` binds it.
     sqlx::query!(
         r#"
         UPDATE rad_forms
         SET title = COALESCE($3, title),
-            definition_json = COALESCE($4, definition_json),
+            definition_json = COALESCE($4::text::jsonb, definition_json),
             entity_id = CASE WHEN $5 THEN $6 ELSE entity_id END,
             updated_by = $7,
             updated_at = now()
@@ -240,7 +249,7 @@ pub async fn update_draft<'e, E: PgExecutor<'e>>(
         tenant_id,
         id,
         fields.title,
-        fields.definition_json,
+        fields.definition_json.map(canonical_json),
         entity_id_set,
         entity_id,
         updated_by,

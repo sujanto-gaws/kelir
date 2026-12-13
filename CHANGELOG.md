@@ -128,7 +128,10 @@ a major version (release process §1).
     definition, its length and counts, so a label typo, a threshold moved
     from `1000` to `5000` or a role code moved from `FIN` to `OPS` was
     audited as `{}` and `{}`. The marker now carries `digest`, the SHA-256 of
-    the stored definition, which says *whether* it changed and not *what*.
+    the stored definition's text, which says *whether* it changed and not
+    *what*. A definition is now stored as that canonical text, so a number
+    sent as `200.0` is stored, and read back, as `200`; one saved earlier
+    matches its digest after its next save.
   - **A decision reports where the instance ended.** An approval into a
     service state whose `AUTO` step ended the process was audited by
     `Workflow.TaskCompleted` with the service state as `instanceState` and a

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE workflow_definitions SET\n            name            = COALESCE($3, name),\n            description     = COALESCE($4, description),\n            definition_json = COALESCE($5::text::jsonb, definition_json),\n            initial_state   = COALESCE($6, initial_state),\n            jwss_version    = COALESCE($7, jwss_version),\n            updated_by      = $8,\n            updated_at      = now()\n        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'DRAFT'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Varchar",
+        "Text",
+        "Text",
+        "Varchar",
+        "Varchar",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f77d027333095dc2c86906f4d573958bd6c7cfba970f33d0a137bf76dd562120"
+}

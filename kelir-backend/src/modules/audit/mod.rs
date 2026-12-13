@@ -604,9 +604,14 @@ fn hex(bytes: &[u8]) -> String {
 /// revisions, behind their own permission; the trail does not store the
 /// document a second time.
 ///
-/// The text is [`canonical_json`]'s, which is `jsonb`'s own, so the digest
-/// does not depend on the order a caller wrote its keys in: the column
-/// normalised them before this read it.
+/// The text is [`canonical_json`]'s, so the digest does not depend on the
+/// order a caller wrote its keys in: the column normalised them before this
+/// read it. It is also the stored text, the column's `::text`, because the
+/// form and workflow repositories bind a definition as that text and not as a
+/// `Value`, as [`record`] binds its payloads: `serde_json` renders a float
+/// with an integral value as `200.0`, which `jsonb` keeps, while
+/// `canonical_json` prints `200`. A row written before that binding that holds
+/// such a number matches its digest only after its next save.
 ///
 /// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 pub fn document_digest(document: &Value) -> String {

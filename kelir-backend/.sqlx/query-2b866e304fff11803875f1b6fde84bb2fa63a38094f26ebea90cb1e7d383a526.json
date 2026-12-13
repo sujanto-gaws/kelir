@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE rad_forms\n        SET title = COALESCE($3, title),\n            definition_json = COALESCE($4::text::jsonb, definition_json),\n            entity_id = CASE WHEN $5 THEN $6 ELSE entity_id END,\n            updated_by = $7,\n            updated_at = now()\n        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'DRAFT'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Varchar",
+        "Text",
+        "Bool",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b866e304fff11803875f1b6fde84bb2fa63a38094f26ebea90cb1e7d383a526"
+}
