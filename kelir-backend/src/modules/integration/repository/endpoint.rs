@@ -134,6 +134,31 @@ pub async fn find_endpoint<'e, E: PgExecutor<'e>>(
     Ok(row.map(IntegrationEndpoint::from))
 }
 
+/// Locks a live endpoint's row `FOR UPDATE`, before an edit reads the
+/// "before" its audit row carries ([#1132]). `false` when there is none.
+/// Not a `query!` macro, as `external_system::lock_external_system`.
+///
+/// [#1132]: https://github.com/sujanto-gaws/kelir/issues/1132
+pub async fn lock_endpoint(
+    executor: impl PgExecutor<'_>,
+    tenant_id: Uuid,
+    external_system_id: Uuid,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM integration_endpoints \
+         WHERE tenant_id = $1 AND external_system_id = $2 AND id = $3 \
+           AND deleted_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(external_system_id)
+    .bind(id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(locked.is_some())
+}
+
 pub async fn insert_endpoint<'e, E: PgExecutor<'e>>(
     executor: E,
     endpoint: &NewEndpoint<'_>,

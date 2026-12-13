@@ -56,11 +56,19 @@ pub async fn set_rule(
     let tenant_id = caller.tenant_id();
     let actor = Some(caller.user_id());
 
-    type_repo::find_type(&state.pool, tenant_id, document_type_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("Document type"))?;
+    // The rule this set replaces is read under locks, in the transaction that
+    // replaces it (#1132), so its audit row's `old_value` is that rule: the
+    // type row first, which a first set has too, then the active rule, which a
+    // clear takes. A set or a clear that commits first is seen, and one in
+    // flight is waited on. `before` is `None`, and the row a `CREATE`, only
+    // when no rule is active as this set holds the type.
+    let mut transaction = state.pool.begin().await?;
 
-    let before = repo::find_rule(&state.pool, tenant_id, document_type_id).await?;
+    if !repo::lock_type_for_numbering(&mut *transaction, tenant_id, document_type_id).await? {
+        return Err(AppError::not_found("Document type"));
+    }
+    repo::lock_active_rule(&mut *transaction, tenant_id, document_type_id).await?;
+    let before = repo::find_rule(&mut *transaction, tenant_id, document_type_id).await?;
 
     // A new rule starts in the bucket the clock is in now. A department-scoped
     // rule has no department at configuration time — it gets one per document —
@@ -75,11 +83,9 @@ pub async fn set_rule(
         scope_key(request.sequence_scope, &context)
     };
 
-    let issued = repo::highest_issued(&state.pool, tenant_id, document_type_id, &key).await?;
+    let issued = repo::highest_issued(&mut *transaction, tenant_id, document_type_id, &key).await?;
 
     validate_set(&request, issued)?;
-
-    let mut transaction = state.pool.begin().await?;
 
     repo::replace_rule(
         &mut transaction,

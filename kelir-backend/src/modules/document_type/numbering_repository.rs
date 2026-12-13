@@ -37,7 +37,8 @@ pub struct ActiveRule {
 /// rule-row lock's own comment argued against when it chose the row over the
 /// table. The contended resource is the bucket, and [`allocate_bucket`]
 /// contends for exactly that one. [`lock_active_rule`] is a different lock: a
-/// clear takes it to read the rule it deactivates, and allocation never does.
+/// clear or a set takes it to read the rule it deactivates or replaces, and
+/// allocation never does.
 pub async fn find_active_rule<'e, E: PgExecutor<'e>>(
     executor: E,
     tenant_id: Uuid,
@@ -373,7 +374,8 @@ pub async fn highest_issued<'e, E: PgExecutor<'e>>(
 /// the rule its audit names as cleared is the one its [`deactivate`] changes
 /// (#1006): a [`replace_rule`] that commits between the type read and the
 /// clear is seen, and one in flight is waited on. `false` when the type has
-/// no active rule.
+/// no active rule. A set takes it too, after [`lock_type_for_numbering`], to
+/// read the rule it replaces (#1132).
 ///
 /// Not a `query!` macro, so the offline cache needs no entry for it; the
 /// statement is static and binds its values.
@@ -387,6 +389,41 @@ pub async fn lock_active_rule(
          WHERE tenant_id = $1 AND document_type_id = $2 \
            AND is_active AND deleted_at IS NULL \
          FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(document_type_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(locked.is_some())
+}
+
+/// Locks a live document type's row before a set reads the rule it replaces
+/// ([#1132]). `false` when there is no such type.
+///
+/// **The type row, because a first set has no rule row to lock.** Every set
+/// takes this lock first, so two sets of one type run one after the other,
+/// the first set included: the second reads the rule the first wrote, and
+/// audits it as the rule it replaced. A clear takes only
+/// [`lock_active_rule`], which a set takes next, so a set and a clear are
+/// ordered by the rule row and neither takes the two in the other order.
+///
+/// **`FOR NO KEY UPDATE`, not `FOR UPDATE`**: a document created meanwhile
+/// takes `FOR KEY SHARE` on this row through its foreign key, and a
+/// numbering change has no reason to hold it up. A type's own edit, its
+/// rebinding and its delete conflict with this lock and are waited on.
+///
+/// Not a `query!` macro, as [`lock_active_rule`].
+///
+/// [#1132]: https://github.com/sujanto-gaws/kelir/issues/1132
+pub async fn lock_type_for_numbering(
+    executor: impl PgExecutor<'_>,
+    tenant_id: Uuid,
+    document_type_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM document_types \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
+         FOR NO KEY UPDATE",
     )
     .bind(tenant_id)
     .bind(document_type_id)

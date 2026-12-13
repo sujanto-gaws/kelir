@@ -155,9 +155,13 @@ pub async fn update_external_system(
     let tenant_id = caller.tenant_id();
     let actor = Some(caller.user_id());
 
-    let before = repo::find_external_system(&state.pool, tenant_id, id)
-        .await?
-        .ok_or_else(system_not_found)?;
+    // The "before", its check, the write and the read of what it wrote, in one
+    // transaction under the row's lock (#1061, #1132): an edit that committed
+    // after this request began is the "before" this one audits, and one in
+    // flight is waited on.
+    let mut transaction = state.pool.begin().await?;
+
+    let before = locked(&mut transaction, tenant_id, id).await?;
 
     // Out of `INACTIVE` is activation, which is `:deactivate`'s — even into
     // `MAINTENANCE`, which would put a switched-off system back in play.
@@ -174,10 +178,6 @@ pub async fn update_external_system(
         .description
         .as_ref()
         .map(|value| trimmed(value.as_deref()));
-
-    // The write and the read of what it wrote, in one transaction (#1061).
-    // `before` stays on the pool above (#1132).
-    let mut transaction = state.pool.begin().await?;
 
     let affected = repo::update_external_system(
         &mut *transaction,
@@ -202,10 +202,10 @@ pub async fn update_external_system(
     .await?;
 
     if affected == 0 {
-        // Deactivated between the read above and the write: the repository's
-        // predicate refused the status change, and the answer is the refusal
-        // the read would have given. Read on the transaction, which holds
-        // this request's connection.
+        // The repository's predicate refused the status change. Unreachable
+        // under the lock above, which read the status this checks; kept as
+        // the refusal the read would have given. Read on the transaction,
+        // which holds this request's connection.
         return Err(
             match repo::find_external_system(&mut *transaction, tenant_id, id).await? {
                 Some(_) => activation_is_not_an_edit(),
@@ -274,16 +274,15 @@ pub async fn deactivate_external_system(
     let tenant_id = caller.tenant_id();
     let actor = Some(caller.user_id());
 
-    let before = repo::find_external_system(&state.pool, tenant_id, id)
-        .await?
-        .ok_or_else(system_not_found)?;
+    // The "before", the write and the read of what it wrote, in one
+    // transaction under the row's lock (#1061, #1132).
+    let mut transaction = state.pool.begin().await?;
+
+    let before = locked(&mut transaction, tenant_id, id).await?;
 
     if before.status == ExternalSystemStatus::Inactive {
         return Ok(before);
     }
-
-    // The write and the read of what it wrote, in one transaction (#1061).
-    let mut transaction = state.pool.begin().await?;
 
     if repo::deactivate_external_system(&mut *transaction, tenant_id, id, actor).await? == 0 {
         // A concurrent deactivation won; the system is in the state asked for.
@@ -334,16 +333,15 @@ pub async fn activate_external_system(
     let tenant_id = caller.tenant_id();
     let actor = Some(caller.user_id());
 
-    let before = repo::find_external_system(&state.pool, tenant_id, id)
-        .await?
-        .ok_or_else(system_not_found)?;
+    // The "before", the write and the read of what it wrote, in one
+    // transaction under the row's lock (#1061, #1132).
+    let mut transaction = state.pool.begin().await?;
+
+    let before = locked(&mut transaction, tenant_id, id).await?;
 
     if before.status == ExternalSystemStatus::Active {
         return Ok(before);
     }
-
-    // The write and the read of what it wrote, in one transaction (#1061).
-    let mut transaction = state.pool.begin().await?;
 
     if repo::activate_external_system(&mut *transaction, tenant_id, id, actor).await? == 0 {
         // A concurrent activation won; the system is in the state asked for.
@@ -374,6 +372,24 @@ pub async fn activate_external_system(
     .await;
 
     Ok(after)
+}
+
+/// A live system, locked `FOR UPDATE` and read on `transaction`: the "before"
+/// an edit, a deactivation or an activation audits ([#1132]). 404 when there
+/// is none.
+///
+/// [#1132]: https://github.com/sujanto-gaws/kelir/issues/1132
+async fn locked(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<ExternalSystem, AppError> {
+    if !repo::lock_external_system(&mut **transaction, tenant_id, id).await? {
+        return Err(system_not_found());
+    }
+    repo::find_external_system(&mut **transaction, tenant_id, id)
+        .await?
+        .ok_or_else(system_not_found)
 }
 
 async fn load<'e, E: PgExecutor<'e>>(

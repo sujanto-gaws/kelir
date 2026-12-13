@@ -175,6 +175,32 @@ pub async fn find_external_system<'e, E: PgExecutor<'e>>(
     Ok(row.map(ExternalSystem::from))
 }
 
+/// Locks a live system's row `FOR UPDATE`, before an edit reads the "before"
+/// its audit row carries ([#1132]): an edit that commits first is seen, and
+/// one in flight is waited on. `false` when there is no such system.
+///
+/// Not a `query!` macro, so the offline cache needs no entry for it, as
+/// `numbering_repository::lock_active_rule`; the statement is static and
+/// binds its values.
+///
+/// [#1132]: https://github.com/sujanto-gaws/kelir/issues/1132
+pub async fn lock_external_system(
+    executor: impl PgExecutor<'_>,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let locked: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM external_systems \
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL \
+         FOR UPDATE",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(locked.is_some())
+}
+
 /// Whether a live system with this id exists in this tenant — the gate every
 /// endpoint and credential route passes before it reads a child row.
 pub async fn external_system_exists<'e, E: PgExecutor<'e>>(
