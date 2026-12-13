@@ -142,6 +142,10 @@ pub struct DecisionResult {
     /// asked for; what it cannot know without being told is what the process was
     /// when the decision landed.
     pub previous_state: String,
+    /// The state the instance is in once the decision has been applied,
+    /// **after any automatic (`AUTO`) steps it took from a service state**.
+    /// It is the instance's `currentState` as the decision left it, and may
+    /// differ from the target of the transition the decision chose.
     pub current_state: String,
     /// The document status the transition projected — the seam, visible in the
     /// response rather than requiring a second read to discover.
@@ -1124,10 +1128,14 @@ pub async fn decide(
             // `onBehalfOfUserId` answers a different one — that a delegation
             // happened and who was behind it (#184 AC4) — and `workflow_history`
             // keeps it, behind the workflow's read.
+            //
+            // `to` is where the instance ended, past any `AUTO` hop (#1060,
+            // the product owner's ruling of 2026-12-13): the hops are the
+            // engine's, and the document is where they left it.
             details: serde_json::json!({
                 "action": action.as_db(),
                 "from": fired.from_state,
-                "to": fired.to_state,
+                "to": fired.current_state,
             }),
         },
     )
@@ -1208,6 +1216,13 @@ pub async fn decide(
             })),
             // AC6's list exactly: who, which task, which transition, and the
             // resulting state.
+            //
+            // **`transition` is the edge the decision took; `instanceState`
+            // and `outcome` are where the instance ended** (#1060). Past a
+            // service state's `AUTO` hops the two differ, and each hop has its
+            // own history row; these two are what `workflow_instances` holds
+            // as this transaction left it, beside the `documentStatus` that
+            // was always the final one.
             new_value: Some(json!({
                 "status": TaskStatus::Completed,
                 "documentId": task.document_id,
@@ -1217,7 +1232,7 @@ pub async fn decide(
                     "action": action,
                     "to": fired.to_state,
                 },
-                "instanceState": fired.to_state,
+                "instanceState": fired.current_state,
                 "documentStatus": fired.document_status,
                 "outcome": fired.outcome,
                 "commented": comment.is_some(),
@@ -1246,7 +1261,7 @@ pub async fn decide(
         document_id: task.document_id,
         action,
         previous_state: fired.from_state,
-        current_state: fired.to_state,
+        current_state: fired.current_state,
         document_status: fired.document_status,
     })
 }

@@ -2985,3 +2985,160 @@ async fn a_variable_its_data_type_cannot_hold_is_left_unset_and_the_start_surviv
     assert_eq!(decided.status, StatusCode::OK, "{}", decided.body);
     assert_eq!(state_of(&app, document).await, "COMPLETED");
 }
+
+// ---------------------------------------------------------------------------
+// #1060 — a decision reports where the instance ended, past its `AUTO` hops
+// ---------------------------------------------------------------------------
+
+/// What one approval left: its answer's `currentState`, the
+/// `Workflow.TaskCompleted` row's `new_value`, the `Workflow.Decided`
+/// timeline entry's `to`, and the instance's `(current_state, outcome)` as
+/// stored.
+struct Decided {
+    current_state: Value,
+    audited: Value,
+    timeline_to: Value,
+    stored: (String, Option<String>),
+}
+
+async fn decided(app: &TestApp, token: &str, document: Uuid) -> Decided {
+    let task: Uuid = sqlx::query_scalar(
+        "SELECT id FROM workflow_tasks
+         WHERE document_id = $1 AND status IN ('CREATED', 'ASSIGNED', 'IN_PROGRESS')
+           AND deleted_at IS NULL",
+    )
+    .bind(document)
+    .fetch_one(&app.pool)
+    .await
+    .expect("one open task");
+    let answered = approve(app, token, document).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
+
+    let audited: Value = sqlx::query_scalar(
+        "SELECT new_value_json FROM audit_events
+         WHERE event_type = 'Workflow.TaskCompleted' AND object_id = $1",
+    )
+    .bind(task)
+    .fetch_one(&app.pool)
+    .await
+    .expect("the decision's audit row");
+    let timeline_to: Value = sqlx::query_scalar(
+        "SELECT details_json -> 'to' FROM activity_events
+         WHERE task_id = $1 AND event_type = 'Workflow.Decided'",
+    )
+    .bind(task)
+    .fetch_one(&app.pool)
+    .await
+    .expect("the decision's timeline entry");
+    let stored = sqlx::query_as(
+        "SELECT current_state, outcome FROM workflow_instances
+         WHERE document_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(document)
+    .fetch_one(&app.pool)
+    .await
+    .expect("the instance");
+
+    Decided {
+        current_state: answered.body["data"]["currentState"].clone(),
+        audited,
+        timeline_to,
+        stored,
+    }
+}
+
+/// Every report of where the instance is agrees with the stored instance, and
+/// `transition.to` is still the edge the decision took.
+fn reports_where_it_ended(decided: &Decided, edge_to: &str, ended: &str, outcome: Option<&str>) {
+    assert_eq!(
+        decided.stored,
+        (ended.to_owned(), outcome.map(str::to_owned)),
+        "the instance as stored"
+    );
+    let audited = &decided.audited;
+    assert_eq!(audited["instanceState"], ended, "{audited}");
+    assert_eq!(audited["outcome"], json!(outcome), "{audited}");
+    assert_eq!(audited["transition"]["to"], edge_to, "{audited}");
+    assert_eq!(decided.current_state, ended, "the answer's currentState");
+    assert_eq!(decided.timeline_to, ended, "Workflow.Decided's to");
+}
+
+/// **An approval into a service state whose `AUTO` edge ends the process
+/// reports the end** ([#1060] S2, and the product owner's ruling of
+/// 2026-12-13 for the answer and the timeline). `instanceState` and `outcome`
+/// are what `workflow_instances` holds, `COMPLETED` and `APPROVED`;
+/// `transition.to` is still `STAMPING`, which has its own history row.
+///
+/// **Seen red on `main`** (6b60454): `instanceState` `STAMPING`, `outcome`
+/// null.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+#[tokio::test]
+async fn a_decision_through_a_service_state_reports_where_the_instance_ended() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.ended").await;
+
+    let workflow = publish_workflow(
+        &app,
+        &admin,
+        workflow_with_a_service_state("stamped_ended", json!([]), None),
+    )
+    .await;
+    let type_id = document_type(&app, &admin, "STAMPED_ENDED", workflow).await;
+    let document = draft(&app, &token, type_id, 100).await;
+    submit(&app, &token, document).await;
+
+    let decided = decided(&app, &token, document).await;
+    reports_where_it_ended(&decided, "STAMPING", "COMPLETED", Some("APPROVED"));
+}
+
+/// **Two hops report the last** ([#1060] S2): `STAMPING` and `SEALING` are
+/// both service states, and the instance ends at `COMPLETED`, not at the
+/// first hop's `SEALING`. **The control**, in the same test: a service state
+/// with no `AUTO` exit stops there, with no outcome, as it did before.
+///
+/// **Seen red on `main`** (6b60454): `instanceState` `STAMPING` for the
+/// chain.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+#[tokio::test]
+async fn a_decision_through_two_service_states_reports_the_last_hop() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let token = approver(&app, "systask.two.hops").await;
+
+    let mut definition = workflow_with_a_service_state("stamped_two_hops", json!([]), None);
+    let mut sealing = definition["states"][1].clone();
+    sealing["code"] = json!("SEALING");
+    sealing["task"]["taskDefinitionKey"] = json!("seal");
+    definition["states"]
+        .as_array_mut()
+        .expect("states")
+        .push(sealing);
+    definition["transitions"][1]["to"] = json!("SEALING");
+    definition["transitions"]
+        .as_array_mut()
+        .expect("transitions")
+        .push(json!({ "from": "SEALING", "to": "COMPLETED", "action": "AUTO", "guards": [] }));
+    let workflow = publish_workflow(&app, &admin, definition).await;
+    let type_id = document_type(&app, &admin, "STAMPED_TWO_HOPS", workflow).await;
+    let document = draft(&app, &token, type_id, 100).await;
+    submit(&app, &token, document).await;
+
+    let chained = decided(&app, &token, document).await;
+    reports_where_it_ended(&chained, "STAMPING", "COMPLETED", Some("APPROVED"));
+
+    // The control: no `AUTO` exit, so the instance stops in the service state.
+    let mut stuck = workflow_with_a_service_state("stamped_stuck", json!([]), None);
+    stuck["transitions"][1] = json!({
+        "from": "STAMPING", "to": "COMPLETED", "action": "APPROVE",
+        "allowedBy": format!("ROLE:{APPROVER_ROLE}") });
+    let workflow = publish_workflow(&app, &admin, stuck).await;
+    let type_id = document_type(&app, &admin, "STAMPED_STUCK", workflow).await;
+    let document = draft(&app, &token, type_id, 100).await;
+    submit(&app, &token, document).await;
+
+    let stopped = decided(&app, &token, document).await;
+    reports_where_it_ended(&stopped, "STAMPING", "STAMPING", None);
+}
