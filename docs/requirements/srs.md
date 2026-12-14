@@ -1,6 +1,6 @@
 # Kelir Software Requirements Specification
 
-**Status:** Draft · **Last updated:** 2026-12-11
+**Status:** Draft · **Last updated:** 2026-12-14
 
 The companion Solution Blueprint formerly bundled in this file now lives in the System Design Document: `docs/design/01. System Design Document.md`.
 
@@ -14,7 +14,7 @@ The companion Solution Blueprint formerly bundled in this file now lives in the 
 |---|---|
 | Document Name | Kelir Software Requirements Specification |
 | Framework Name | Kelir |
-| Version | 0.10 |
+| Version | 0.11 |
 | Status | Initial Draft |
 | Date | 2026-08-05 |
 | Document Type | SRS |
@@ -36,6 +36,7 @@ Revision history:
 0.8 (2026-08-25): reversed the v0.7 tenancy entry. Multi-tenant mode is exercised: FR-IDM-009 is delivered in full and FR-ORG-001 with it, so the §10 line deferring multiple tenants past 1.0 is removed and the §4.2 and §4.3 notes are rewritten to say what was built rather than what was deferred. §2 gains the answer FR-IDM-009 had left open — roles are tenant-scoped, the permission catalogue is global. No requirement added or removed, and MVP scope is unchanged — §9 still names no tenant criterion, which is why this could be `Should` work at all. Recorded as decision D-18 in projects/planning/02. Product Backlog.md, superseding D-7.
 0.9 (2026-09-26): added FR-WF-017 (Should), an administrator's reassign of an open task to a live role or user under a dedicated permission. No existing requirement covered it: FR-WF-009 and FR-TASK-008 are delegation by the task's holder, and FR-WF-010 is escalation by the system. 164 FRs become 165. Not named by §9, so MVP scope is unchanged. Recorded as decision D-91, amended by the product owner on 2026-09-25, in projects/planning/02. Product Backlog.md; delivered by #512 and ADR-0042.
 0.10 (2026-10-09): added FR-RAD-013 (Should), a form definition authored from the browser with nested containers and visually built expressions, and FR-WF-018 (Should), a workflow definition authored, revised, published and explicitly retired from the browser. No existing requirement covered either: FR-RAD-002 and FR-WF-001 are met by the definitions, their API and their schemas, and no requirement retired a workflow revision. §10's "Drag-and-drop workflow designer" and "Drag-and-drop form builder with advanced logic" are struck with a dated note that says what is built instead: the workflow builder is a list editor with a read-only graph, not a drag-and-drop designer. 165 FRs become 167. Not named by §9, so MVP scope is unchanged. Recorded as decision D-109 in projects/planning/02. Product Backlog.md, each requirement citing D-86, D-95, D-98 and D-101; applied by #685, construction plan 19's row 1.
+0.11 (2026-12-14): added four Should requirements, one for each of Kelir Studio's prerequisite rows K2, K3, K5 and K6: FR-AUTH-009, an expiring, revocable API credential for a non-interactive client, limited to a subset of permissions (K2); FR-RAD-014, the deprecation of a published form definition revision under a dedicated permission (K3); FR-API-009, asking whether a form or workflow definition write would be accepted without storing it (K5); and FR-API-010, a published stability policy for /api/v1 (K6). No existing requirement covered any of them: FR-AUTH-003 issues tokens to a person who signs in, FR-RAD-002 names no deprecation, FR-API-005 is the shape of a refusal and not a way to ask for one, and FR-API-003 says where the API is versioned, not what it promises. NFR-SEC-002 is unchanged, and FR-AUTH-009 is written to it: the credential expires. Two product-owner questions stay open, and no requirement here answers either: whether a new document of a type bound to a deprecated form is refused (K3), and whether a dry run checks only what a save checks or also what a publish checks (K5). 167 FRs become 171. Not named by §9, so MVP scope is unchanged. Recorded as decision D-164, answered A with K6 named by the product owner on 2026-12-14, in projects/planning/02. Product Backlog.md; drafted from requirements-analyst's trace T on #1143 (K2), #1139 (K3), #1140 (K5) and #1144 (K6), for the product owner's approval before K3's build, the first of the four.
 ```
 
 > **Note:** As of v0.4 this file contains only the SRS. The Solution Blueprint has been split out into the System Design Document (`docs/design/01. System Design Document.md`), which is versioned independently.
@@ -266,8 +267,11 @@ Could  = Optional or future phase
 | FR-AUTH-006 | The system shall support forgot password and reset password flow | Should |
 | FR-AUTH-007 | The system should support external SSO/OAuth2/OpenID Connect | Could |
 | FR-AUTH-008 | The system shall record login activity in audit log | Must |
+| FR-AUTH-009 | The system shall allow an administrator to issue a non-interactive client an API credential that holds only a subset of the permissions it is granted, expires, and can be revoked, with no password or interactive sign-in | Should |
 
 Note: FR-AUTH-007 is planned for a later phase.
+
+Note: FR-AUTH-009 was added in v0.11 (decision **D-164**, [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), Kelir Studio's prerequisite K2). FR-AUTH-003 issues tokens to a person who signs in at the login form; this requirement is a credential for a client that cannot, such as a build pipeline calling `/api/v1`. It sits here, and not in §4.2, because what it obliges is a way to authenticate: **whether the credential belongs to a service account or is a scoped token on its own is K2's ADR's to choose**, with the token's form, opaque and stored or signed. **It is read with NFR-SEC-002 as that stands: every credential expires.** A credential that never expires needs NFR-SEC-002 changed first, which is the product owner's decision, and K2's ADR reconciles whichever is chosen. A request made with the credential is authorized as FR-API-008 and NFR-SEC-003 require, within its tenant (FR-IDM-009), and audited with the client as its actor (FR-AUD-005); trace T's criteria on #1143 state what *revoked* and *subset* mean for the build.
 
 ---
 
@@ -348,8 +352,11 @@ Note: supplier, customer, and employee master data follow the OFBiz-style Party 
 | FR-RAD-011 | The system shall support conditional field visibility | Should |
 | FR-RAD-012 | The system shall support metadata versioning | Could |
 | FR-RAD-013 | The system shall allow a form definition to be authored from the browser, with nested containers and visually built expressions | Should |
+| FR-RAD-014 | The system shall allow an administrator to deprecate a published form definition revision, under a dedicated permission, while documents already pinned to it keep reading it | Should |
 
 Note: FR-RAD-013 was added in v0.10 (decision **D-109**). FR-RAD-002 is met by the definition, its API and the JFSS; this requirement is authoring one from the browser, which the flat builder of Sprint 15 did only for a list of fields with its expressions as raw JSON. **Nested containers** are panel, fieldset, columns and tabs, placed on a drag-and-drop canvas from a palette that offers only the types the renderer draws (**D-86**). **Visually built expressions** cover comparisons, `and`, `or` and `not`, arithmetic and `var`; an expression the builder cannot represent opens as raw JSON, marked advanced, and is never rewritten (**D-110**). The same expression builder edits workflow conditions under FR-WF-018 (**D-95**), and the pair comes before the hardening sprints (**D-98**), with the explicit retirement of a workflow revision (**D-101**). §10's *Drag-and-drop form builder with advanced logic* is struck in v0.10, and its note says what is built instead.
+
+Note: FR-RAD-014 was added in v0.11 (decision **D-164**, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), Kelir Studio's prerequisite K3). FR-RAD-002 is met by a form definition's create, revise and publish; no requirement named retiring a published revision, which a workflow definition has had since **D-101** and **D-108**. **Deprecating is explicit**, as publishing a workflow revision does not retire the one before it (§4.8), and a deprecated revision stays readable and listed, and can be revised into a new draft. **What deprecation refuses beyond that is not fixed here.** A submission against a revision that is not published, and binding one to a document type, are refused already; whether a new document of a type bound to a deprecated form is refused is open with the product owner, and this requirement takes no answer to it.
 
 ---
 
@@ -568,6 +575,12 @@ Note: FR-ATT-004 — the maximum file size is configurable, with a default limit
 | FR-API-006 | The system shall support pagination | Must |
 | FR-API-007 | The system shall support sorting and filtering | Should |
 | FR-API-008 | The system shall protect APIs using authentication and authorization | Must |
+| FR-API-009 | The system shall allow an API client to ask whether a form or workflow definition write would be accepted, under the write's own permission, and be told why not, without anything being stored | Should |
+| FR-API-010 | The system shall publish a stability policy for `/api/v1` that states what may change without notice, what counts as a breaking change, and the deprecation window before a breaking change | Should |
+
+Note: FR-API-009 was added in v0.11 (decision **D-164**, [#1140](https://github.com/sujanto-gaws/kelir/issues/1140), Kelir Studio's prerequisite K5). It sits here, and not in §4.5 or §4.8, because it is one obligation to an API client across both definition kinds, as FR-API-005's error format is. **Its scope is the writes that create, update and revise a form or workflow definition**; a list definition (FR-RAD-003) and a document type (FR-DTYPE-001) are outside it. **A refusal is the standard error response** (FR-API-005), and *without anything being stored* includes the audit trail: asking writes no audit event. **Which checks the answer covers is not fixed here.** Trace T's criteria on #1140 take the checks a save runs; whether it also covers the checks only a publish runs is open with the product owner, and this requirement takes no answer to it.
+
+Note: FR-API-010 was added in v0.11 (decision **D-164**, answered with K6 named, [#1144](https://github.com/sujanto-gaws/kelir/issues/1144), Kelir Studio's prerequisite K6). FR-API-003 says the API is versioned under `/api/v1`; this requirement is what that version promises a client. **It agrees with [Release Process](../standards/04.%20Release%20Process.md) §1**: from `1.0.0` on, a breaking change requires a major version bump, and the policy says how that bump meets the `/api/v1` path FR-API-003 fixes. The policy itself sets the window's length, how a deprecation is announced, and whether the definition schemas, which §1 versions on their own, are inside the promise; it promises no mechanism the code does not have. **When the next tag is cut is decision D-162, still open**, and this requirement takes no answer to it.
 
 ---
 
