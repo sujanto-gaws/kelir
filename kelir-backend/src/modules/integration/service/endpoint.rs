@@ -153,13 +153,17 @@ pub async fn update_endpoint(
     let actor = Some(caller.user_id());
     require_system(state, tenant_id, system_id).await?;
 
-    let before = repo::find_endpoint(&state.pool, tenant_id, system_id, id)
+    // The "before", the write and the read of what it wrote, in one
+    // transaction under the row's lock (#1061, #1132): an edit that committed
+    // after this request began is the "before" this one audits.
+    let mut transaction = state.pool.begin().await?;
+
+    if !repo::lock_endpoint(&mut *transaction, tenant_id, system_id, id).await? {
+        return Err(endpoint_not_found());
+    }
+    let before = repo::find_endpoint(&mut *transaction, tenant_id, system_id, id)
         .await?
         .ok_or_else(endpoint_not_found)?;
-
-    // The write and the read of what it wrote, in one transaction (#1061).
-    // `before` stays on the pool above (#1132).
-    let mut transaction = state.pool.begin().await?;
 
     let affected = repo::update_endpoint(
         &mut *transaction,

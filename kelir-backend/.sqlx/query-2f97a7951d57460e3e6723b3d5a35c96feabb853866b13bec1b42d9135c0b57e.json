@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO rad_forms\n            (id, tenant_id, form_key, title, revision, jfss_version,\n             definition_json, entity_id, created_by)\n        VALUES ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Varchar",
+        "Varchar",
+        "Int4",
+        "Varchar",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f97a7951d57460e3e6723b3d5a35c96feabb853866b13bec1b42d9135c0b57e"
+}

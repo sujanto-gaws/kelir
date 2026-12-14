@@ -593,9 +593,67 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The lowercase hex SHA-256 of a stored JSON document's text, for the
+/// `definition` marker in `RadForm.Updated` and `Workflow.Updated` ([#1060]).
+///
+/// **It answers *whether* a document changed, not *what* changed.** Two
+/// documents with the same text have the same digest, so a resend of an
+/// identical definition records no `definition` key. A label typo or a
+/// threshold changed from `1000` to `5000` keeps every count in the marker,
+/// and changes this. A reader who needs the difference reads the two
+/// revisions, behind their own permission; the trail does not store the
+/// document a second time.
+///
+/// The text is [`canonical_json`]'s, so the digest does not depend on the
+/// order a caller wrote its keys in: the column normalised them before this
+/// read it. It is also the stored text, the column's `::text`, because the
+/// form and workflow repositories bind a definition as that text and not as a
+/// `Value`, as [`record`] binds its payloads: `serde_json` renders a float
+/// with an integral value as `200.0`, which `jsonb` keeps, while
+/// `canonical_json` prints `200`. A row written before that binding that holds
+/// such a number matches its digest only after its next save.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+pub fn document_digest(document: &Value) -> String {
+    hex(&Sha256::digest(canonical_json(document).as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A digest tells documents apart by their text, and only by it**
+    /// ([#1060]): equal for equal documents, different for a one-character
+    /// change, the same whatever order the keys were written in, and 64
+    /// lowercase hex digits.
+    ///
+    /// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+    #[test]
+    fn a_document_digest_changes_with_the_text_and_not_the_key_order() {
+        let document = serde_json::json!({ "label": "Amount", "threshold": 1000 });
+        let reordered: Value =
+            serde_json::from_str(r#"{ "threshold": 1000, "label": "Amount" }"#).expect("json");
+
+        assert_eq!(
+            document_digest(&document),
+            document_digest(&document.clone())
+        );
+        assert_eq!(document_digest(&document), document_digest(&reordered));
+        assert_ne!(
+            document_digest(&document),
+            document_digest(&serde_json::json!({ "label": "Amounu", "threshold": 1000 }))
+        );
+        assert_ne!(
+            document_digest(&document),
+            document_digest(&serde_json::json!({ "label": "Amount", "threshold": 5000 }))
+        );
+
+        let digest = document_digest(&document);
+        assert_eq!(digest.len(), 64);
+        assert!(digest
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+    }
 
     /// A fixed instant, so a unit test's hash is a function of its entry alone.
     fn at() -> DateTime<Utc> {

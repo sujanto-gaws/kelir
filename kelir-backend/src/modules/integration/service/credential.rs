@@ -155,7 +155,16 @@ pub async fn update_credential(
     let actor = Some(caller.user_id());
     require_system(state, tenant_id, system_id).await?;
 
-    let before = repo::find_credential(&state.pool, tenant_id, system_id, id)
+    // The "before", the window check, the write and the read of what it
+    // wrote, in one transaction under the row's lock (#787, #1132): a delete
+    // or an edit sent meanwhile waits on the lock, so the "before" this
+    // audits and checks the window against is the row this write replaces.
+    let mut transaction = state.pool.begin().await?;
+
+    if !repo::lock_credential(&mut *transaction, tenant_id, system_id, id).await? {
+        return Err(credential_not_found());
+    }
+    let before = repo::find_credential(&mut *transaction, tenant_id, system_id, id)
         .await?
         .ok_or_else(credential_not_found)?;
 
@@ -165,12 +174,6 @@ pub async fn update_credential(
         request.valid_from.unwrap_or(before.valid_from),
         request.valid_to.unwrap_or(before.valid_to),
     )?;
-
-    // The write and the read of what it wrote, in one transaction: a delete
-    // sent meanwhile waits on the row the write holds rather than landing
-    // between the two, which answered 500 for a change that committed, with no
-    // audit row (#787).
-    let mut transaction = state.pool.begin().await?;
 
     let affected = repo::update_credential(
         &mut *transaction,

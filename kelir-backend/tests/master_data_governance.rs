@@ -1396,12 +1396,17 @@ async fn a_governed_change_is_audited_on_the_party_when_raised_and_approved() {
     );
 }
 
-/// **A rejection is audited with its reason and no values** ([#1002]):
-/// nothing was written to the record, so it is not an update.
+/// **A rejection is audited with its reason and the status it put back**
+/// ([#1002], [#1060]): no field of the change was written, and the record's
+/// status went from `PENDING_APPROVAL` back to `DRAFT`, where the change
+/// parked it from. The row's values are that move, as stored.
+///
+/// **Seen red on `main`** (6b60454) for #1060: both halves null.
 ///
 /// [#1002]: https://github.com/sujanto-gaws/kelir/issues/1002
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 #[tokio::test]
-async fn a_rejected_governed_change_is_audited_with_its_reason_and_no_values() {
+async fn a_rejected_governed_change_is_audited_with_its_reason_and_the_status_it_restored() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
     let reviewer = approver(&app, "mdm-audit-rejecter").await;
@@ -1420,8 +1425,8 @@ async fn a_rejected_governed_change_is_audited_with_its_reason_and_no_values() {
         "one settle row, and no update row"
     );
     assert_eq!(rows[2]["actorUserId"], json!(reviewer.id));
-    assert_eq!(rows[2]["oldValue"], Value::Null);
-    assert_eq!(rows[2]["newValue"], Value::Null);
+    restored(&rows[2], "PENDING_APPROVAL", "DRAFT");
+    assert_eq!(record_status(&app, supplier).await, "DRAFT", "as stored");
     assert_eq!(rows[2]["valuesWithheld"], false, "nothing was withheld");
     let reason = rows[2]["reason"].as_str().expect("a reason");
     assert!(
@@ -1520,9 +1525,13 @@ async fn a_change_already_settled_is_not_audited_twice() {
 
 /// **A withdrawn change is audited as withdrawn** ([#1002]; the product owner,
 /// 2026-11-24): a document ending `CANCELLED` writes `ChangeWithdrawn`, with
-/// its end state as the reason and no values, not `ChangeRejected`.
+/// its end state as the reason, not `ChangeRejected`. Its values are the
+/// status it put back, `PENDING_APPROVAL` to `DRAFT` ([#1060]).
+///
+/// **Seen red on `main`** (6b60454) for #1060: both halves null.
 ///
 /// [#1002]: https://github.com/sujanto-gaws/kelir/issues/1002
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 #[tokio::test]
 async fn a_cancelled_change_is_audited_as_withdrawn() {
     let app = TestApp::spawn().await;
@@ -1542,12 +1551,88 @@ async fn a_cancelled_change_is_audited_as_withdrawn() {
             "Party.ChangeWithdrawn CANCEL"
         ]
     );
-    assert_eq!(
-        (&rows[2]["oldValue"], &rows[2]["newValue"]),
-        (&Value::Null, &Value::Null)
-    );
+    restored(&rows[2], "PENDING_APPROVAL", "DRAFT");
+    assert_eq!(record_status(&app, supplier).await, "DRAFT", "as stored");
     let reason = rows[2]["reason"].as_str().expect("a reason");
     assert!(reason.contains("ended CANCELLED"), "{reason}");
+}
+
+/// A refusal's row carries the status move it made, `from` and then `to`
+/// ([#1060]).
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+fn restored(row: &Value, from: &str, to: &str) {
+    assert_eq!(
+        (&row["oldValue"], &row["newValue"]),
+        (
+            &json!({ "recordStatusId": from }),
+            &json!({ "recordStatusId": to })
+        ),
+        "{row}"
+    );
+}
+
+/// **A facility's refusals carry the status they put back too** ([#1060]):
+/// rejected from `DRAFT`, and withdrawn from `ACTIVE`, each row's
+/// `newValue` being the status the facility is stored at after the settle.
+///
+/// **Seen red on `main`** (6b60454): both halves null on both rows.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
+#[tokio::test]
+async fn a_facilitys_refused_changes_are_audited_with_the_status_they_restored() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let reviewer = approver(&app, "mdm-audit-fac-refused").await;
+
+    for (code, ends, from, event) in [
+        (
+            "MDM_FAC_REJECT",
+            "REJECTED",
+            "DRAFT",
+            "Facility.ChangeRejected",
+        ),
+        (
+            "MDM_FAC_WITHDRAW",
+            "CANCELLED",
+            "ACTIVE",
+            "Facility.ChangeWithdrawn",
+        ),
+    ] {
+        let mut workflow = approval_workflow(&format!("wf_{}", code.to_lowercase()), reviewer.id);
+        workflow["states"][2]["mapsToDocumentStatus"] = json!(ends);
+        let workflow = publish_workflow(&app, &token, workflow).await;
+        let type_id = governed_type(&app, &token, code, workflow, Some("FACILITY")).await;
+        let site = facility(&app, &token, &code.replace('_', "-")).await;
+        if from == "ACTIVE" {
+            let moved = app
+                .post(
+                    &format!("/api/v1/master-data/facilities/{site}/transition"),
+                    Some(&token),
+                    json!({ "recordStatusId": "ACTIVE" }),
+                )
+                .await;
+            assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+        }
+        let form_data = json!({ "name": "Renamed" });
+        let document =
+            change_document_for(&app, &token, type_id, "FACILITY", site, form_data).await;
+        assert_eq!(submit(&app, &token, document).await.status, StatusCode::OK);
+
+        decide(&app, &reviewer, document, "REJECT").await;
+
+        let rows = trail(&app, &token, "FACILITY", site).await;
+        let row = rows.last().expect("the refusal's row");
+        assert_eq!(row["eventType"], event, "{row}");
+        restored(row, "PENDING_APPROVAL", from);
+        let stored: String =
+            sqlx::query_scalar("SELECT record_status FROM mdm_facilities WHERE id = $1")
+                .bind(site)
+                .fetch_one(&app.pool)
+                .await
+                .expect("the facility");
+        assert_eq!(row["newValue"]["recordStatusId"], stored.as_str(), "{code}");
+    }
 }
 
 /// **A settle the submit itself reaches is audited** ([#1002]): this workflow
@@ -1995,9 +2080,13 @@ async fn a_returned_change_is_resubmitted_and_the_correction_applied() {
 }
 
 /// **A rejection after a resubmit puts the record back** ([#1017] criterion
-/// 5): `ACTIVE` again, the change refused, one `ChangeRejected`.
+/// 5): `ACTIVE` again, the change refused, one `ChangeRejected`, whose values
+/// are that move, `PENDING_APPROVAL` to `ACTIVE` ([#1060]).
+///
+/// **Seen red on `main`** (6b60454) for #1060: both halves null.
 ///
 /// [#1017]: https://github.com/sujanto-gaws/kelir/issues/1017
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 #[tokio::test]
 async fn a_resubmitted_change_rejected_restores_the_record() {
     let app = TestApp::spawn().await;
@@ -2032,6 +2121,11 @@ async fn a_resubmitted_change_rejected_restores_the_record() {
             "Party.ChangeRequested CHANGE_REQUEST",
             "Party.ChangeRejected REJECT"
         ]
+    );
+    restored(
+        rows.last().expect("the rejection"),
+        "PENDING_APPROVAL",
+        "ACTIVE",
     );
 }
 

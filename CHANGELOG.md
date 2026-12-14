@@ -118,6 +118,55 @@ a major version (release process §1).
   Shapes, statuses, refusals and event types are unchanged. A test now
   refuses a `?` between a commit and its audit call in the source.
 
+- **Four audit rows record what was stored, and six edits read their
+  "before" under the lock they write under**
+  ([#1060](https://github.com/sujanto-gaws/kelir/issues/1060),
+  [#1132](https://github.com/sujanto-gaws/kelir/issues/1132), FR-AUD-002,
+  NFR-AUD-001).
+  - **A definition edit that keeps its length is a change.**
+    `RadForm.Updated` and `Workflow.Updated` recorded a marker of the
+    definition, its length and counts, so a label typo, a threshold moved
+    from `1000` to `5000` or a role code moved from `FIN` to `OPS` was
+    audited as `{}` and `{}`. The marker now carries `digest`, the SHA-256 of
+    the stored definition's text, which says *whether* it changed and not
+    *what*. A definition is now stored as that canonical text, so a number
+    sent as `200.0` is stored, and read back, as `200`; one saved earlier
+    matches its digest after its next save.
+  - **A decision reports where the instance ended.** An approval into a
+    service state whose `AUTO` step ended the process was audited by
+    `Workflow.TaskCompleted` with the service state as `instanceState` and a
+    null `outcome`. Both are now what the instance holds after its automatic
+    steps; `transition.to` is still the edge the decision took. **The
+    decision's answer changes meaning with it** (the product owner,
+    2026-12-13): `currentState` of `POST /workflow/tasks/{id}/decision`,
+    and the `to` of the document timeline's `Workflow.Decided` entry, are
+    now where the instance ended rather than the target of the chosen
+    transition. Their shape is unchanged, and a decision with no automatic
+    step answers as before.
+  - **An administrator's unlock is audited.** `User.Updated` had no
+    `lockedUntil`, so setting a locked-out user `ACTIVE`, which clears the
+    lockout, was audited with equal halves. `User.Created` and
+    `User.Updated` now carry `lockedUntil`, the stored value.
+  - **A refused governed change records the status it put back.**
+    `Party.ChangeRejected`, `Party.ChangeWithdrawn`,
+    `Facility.ChangeRejected` and `Facility.ChangeWithdrawn` carried no
+    values, though the settle moved `recordStatusId` from
+    `PENDING_APPROVAL` back to where the change parked it from. They now
+    carry that move. A refusal of a record that was moved meanwhile writes
+    nothing to it, and still carries no values.
+  - **The "before" is read under the row's lock** (#1132). Editing,
+    deactivating or activating an external system, editing an endpoint or a
+    credential, and setting a numbering rule read the row their audit's
+    `old_value` comes from on the pool, before the transaction that wrote
+    the change. A write committing between the two left `old_value` naming
+    a value the row no longer held. Each now locks the row and reads it in
+    its transaction. A numbering rule's set locks the document type first,
+    so a first set, which has no rule to lock, is waited on by a second,
+    and the second is audited as replacing it.
+
+  Event types, actions, statuses and refusals are unchanged. Rows written
+  before this change keep their old values.
+
 - **`GET /deployment` reaches the backend through the shipped Caddyfile**
   ([#883](https://github.com/sujanto-gaws/kelir/issues/883), FR-IDM-009).
   The `@backend` matcher named `/api/*`, `/health`, `/health/*` and

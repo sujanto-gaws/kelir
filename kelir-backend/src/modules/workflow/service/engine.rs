@@ -529,7 +529,7 @@ pub async fn start(
     )
     .await?;
 
-    let (document_status, after_commit) = enter(
+    let (document_status, after_commit, _) = enter(
         transaction,
         request.tenant_id,
         instance_id,
@@ -650,9 +650,19 @@ pub async fn close_open_task_for_resubmit(
 }
 
 /// What a decision produced.
+///
+/// **`to_state` is the edge the decision took; `current_state` and `outcome`
+/// are where the instance ended** ([#1060]). They differ when `to_state` is a
+/// service state whose `AUTO` edges [`enter`] follows: each hop writes its own
+/// history row, and `current_state` and `outcome` are the last hop's, which is
+/// what `workflow_instances.current_state` and `.outcome` hold as this
+/// transaction leaves them. With no hop, `current_state` is `to_state`.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 pub struct Fired {
     pub from_state: String,
     pub to_state: String,
+    pub current_state: String,
     pub document_status: DocumentStatus,
     pub outcome: Option<InstanceOutcome>,
     /// What the projection left for the caller to write after its commit
@@ -805,14 +815,7 @@ pub async fn fire(
         ),
     })?;
 
-    // The outcome is the definition's to say: a final state's
-    // `mapsToDocumentStatus` is what ended the process, not the verb that
-    // reached it. #178 AC4's rule, applied one field over.
-    let outcome = if target.is_final {
-        InstanceOutcome::from_document_status(&target.maps_to_document_status)
-    } else {
-        None
-    };
+    let outcome = outcome_of(target);
 
     // **`is_final` is what ends the instance, not the outcome.** They were one
     // argument until a re-read found the gap: a final state mapping to a status
@@ -889,7 +892,7 @@ pub async fn fire(
     )
     .await?;
 
-    let (document_status, after_commit) = enter(
+    let (document_status, after_commit, ended) = enter(
         transaction,
         tenant_id,
         instance_id,
@@ -905,10 +908,25 @@ pub async fn fire(
     Ok(Fired {
         from_state: from_state.to_owned(),
         to_state: chosen.to.clone(),
+        current_state: ended.code.clone(),
         document_status,
-        outcome,
+        outcome: outcome_of(ended),
         after_commit,
     })
+}
+
+/// The outcome an instance holds in `state`, which every move writes with it.
+///
+/// The outcome is the definition's to say: a final state's
+/// `mapsToDocumentStatus` is what ended the process, not the verb that reached
+/// it. #178 AC4's rule, applied one field over. A state that is not final has
+/// none.
+fn outcome_of(state: &State) -> Option<InstanceOutcome> {
+    if state.is_final {
+        InstanceOutcome::from_document_status(&state.maps_to_document_status)
+    } else {
+        None
+    }
 }
 
 /// Enters a state: its task, if it declares one, and the document's status.
@@ -917,23 +935,35 @@ pub async fn fire(
 /// says it needs approval and a process with no task to approve it is a stalled
 /// instance nobody is told about, and two transactions is how it happens.
 ///
+/// **Returns the state it stopped in** ([#1060]): `state`, or the last state an
+/// `AUTO` hop reached, which is the instance's `current_state` as this
+/// transaction leaves it.
+///
 /// [#176]: https://github.com/sujanto-gaws/kelir/issues/176
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 #[allow(
     clippy::too_many_arguments,
     reason = "same as `fire`: these are the \
     parts of a transition, and a struct would only rename them"
 )]
-async fn enter(
+async fn enter<'g>(
     transaction: &mut sqlx::PgTransaction<'_>,
     tenant_id: Uuid,
     instance_id: Uuid,
     document_id: Uuid,
-    graph: &Graph,
-    state: &State,
+    graph: &'g Graph,
+    state: &'g State,
     actor: Option<Uuid>,
     context: AssignmentContext,
     evaluation: &EvaluationContext,
-) -> Result<(DocumentStatus, document_status_service::AfterCommit), AppError> {
+) -> Result<
+    (
+        DocumentStatus,
+        document_status_service::AfterCommit,
+        &'g State,
+    ),
+    AppError,
+> {
     let mut current = state;
     let (mut status, mut after_commit) = enter_once(
         transaction,
@@ -1006,7 +1036,7 @@ async fn enter(
         }
     }
 
-    Ok((status, after_commit))
+    Ok((status, after_commit, current))
 }
 
 /// How many `AUTO` transitions one entry may take before the definition is
@@ -1129,11 +1159,7 @@ async fn advance_automatically<'g>(
     )
     .await?;
 
-    let outcome = if target.is_final {
-        InstanceOutcome::from_document_status(&target.maps_to_document_status)
-    } else {
-        None
-    };
+    let outcome = outcome_of(target);
 
     let moved = repo::move_state(
         transaction,

@@ -72,12 +72,14 @@
 //! the source.
 //!
 //! **Content.** A cell asserts that the row exists and whom it names, not what
-//! its `old_value` and `new_value` say. Six findings are pinned below. Each
+//! its `old_value` and `new_value` say. Ten findings are pinned below. Each
 //! open one is pinned by a test named for today's behaviour, asserting the
 //! exact wrong value, and passes today. **The row that fixes a finding
 //! inverts its test and renames it**; it is not `#[ignore]`d, and nothing is
-//! weakened to make it pass. A to E and G are fixed, and their tests assert the
-//! corrected rows. Their route cells assert only what is right today.
+//! weakened to make it pass. A to E and G to K are fixed, and their tests
+//! assert the corrected rows. Their route cells assert only what is right
+//! today. H to K are [#1060]'s four, found by verification record 26's reader;
+//! their tests are in the files named.
 //!
 //! | Finding | Issue | Pinned by |
 //! |---|---|---|
@@ -87,6 +89,10 @@
 //! | D: a lockout engaging wrote no row of its own; fixed | [#1003] | `a_lockout_engaging_audits_the_lock_on_the_user_with_no_actor` |
 //! | E: a scan result wrote no row; fixed | [#1004] | `a_scan_result_audits_the_attachment_with_no_actor` |
 //! | G: five deletes wrote no `old_value`, and the bootstrap administrator no `new_value`; fixed | [#1006] | `delete_old_values.rs`, one test per delete, and `the_bootstrap_administrator_is_audited_with_no_actor` here |
+//! | H: a same-length definition edit was audited as no change; fixed with a `digest` | [#1060] | `definition_digest.rs`, `a_same_length_form_label_edit_is_audited_as_a_change` and `a_same_length_workflow_edit_is_audited_as_a_change` |
+//! | I: `Workflow.TaskCompleted` named the decided edge's target as where the instance ended; fixed | [#1060] | `workflow_system_tasks.rs`, `a_decision_through_a_service_state_reports_where_the_instance_ended` and `a_decision_through_two_service_states_reports_the_last_hop` |
+//! | J: an administrator's unlock was audited with equal halves; fixed | [#1060] | `identity_users.rs`, `an_unlock_audits_the_lockout_it_cleared` |
+//! | K: a refused governed change carried no values for the status it put back; fixed | [#1060] | `master_data_governance.rs`, `a_rejected_governed_change_is_audited_with_its_reason_and_the_status_it_restored`, `a_cancelled_change_is_audited_as_withdrawn` and `a_facilitys_refused_changes_are_audited_with_the_status_they_restored` |
 //!
 //! [#795]'s shape, the request audited for the stored row, was fixed for users
 //! by #795's fix (#994, row 23). A was the same shape on roles, B on tenants.
@@ -136,6 +142,7 @@
 //! [#1004]: https://github.com/sujanto-gaws/kelir/issues/1004
 //! [#1005]: https://github.com/sujanto-gaws/kelir/issues/1005
 //! [#1006]: https://github.com/sujanto-gaws/kelir/issues/1006
+//! [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 //! [#1061]: https://github.com/sujanto-gaws/kelir/issues/1061
 
 mod common;

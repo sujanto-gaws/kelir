@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::utils::search::like_contains;
 
+use crate::modules::audit::canonical_json;
 use crate::modules::workflow::domain::{
     DefinitionNamingRole, WorkflowDefinition, WorkflowDefinitionStatus, WorkflowDefinitionSummary,
 };
@@ -191,12 +192,19 @@ pub async fn insert_definition<'e, E: PgExecutor<'e>>(
     executor: E,
     definition: &NewDefinition<'_>,
 ) -> Result<(), sqlx::Error> {
+    // The definition goes in as `canonical_json`'s text, not as a `Value`, as
+    // `audit::record`'s payloads do. `serde_json` renders a float with an
+    // integral value as `200.0`, which `jsonb` stores and prints with that
+    // scale, while `canonical_json` prints `200`; bound as a `Value`, the stored
+    // text would not be the text `audit::document_digest` hashes, and the
+    // digest in `Workflow.Updated` would not be the column's SHA-256 (#1060).
+    // `definition_digest_numbers.rs` holds this to it.
     sqlx::query!(
         r#"
         INSERT INTO workflow_definitions
             (id, tenant_id, workflow_key, name, description, version, jwss_version,
              definition_json, initial_state, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10)
         "#,
         definition.id,
         definition.tenant_id,
@@ -205,7 +213,7 @@ pub async fn insert_definition<'e, E: PgExecutor<'e>>(
         definition.description,
         definition.version,
         definition.jwss_version,
-        definition.definition_json,
+        canonical_json(definition.definition_json),
         definition.initial_state,
         definition.created_by,
     )
@@ -230,12 +238,13 @@ pub async fn update_draft<'e, E: PgExecutor<'e>>(
     fields: &DefinitionFields<'_>,
     actor: Option<Uuid>,
 ) -> Result<u64, sqlx::Error> {
+    // Canonical text, as `insert_definition` binds it.
     let affected = sqlx::query!(
         r#"
         UPDATE workflow_definitions SET
             name            = COALESCE($3, name),
             description     = COALESCE($4, description),
-            definition_json = COALESCE($5, definition_json),
+            definition_json = COALESCE($5::text::jsonb, definition_json),
             initial_state   = COALESCE($6, initial_state),
             jwss_version    = COALESCE($7, jwss_version),
             updated_by      = $8,
@@ -246,7 +255,7 @@ pub async fn update_draft<'e, E: PgExecutor<'e>>(
         id,
         fields.name,
         fields.description,
-        fields.definition_json,
+        fields.definition_json.map(canonical_json),
         fields.initial_state,
         fields.jwss_version,
         actor,

@@ -489,13 +489,19 @@ pub async fn delete_form(
     Ok(())
 }
 
-/// A stable stand-in for the definition in an audit record.
+/// A stable stand-in for the definition in an audit record: `{bytes,
+/// components, digest}`, of the stored definition before and after.
 ///
 /// The definition itself is up to a megabyte and the trail keeps every version
-/// forever. What a reader of the trail needs is *whether* it changed, and a
-/// length plus a component count answers that without storing the document a
-/// second time. It is not a hash: a hash tells a reader nothing they can act on
-/// when the two differ.
+/// forever, so it is not stored a second time. What a reader of the trail
+/// needs is *whether* it changed, and **`digest` answers that**
+/// ([`audit::document_digest`], [#1060]): a label typo keeps the length and
+/// the component count and changes the digest. It does not say *what*
+/// changed; the two revisions do, behind their own permission. The length and
+/// the count say roughly how large the change was. Rows written before #1060
+/// have no `digest`, and recorded a same-length edit as `{}` and `{}`.
+///
+/// [#1060]: https://github.com/sujanto-gaws/kelir/issues/1060
 fn definition_marker(definition: &Value) -> Value {
     json!({
         "bytes": definition.to_string().len(),
@@ -504,6 +510,7 @@ fn definition_marker(definition: &Value) -> Value {
             .and_then(Value::as_array)
             .map(Vec::len)
             .unwrap_or(0),
+        "digest": audit::document_digest(definition),
     })
 }
 
