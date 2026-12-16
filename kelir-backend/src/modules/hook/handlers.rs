@@ -181,8 +181,6 @@ mod tests {
         }
     }
 
-    /// §2: an unknown `core:` handler is an ERROR, so this has to be `None`
-    /// rather than a no-op that would let a typo run as a passing guard.
     /// ADR-0053 §5: the catalogue's names and the bodies here are one set.
     #[test]
     fn every_catalogue_name_has_a_body_and_every_body_a_name() {
@@ -200,6 +198,8 @@ mod tests {
         assert_eq!(bodies.len(), NAMES.len());
     }
 
+    /// §2: an unknown `core:` handler is an ERROR, so this has to be `None`
+    /// rather than a no-op that would let a typo run as a passing guard.
     #[test]
     fn a_name_the_registry_does_not_hold_does_not_resolve() {
         assert!(resolve("reserve_bugdet").is_none());
