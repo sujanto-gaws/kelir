@@ -57,7 +57,9 @@ a major version (release process §1).
   administrator role, and to any role that should deprecate form revisions.
   `0054` replaces one `CHECK` on `rad_forms` with two that admit every row it
   admitted, and `0055` adds one permission and its grant, so the previous
-  image runs against the schema they leave (release process §6).
+  image runs against the schema they leave (release process §6). It does not
+  hold the creation refusal: after a rollback, a type bound to a deprecated
+  revision takes new documents again until it is bound to a published one.
 
 ### Added
 
