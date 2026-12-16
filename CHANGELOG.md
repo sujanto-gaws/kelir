@@ -64,7 +64,8 @@ a major version (release process §1).
   never depends on `axum`, `sqlx`, `tokio`, `tower` or `tower-http`**:
   `kelir-schema/tests/boundary.rs` reads its resolved graph. It declares
   `rust-version = "1.89"`, the release image's compiler, and CI's new
-  `kelir-schema (Rust 1.89.0)` job builds and tests it at that toolchain.
+  `kelir-schema (Rust 1.89.0)` job builds and tests it at that toolchain;
+  it is not a required check.
   **Kelir Studio consumes it as a Cargo git dependency pinned to a Kelir
   release tag**; the crate has no version of its own and carries the
   platform's, inherited from `[workspace.package]` (release process §1), and
@@ -75,8 +76,8 @@ a major version (release process §1).
   monolith and the flat `modules/` layout stand. The DTDS meta-schema is
   extracted to `docs/schema/dtds-meta-v1.0.0.json`, and DTDS R-4 corrects its
   `numbering.template` pattern, which refused the specification's own
-  `PR-{year}-{sequence}`; Kelir's server never ran it, so nothing it accepts
-  or refuses changes.
+  `PR-{year}-{sequence}` and accepted `{sequence}` twice; Kelir's server
+  never ran it, so nothing it accepts or refuses changes.
 
 ### Changed
 

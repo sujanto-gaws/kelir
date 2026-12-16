@@ -1,7 +1,7 @@
 # JFSS Calculation Rule Registry
 **Version:** 1.7.3
 **Status:** Active Standard
-**Last updated:** 2026-11-13
+**Last updated:** 2026-12-16
 **Pairs with:** JFSS v2.0.1
 **Maintainers:** Full-Stack Engineering Team
 
@@ -444,7 +444,7 @@ let engine = Engine::builder().add_operator("sum", Sum).build();
 
 The empty-array case falls out of `unwrap_or(0.0)` and of summing an empty iterator, both of which yield `0` as Section 3.2 requires.
 
-**This is the adopted implementation as of 2026-08-25.** ~~Decision D-10 is open on which evaluator Kelir takes; the code above records what the spike verified, not a committed dependency.~~ D-10 took `datalogic-rs` 5.2.0, and the shipped version of the operator above is `kelir-backend/src/modules/rad/evaluator.rs`.
+**This is the adopted implementation as of 2026-08-25.** ~~Decision D-10 is open on which evaluator Kelir takes; the code above records what the spike verified, not a committed dependency.~~ D-10 took `datalogic-rs` 5.2.0, and the shipped version of the operator above is ~~`kelir-backend/src/modules/rad/evaluator.rs`~~ `kelir-backend/kelir-schema/src/rad/evaluator.rs` (moved 2026-12-16 by [ADR-0053](../architectures/adr/0053.%20The%20Schema%20Crate%20Is%20a%20Workspace%20Member%20Inside%20kelir-backend%20and%20Carries%20Kelir's%20Release%20Version.md)).
 
 ### 4.2 Implementing `sum` in Vue
 

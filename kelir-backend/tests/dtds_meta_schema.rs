@@ -138,7 +138,7 @@ fn the_crate_copy_compiles() {
 
 /// §9's example, the one complete aggregate the specification carries, is
 /// accepted as written. Until DTDS R-4 the `template` pattern's lookahead
-/// admitted `{sequence}` only as the first token and refused
+/// admitted `{sequence}` only as the first brace token and refused
 /// `PR-{year}-{sequence}`, which §3.1 and S5 allow.
 #[test]
 fn accepts_the_specifications_example() {
