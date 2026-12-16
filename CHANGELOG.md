@@ -48,8 +48,39 @@ a major version (release process §1).
   The provisioner's `systemctl daemon-reload` is enough: the running timer
   adopts the new delay with no `systemctl restart kelir-backup.timer`,
   measured on 2026-12-11 under systemd 255, the version Ubuntu 24.04 ships.
+- **A tenant created before the upgrade, other than the system tenant, does
+  not hold `rad:form:deprecate`**
+  ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
+  `0055_rad_form_deprecate_permission.sql` grants it to the system tenant's
+  `ROLE-ADMIN`, as `0051` granted its code, and a tenant created after the
+  upgrade gets it on its `ROLE-ADMIN`. Grant it to an earlier tenant's
+  administrator role, and to any role that should deprecate form revisions.
+  `0054` replaces one `CHECK` on `rad_forms` with two that admit every row it
+  admitted, and `0055` adds one permission and its grant, so the previous
+  image runs against the schema they leave (release process §6).
 
 ### Added
+
+- **A published form revision can be deprecated**
+  ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139), K3,
+  FR-RAD-014). `POST /api/v1/rad/forms/{id}/deprecate` moves a `PUBLISHED`
+  revision to `DEPRECATED`, keeping its definition and who published it and
+  when. It answers 409 `CONFLICT` on a draft or a revision already
+  deprecated, and 404 on one that is not the caller's tenant's, and nothing
+  moves a revision back. It needs the new permission `rad:form:deprecate`,
+  which migration `0055` seeds and grants to the system tenant's
+  administrator (see *Upgrade notes*). **Documents already created against
+  the revision keep it.** **A document type still bound to it stops taking
+  new documents**: creating one is refused with 422 `NOT_PUBLISHED` at
+  `documentTypeId`, as a type bound to a deprecated workflow is refused at
+  submit, until the type is bound to a published revision (the product
+  owner's ruling, 2026-12-16). Filling the form in on its own and binding it
+  to a type were refused for any revision not published, and still are. It
+  stays listed under `?status=DEPRECATED`, and a revision can still be made
+  from it. Each deprecation writes a `RadForm.Deprecated` audit record, and
+  no outbox event. Migration `0054` lets a deprecated revision keep its
+  `published_at`, which `0014`'s check forbade. There is no button for it
+  yet.
 
 - **`kelir-schema`, the tenant-free validators as a crate of their own**
   ([#1138](https://github.com/sujanto-gaws/kelir/issues/1138), K1,
