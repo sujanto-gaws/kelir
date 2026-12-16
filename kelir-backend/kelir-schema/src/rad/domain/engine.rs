@@ -76,7 +76,7 @@ use super::validation::{
 use crate::error::ValidationDetail;
 
 /// The S10.3 `code` a cyclic definition carries, at either moment.
-pub(crate) const CALCULATION_CYCLE: &str = "CALCULATION_CYCLE";
+pub const CALCULATION_CYCLE: &str = "CALCULATION_CYCLE";
 
 /// The S10.3 `code` a form's expression carries at publish when it reads a path
 /// no reader of the definition can name ([#822], **D-135**), or a `calculate`
@@ -179,7 +179,7 @@ pub(crate) const RULE_TARGET_NOT_FOUND: &str = "RULE_TARGET_NOT_FOUND";
 /// and the last one reads `keys[0]` again — so [`Cycle::describe`] can print
 /// the loop without the caller having to reconstruct it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Cycle {
+pub struct Cycle {
     pub(crate) keys: Vec<String>,
 }
 
@@ -190,7 +190,7 @@ impl Cycle {
     /// fields and looks like a chain; repeating the first is what makes it
     /// visibly a loop, and JFSS S12.2 asks an authoring tool to *surface* the
     /// cycle rather than merely to refuse it.
-    pub(crate) fn describe(&self) -> String {
+    pub fn describe(&self) -> String {
         let mut chain: Vec<&str> = self.keys.iter().map(String::as_str).collect();
 
         if let Some(first) = chain.first().copied() {
@@ -781,7 +781,7 @@ fn references(expression: &Value) -> References {
 /// [`super::super::service::evaluation`] calls on every write. It asks the same
 /// question the publish gate asks, of the same graph, so a definition that was
 /// refused at publish cannot be evaluated in some other order at submit.
-pub(crate) fn evaluation_order<'a>(components: &[&'a Value]) -> Result<Vec<&'a Value>, Cycle> {
+pub fn evaluation_order<'a>(components: &[&'a Value]) -> Result<Vec<&'a Value>, Cycle> {
     ScopeCatalogue::of(components, "").order()
 }
 
@@ -964,7 +964,7 @@ const WHOLE_RECORD_MESSAGE: &str = "A `var` in this `calculate` names no field, 
 /// [#822]: https://github.com/sujanto-gaws/kelir/issues/822
 /// [#936]: https://github.com/sujanto-gaws/kelir/issues/936
 /// [#941]: https://github.com/sujanto-gaws/kelir/issues/941
-pub(crate) fn computed_path_errors(definition: &Value) -> Vec<ValidationDetail> {
+pub fn computed_path_errors(definition: &Value) -> Vec<ValidationDetail> {
     let Some(components) = definition.get("components").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -2577,7 +2577,7 @@ mod tests {
     /// `a` for all four), which printed the four answers this asserts.
     #[test]
     fn each_operand_naming_no_path_evaluates_to_the_whole_record() {
-        let evaluator = crate::modules::rad::evaluator::RuleEvaluator::new();
+        let evaluator = crate::rad::evaluator::RuleEvaluator::new();
         let record = json!({"a": 1, "b": "two"});
         let read = |operand: &Value| {
             evaluator
@@ -2794,7 +2794,7 @@ mod tests {
     /// the default is not taken and the read is the whole record still.
     #[test]
     fn each_empty_path_operand_evaluates_to_the_whole_record() {
-        let evaluator = crate::modules::rad::evaluator::RuleEvaluator::new();
+        let evaluator = crate::rad::evaluator::RuleEvaluator::new();
         let record = json!({"a": 1, "b": "two"});
 
         for operand in empty_path_operands().into_iter().chain([json!(["", "a"])]) {

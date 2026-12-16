@@ -429,3 +429,168 @@ pub struct WorkflowHistoryEntry {
     pub routing: Option<serde_json::Value>,
     pub occurred_at: DateTime<Utc>,
 }
+
+/// Two of `jwss`'s condition-path tests, which run a value through this
+/// module's [`write_variable`] and [`read_variable`]: the route a variable
+/// takes at run time, which is the server's. Moved here unchanged when `jwss`
+/// moved to `kelir-schema` (ADR-0053), with copies of the helpers they share
+/// with the tests that stayed there.
+#[cfg(test)]
+mod jwss_variable_route {
+    use serde_json::Value;
+
+    use super::{read_variable, write_variable};
+    use crate::error::ValidationDetail;
+    use crate::modules::rad::evaluator::RuleEvaluator;
+    use crate::modules::workflow::domain::jwss::{condition_path_errors, CONDITION_PATH_COMPUTED};
+
+    /// A definition with one conditioned edge and the given variables.
+    fn reading(condition: Value, variables: Value) -> Value {
+        serde_json::json!({
+            "states": [{ "code": "A" }, { "code": "DONE", "isFinal": true }],
+            "transitions": [
+                { "from": "A", "to": "DONE", "action": "APPROVE", "condition": condition }
+            ],
+            "variables": variables
+        })
+    }
+
+    fn var(path: &str) -> Value {
+        serde_json::json!({ "var": path })
+    }
+
+    /// The `(path, code)` of every detail, for a refusal that may hold either
+    /// code, each detail being `conditionPath`'s.
+    fn refused_codes(details: &[ValidationDetail]) -> Vec<(String, String)> {
+        details
+            .iter()
+            .map(|detail| {
+                assert_eq!(detail.rule, "conditionPath");
+                (detail.path.clone(), detail.code.clone())
+            })
+            .collect()
+    }
+
+    /// A context shaped as JWSS §6.1's, with `document` carrying unbuilt keys
+    /// when `sentinel` is set, so a condition's answer can be compared with
+    /// them and without them.
+    fn context(sentinel: bool) -> Value {
+        let mut document = serde_json::json!({ "status": "SUBMITTED" });
+
+        if sentinel {
+            document["amount"] = serde_json::json!(7);
+            document["where"] = serde_json::json!("document.amount");
+            document["names"] = serde_json::json!(["formData.absent"]);
+            document["name"] = serde_json::json!("formData.absent");
+            document["level"] = serde_json::json!([1]);
+        }
+
+        let mut facts = serde_json::json!({
+            "document": document,
+            "actor": { "userId": "u", "roles": [], "departmentId": null },
+            "formData": {
+                "on": true,
+                "nums": [1, 2],
+                "rows": [{ "qty": 1, "tags": [1] }, { "qty": 2, "tags": [2] }]
+            },
+            "variables": { "declared": 1 }
+        });
+
+        if sentinel {
+            facts["actor"]["email"] = serde_json::json!(7);
+            facts["variables"]["undeclared"] = serde_json::json!(7);
+        }
+
+        facts
+    }
+
+    /// A definition whose one condition is `condition`, over one variable
+    /// `amount` of `data_type` and `extra` variables after it.
+    fn over(data_type: &str, condition: Value, extra: &[Value]) -> Value {
+        let mut variables = vec![serde_json::json!({
+            "key": "amount", "dataType": data_type, "source": var("formData.amount")
+        })];
+        variables.extend_from_slice(extra);
+        reading(condition, Value::Array(variables))
+    }
+
+    /// What a condition reads of variable `doc`, declared `JSON` with `source`,
+    /// through the variable's own route: evaluated, stored by `write_variable`,
+    /// parsed back by `read_variable`, and put under `variables`.
+    fn read_through_a_json_variable(source: &Value, path: &str, sentinel: bool) -> Value {
+        let evaluator = RuleEvaluator::new();
+        let value = evaluator
+            .evaluate(source, &context(sentinel))
+            .expect("the source evaluates");
+        let stored = write_variable("doc", &value, "JSON").expect("a JSON variable takes it");
+
+        let mut facts = context(sentinel);
+        facts["variables"]["doc"] = read_variable(&stored, "JSON");
+
+        evaluator
+            .evaluate(&serde_json::json!({ "==": [var(path), 7] }), &facts)
+            .expect("the condition evaluates")
+    }
+
+    /// #789: a `JSON` variable stores what its `source` answers, and `is_built`
+    /// checks only the declared key, so one holding the context would give every
+    /// condition a path no one could see. Run through the variable's own route.
+    #[test]
+    fn a_json_variable_holding_the_context_is_refused() {
+        for (source, path) in [
+            (var("document"), "variables.doc.amount"),
+            (var(""), "variables.doc.document.amount"),
+        ] {
+            assert_ne!(
+                read_through_a_json_variable(&source, path, true),
+                read_through_a_json_variable(&source, path, false),
+                "{source} does not carry the sentinel to {path}"
+            );
+
+            let details = condition_path_errors(&serde_json::json!({
+                "transitions": [{ "condition": { "==": [var(path), 7] } }],
+                "variables": [{ "key": "doc", "dataType": "JSON", "source": source }]
+            }));
+            assert_eq!(
+                refused_codes(&details),
+                [(
+                    "definition.variables.0.source".to_owned(),
+                    CONDITION_PATH_COMPUTED.to_owned()
+                )],
+                "{source}"
+            );
+        }
+    }
+
+    /// AC5: each refused path, run through the evaluator over a value stored
+    /// and read back as its `dataType` is, reads null.
+    #[test]
+    fn a_path_past_a_keyless_variable_reads_null_in_the_evaluator() {
+        let evaluator = RuleEvaluator::new();
+
+        for (data_type, value) in [
+            ("STRING", serde_json::json!("abc")),
+            ("NUMBER", serde_json::json!(250)),
+            ("BOOLEAN", serde_json::json!(true)),
+            ("DATE", serde_json::json!("2026-12-10")),
+        ] {
+            let stored = write_variable("amount", &value, data_type).expect("it holds the value");
+            let mut facts = context(false);
+            facts["variables"]["amount"] = read_variable(&stored, data_type);
+
+            for path in [
+                "variables.amount.deeper",
+                "variables.amount.0",
+                "variables.amount.length",
+                "variables.amount.",
+            ] {
+                assert_eq!(
+                    evaluator.evaluate(&var(path), &facts),
+                    Ok(Value::Null),
+                    "{data_type} {path}"
+                );
+                assert!(!condition_path_errors(&over(data_type, var(path), &[])).is_empty());
+            }
+        }
+    }
+}

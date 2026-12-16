@@ -181,6 +181,14 @@ mod tests {
         assert!(!VERSION.is_empty());
     }
 
+    /// ADR-0053 §5: `kelir-schema` carries the platform's version. Both
+    /// manifests inherit `[workspace.package]`'s, so this fails when either
+    /// stops.
+    #[test]
+    fn the_schema_crate_carries_the_release_version() {
+        assert_eq!(kelir_schema::VERSION, env!("CARGO_PKG_VERSION"));
+    }
+
     #[test]
     fn build_sha_is_always_populated() {
         // The release smoke test compares this against the released tag, so an

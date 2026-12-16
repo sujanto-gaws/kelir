@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kelir.dev/schemas/dtds-meta-v1.0.0.json",
+  "title": "DTDS Document Type Definition",
+  "type": "object",
+  "required": ["documentTypeKey", "version", "name", "formKey", "numbering", "workflowSelectionRules"],
+  "additionalProperties": false,
+  "properties": {
+    "documentTypeKey": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 60 },
+    "version": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "category": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+    "formKey": { "type": "string", "minLength": 1 },
+    "listKey": { "type": "string" },
+    "numbering": {
+      "type": "object",
+      "required": ["template"],
+      "additionalProperties": false,
+      "properties": {
+        "template": { "type": "string", "pattern": "^(?=.*\\{sequence\\})(?!.*\\{sequence\\}.*\\{sequence\\})[A-Za-z0-9._/-]*(\\{(year|month|sequence|department|typeCode)\\}[A-Za-z0-9._/-]*)+$" },
+        "sequenceScope": { "enum": ["GLOBAL", "YEAR", "MONTH", "DEPARTMENT_YEAR"], "default": "YEAR" },
+        "sequencePadding": { "type": "integer", "minimum": 1, "maximum": 12, "default": 6 }
+      }
+    },
+    "workflowSelectionRules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["workflowKey"],
+        "additionalProperties": false,
+        "properties": {
+          "workflowKey": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "condition": { "type": "object" },
+          "priority": { "type": "integer", "minimum": 0, "default": 100 }
+        }
+      }
+    },
+    "attachmentRules": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["category"],
+        "additionalProperties": false,
+        "properties": {
+          "category": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+          "requiredIf": { "type": "object" },
+          "maxFileSize": { "type": "integer", "exclusiveMinimum": 0 },
+          "allowedMimeTypes": { "type": "array", "default": [],
+                                "items": { "type": "string", "pattern": "^[a-z-]+/[A-Za-z0-9.+*-]+$" } }
+        }
+      }
+    },
+    "hooks": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "allOf": [
+          { "$ref": "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json#/$defs/hookRegistrationEntry" },
+          { "required": ["hook", "handler"] }
+        ]
+      }
+    },
+    "masterData": {
+      "type": "object",
+      "required": ["entityType", "allowedActions"],
+      "additionalProperties": false,
+      "properties": {
+        "entityType": { "enum": ["PARTY", "SUPPLIER", "CUSTOMER", "EMPLOYEE",
+                                 "FACILITY", "PRODUCT", "SERVICE"] },
+        "allowedActions": { "type": "array", "minItems": 1, "uniqueItems": true,
+                            "items": { "enum": ["CREATE", "UPDATE", "DEACTIVATE"] } }
+      }
+    },
+    "defaultSecurityLevel": { "enum": ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED"],
+                              "default": "INTERNAL" },
+    "defaultPriority": { "enum": ["LOW", "NORMAL", "HIGH", "URGENT"], "default": "NORMAL" },
+    "retentionPolicyCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }
+  }
+}

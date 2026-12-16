@@ -1,0 +1,30 @@
+[package]
+name = "kelir-schema"
+description = "Kelir's tenant-free JFSS, JWSS and DTDS validators (ADR-0053)"
+version.workspace = true
+edition = "2021"
+# The release image's compiler (`deploy/docker/backend.Dockerfile`). CI builds
+# and tests this crate at exactly this version; it moves with that pin, never
+# above it (ADR-0053 §6).
+rust-version = "1.89"
+publish = false
+
+[features]
+# `ValidationDetail` derives `utoipa::ToSchema`, so the backend's OpenAPI
+# document keeps it as a component. Off by default: a consumer that only
+# validates has no use for the schema derive.
+openapi = ["dep:utoipa"]
+
+# **Never `axum`, `sqlx`, `tokio`, `tower` or `tower-http`** (ADR-0053 §2):
+# `tests/boundary.rs` reads the resolved graph and fails if one is in it.
+[dependencies]
+bumpalo.workspace = true
+# `validation.rs` checks the `date` and `date-time` formats. No clock: a
+# validator parses dates, it never reads the time.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+datalogic-rs.workspace = true
+jsonschema.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+utoipa = { workspace = true, optional = true }

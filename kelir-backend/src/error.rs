@@ -12,38 +12,12 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Serialize;
 
 use crate::response::ErrorEnvelope;
 
-/// A single field-level validation failure.
-///
-/// The shape is fixed by JSON Form Schema S10.3 so that JFSS-driven forms and
-/// hand-built forms report failures identically (naming convention §5).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ValidationDetail {
-    pub path: String,
-    pub rule: String,
-    pub code: String,
-    pub message: String,
-}
-
-impl ValidationDetail {
-    pub fn new(
-        path: impl Into<String>,
-        rule: impl Into<String>,
-        code: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            path: path.into(),
-            rule: rule.into(),
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-}
+/// A single field-level validation failure (JFSS S10.3). It lives in
+/// `kelir-schema`, whose validators return it (ADR-0053).
+pub use kelir_schema::error::ValidationDetail;
 
 /// The single error type crossing the HTTP boundary (coding standard §2.3).
 ///

@@ -708,7 +708,7 @@ fn builders_table() -> BTreeMap<String, BuilderEntry> {
 /// Every rule name the server's registry defines, read from `registry_rule`'s
 /// arms in `validation.rs` — the catalogue `is_registered` answers from.
 fn registry_names() -> Vec<String> {
-    let source = read("kelir-backend/src/modules/rad/domain/validation.rs");
+    let source = read("kelir-backend/kelir-schema/src/rad/domain/validation.rs");
     let start = source
         .find("fn registry_rule(")
         .expect("validation.rs declares registry_rule");

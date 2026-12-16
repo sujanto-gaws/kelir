@@ -46,9 +46,10 @@ fn repository_root() -> PathBuf {
 
 /// Every operator named in a `&[&str]` constant in `rad::domain::jfss`.
 fn constant(name: &str) -> BTreeSet<String> {
-    let source =
-        fs::read_to_string(repository_root().join("kelir-backend/src/modules/rad/domain/jfss.rs"))
-            .expect("the jfss module is readable");
+    let source = fs::read_to_string(
+        repository_root().join("kelir-backend/kelir-schema/src/rad/domain/jfss.rs"),
+    )
+    .expect("the jfss module is readable");
 
     let opening = format!("const {name}: &[&str] = &[");
     let body = source

@@ -1,7 +1,7 @@
 # JFSS Validation Rule Registry
 **Version:** 1.9.0  
 **Status:** Active Standard  
-**Last updated:** 2026-12-11  
+**Last updated:** 2026-12-16  
 **Pairs with:** JFSS v2.0.1  
 **Maintainers:** Full-Stack Engineering Team
 
@@ -314,7 +314,7 @@ If a developer needs to introduce a new validation rule (e.g., `validateCryptoAd
 2. **Update this Registry:** Add the rule to the appropriate scope section in this document.
 3. **Implement in Vue:** Add the logic to ~~the `zodBuilder.ts` (or equivalent) switch statement~~ the renderer's rule catalogue, `kelir-frontend/src/features/rad/renderer/validation.ts` (1.5.7).
 4. **Implement in Rust:** Add the logic to the backend's server-rule evaluator (`evaluate_server_rules` or equivalent) as a new `match` arm. An unrecognised rule name MUST be an error, not a skipped arm — a rule the backend silently ignores is a `server`-scoped check that does not run.
-5. ~~**Update Meta-Schema (Optional):** If the rule requires strict parameter validation, update the `advancedRule` definition in `jfss-meta-v2.0.1.json` to include an `if/then` block for the new `rule` string.~~ **Declare its required parameters in the write-time check** (1.6.0, [#722](https://github.com/sujanto-gaws/kelir/issues/722)): an entry in `REQUIRED_PARAMS` in `kelir-backend/src/modules/rad/domain/engine.rs`, which refuses a definition without them at create, update and publish (§3.1), and the same entry in the form builder's `REQUIRED_PARAMS` in `kelir-frontend/src/features/admin/form-builder/propertyEdits.ts`, which seeds the empty shape and flags it. **Not the meta-schema**: JFSS 2.0.1 is a Final Standard, so `jfss-meta-v2.0.1.json` changes only with a new major version, and an `if/then` per rule name could still not say that a `target` names a key in the rule's scope.
+5. ~~**Update Meta-Schema (Optional):** If the rule requires strict parameter validation, update the `advancedRule` definition in `jfss-meta-v2.0.1.json` to include an `if/then` block for the new `rule` string.~~ **Declare its required parameters in the write-time check** (1.6.0, [#722](https://github.com/sujanto-gaws/kelir/issues/722)): an entry in `REQUIRED_PARAMS` in ~~`kelir-backend/src/modules/rad/domain/engine.rs`~~ `kelir-backend/kelir-schema/src/rad/domain/engine.rs` (moved 2026-12-16 by [ADR-0053](../architectures/adr/0053.%20The%20Schema%20Crate%20Is%20a%20Workspace%20Member%20Inside%20kelir-backend%20and%20Carries%20Kelir's%20Release%20Version.md)), which refuses a definition without them at create, update and publish (§3.1), and the same entry in the form builder's `REQUIRED_PARAMS` in `kelir-frontend/src/features/admin/form-builder/propertyEdits.ts`, which seeds the empty shape and flags it. **Not the meta-schema**: JFSS 2.0.1 is a Final Standard, so `jfss-meta-v2.0.1.json` changes only with a new major version, and an `if/then` per rule name could still not say that a `target` names a key in the rule's scope.
 6. **Code Review:** The PR must be reviewed by at least one frontend and one backend engineer to ensure parity.
 
 ---

@@ -49,6 +49,36 @@ a major version (release process §1).
   adopts the new delay with no `systemctl restart kelir-backup.timer`,
   measured on 2026-12-11 under systemd 255, the version Ubuntu 24.04 ships.
 
+### Added
+
+- **`kelir-schema`, the tenant-free validators as a crate of their own**
+  ([#1138](https://github.com/sujanto-gaws/kelir/issues/1138), K1,
+  [ADR-0053](docs/architectures/adr/0053.%20The%20Schema%20Crate%20Is%20a%20Workspace%20Member%20Inside%20kelir-backend%20and%20Carries%20Kelir's%20Release%20Version.md)).
+  `kelir-backend/Cargo.toml` now roots a Cargo workspace, and its member
+  `kelir-backend/kelir-schema/` holds every rule that needs no tenant: the
+  JFSS rule engine, registries and validator, the JWSS validator with its
+  graph and task types, the hook registration check with the core-handler
+  catalogue's names and kinds, and the JFSS, JWSS and DTDS meta-schema
+  copies. The handler bodies, the lookup queries and every read of tenant
+  state stay in the server, which re-exports the crate's paths. **The crate
+  never depends on `axum`, `sqlx`, `tokio`, `tower` or `tower-http`**:
+  `kelir-schema/tests/boundary.rs` reads its resolved graph. It declares
+  `rust-version = "1.89"`, the release image's compiler, and CI's new
+  `kelir-schema (Rust 1.89.0)` job builds and tests it at that toolchain;
+  it is not a required check.
+  **Kelir Studio consumes it as a Cargo git dependency pinned to a Kelir
+  release tag**; the crate has no version of its own and carries the
+  platform's, inherited from `[workspace.package]` (release process §1), and
+  Kelir makes no stability promise for its Rust API. It is not published to
+  a registry. The image context, `Cargo.lock`, `.sqlx` and the API are
+  unchanged. `cargo clippy`, `check` and `test` in
+  CI now run with `--workspace`. ADR-0004 is superseded in part: the
+  monolith and the flat `modules/` layout stand. The DTDS meta-schema is
+  extracted to `docs/schema/dtds-meta-v1.0.0.json`, and DTDS R-4 corrects its
+  `numbering.template` pattern, which refused the specification's own
+  `PR-{year}-{sequence}` and accepted `{sequence}` twice; Kelir's server
+  never ran it, so nothing it accepts or refuses changes.
+
 ### Changed
 
 - **The SRS names four Kelir Studio prerequisites** ([#1143](https://github.com/sujanto-gaws/kelir/issues/1143),

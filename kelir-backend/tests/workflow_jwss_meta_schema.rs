@@ -1,6 +1,6 @@
 //! The vendored JWSS meta-schema is the canonical one (#174 AC1).
 //!
-//! `src/modules/workflow/jwss-meta-v1.0.0.json` is a copy of
+//! `kelir-schema/src/workflow/jwss-meta-v1.0.0.json` is a copy of
 //! `docs/schema/jwss-meta-v1.0.0.json`. The copy exists because the release
 //! image builds from the `kelir-backend` directory alone, so `include_str!`
 //! cannot reach `docs/` — and a validator that read the schema off disk at
@@ -33,8 +33,8 @@ fn repository_root() -> PathBuf {
 #[test]
 fn the_vendored_meta_schema_matches_the_canonical_one() {
     let canonical_path = repository_root().join("docs/schema/jwss-meta-v1.0.0.json");
-    let vendored_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/modules/workflow/jwss-meta-v1.0.0.json");
+    let vendored_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("kelir-schema/src/workflow/jwss-meta-v1.0.0.json");
 
     let canonical = std::fs::read_to_string(&canonical_path)
         .unwrap_or_else(|error| panic!("{} is readable: {error}", canonical_path.display()));
@@ -53,7 +53,7 @@ fn the_vendored_meta_schema_matches_the_canonical_one() {
     assert_eq!(
         vendored, canonical,
         "the vendored meta-schema has drifted from docs/schema/jwss-meta-v1.0.0.json. \
-         The canonical file wins: copy it over src/modules/workflow/jwss-meta-v1.0.0.json."
+         The canonical file wins: copy it over kelir-schema/src/workflow/jwss-meta-v1.0.0.json."
     );
 }
 
@@ -66,7 +66,8 @@ fn the_vendored_meta_schema_matches_the_canonical_one() {
 #[test]
 fn the_vendored_meta_schema_compiles() {
     let vendored = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/modules/workflow/jwss-meta-v1.0.0.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("kelir-schema/src/workflow/jwss-meta-v1.0.0.json"),
     )
     .expect("the vendored meta-schema is readable");
 

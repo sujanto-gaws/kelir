@@ -23,16 +23,20 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first, against a stub main, so a source-only change does not
-# rebuild the whole dependency graph.
+# rebuild the whole dependency graph. `Cargo.toml` is a workspace (ADR-0053),
+# so its member's manifest and a stub of its source come too.
 COPY Cargo.toml Cargo.lock ./
-RUN mkdir src \
+COPY kelir-schema/Cargo.toml ./kelir-schema/
+RUN mkdir src kelir-schema/src \
     && echo 'fn main() {}' > src/main.rs \
+    && touch kelir-schema/src/lib.rs \
     && cargo build --release \
-    && rm -rf src
+    && rm -rf src kelir-schema/src
 
 COPY build.rs ./
 COPY migrations ./migrations
 COPY src ./src
+COPY kelir-schema/src ./kelir-schema/src
 # The compile-time query cache. `sqlx::query!` verifies every statement against a
 # real schema while compiling, and there is no database here — so without this
 # directory and the flag below, the release image cannot be built at all. It was
@@ -46,8 +50,9 @@ ENV SQLX_OFFLINE=true
 ARG KELIR_BUILD_SHA=unknown
 ENV KELIR_BUILD_SHA=${KELIR_BUILD_SHA}
 
-# Touch main.rs so cargo rebuilds it over the stub from the dependency layer.
-RUN touch src/main.rs && cargo build --release
+# Touch both entry points so cargo rebuilds them over the stubs from the
+# dependency layer.
+RUN touch src/main.rs kelir-schema/src/lib.rs && cargo build --release
 
 FROM debian:bookworm-20260918-slim AS runtime
 
