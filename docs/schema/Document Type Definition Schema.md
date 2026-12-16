@@ -2,7 +2,7 @@
 **Version:** 1.0.0
 **Status:** Draft Standard
 **Target Stack:** Rust (Document Type Service), Vue.js (Document Type Builder)
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-16
 
 ---
 
@@ -240,6 +240,7 @@ This specification is a **`Draft Standard`** ([naming convention](../standards/0
 | **R-1** | 2026-10-21 | **§4's, §5's and §9's examples read the amount as `formData.amount`, not `document.amount`** — [#706](https://github.com/sujanto-gaws/kelir/issues/706), **D-115** B. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. The examples follow the condition context these conditions share with JWSS (§1.1), and [JWSS](JSON%20Workflow%20Schema.md) §6.1 drops `document.amount` in its R-17: a document has no amount of its own, so a condition wanting one reads the form. Nothing in Kelir evaluates a `workflowSelectionRules[].condition` or a `requiredIf` today, so no behaviour changes. |
 | **R-2** | 2026-11-07 | **§1's and §4's Kelir notes say a binding naming no workflow definition of the type's tenant is refused at submit** — [#774](https://github.com/sujanto-gaws/kelir/issues/774), construction plan 21 row 30. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. Kelir binds a revision id, which only a row written directly can point at another tenant's revision or at none; a submit selecting such a binding answered 500, and now answers 422 `WORKFLOW_NOT_FOUND` at `documentTypeId`, writing nothing. Which binding is selected is unchanged. |
 | **R-3** | 2026-12-10 | **§2 says `type_code` is created upper-case, and that a type stored before may be lower-case** — [#873](https://github.com/sujanto-gaws/kelir/issues/873), the product owner's rulings in plan 23 §8 and of 2026-12-10. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. `documentTypeKey`'s normalization to an upper-cased `type_code` was stated and not enforced: Kelir's `POST /document-types` stored `typeCode` as sent. It now upper-cases it in ASCII after trimming, and refuses with a 409 a create whose code equals a live type's code of the tenant once both are upper-cased. Rows stored before are left as they are. Nothing is struck. |
+| **R-4** | 2026-12-16 | **The meta-schema's `numbering.template` pattern accepts `{sequence}` anywhere, once** — [#1138](https://github.com/sujanto-gaws/kelir/issues/1138), found by K1's test (`kelir-backend/tests/dtds_meta_schema.rs`). **No change to the shape but this one pattern**: no property is added, removed or re-typed. Its lookahead `(?=(?:[^{]*\{sequence\}){1}…` matched only when `{sequence}` was the template's first token, so the meta-schema refused this specification's own `PR-{year}-{sequence}` (§1.2, §3, §9), which §3.1 and S5 allow. The pattern is now `(?=.*\{sequence\})(?!.*\{sequence\}.*\{sequence\})` before the same token grammar: it accepts what S5 and §3.1 already allowed, and nothing that conformed is refused. **The version stays 1.0.0**: this is an erratum aligning the meta-schema to its normative text, not a change to what conforms. Kelir's server never ran this meta-schema (it validates its own API shape in `document_type/domain.rs`), so no Kelir behaviour changes. The note under the meta-schema now says it is extracted, where its copies are, and that it needs LHCS's to compile. |
 
 ---
 
@@ -266,7 +267,7 @@ This specification is a **`Draft Standard`** ([naming convention](../standards/0
       "required": ["template"],
       "additionalProperties": false,
       "properties": {
-        "template": { "type": "string", "pattern": "^(?=(?:[^{]*\\{sequence\\}){1}(?!.*\\{sequence\\}.*\\{sequence\\}))[A-Za-z0-9._/-]*(\\{(year|month|sequence|department|typeCode)\\}[A-Za-z0-9._/-]*)+$" },
+        "template": { "type": "string", "pattern": "^(?=.*\\{sequence\\})(?!.*\\{sequence\\}.*\\{sequence\\})[A-Za-z0-9._/-]*(\\{(year|month|sequence|department|typeCode)\\}[A-Za-z0-9._/-]*)+$" },
         "sequenceScope": { "enum": ["GLOBAL", "YEAR", "MONTH", "DEPARTMENT_YEAR"], "default": "YEAR" },
         "sequencePadding": { "type": "integer", "minimum": 1, "maximum": 12, "default": 6 }
       }
@@ -330,4 +331,4 @@ This specification is a **`Draft Standard`** ([naming convention](../standards/0
 }
 ```
 
-The meta-schema will be extracted to `docs/schema/dtds-meta-v1.0.0.json` when the activation validator is implemented; until then, this block is the normative artifact. Reference resolution (S2–S4, S7), the single-fallback rule (S3), operator and var-path checks (S6), and master-data consistency (S8) require registry state and MUST be enforced by the activation validator in code. The `template` pattern approximates §3.1; the validator remains authoritative for token grammar.
+~~The meta-schema will be extracted to `docs/schema/dtds-meta-v1.0.0.json` when the activation validator is implemented; until then, this block is the normative artifact.~~ The meta-schema is extracted to [`docs/schema/dtds-meta-v1.0.0.json`](dtds-meta-v1.0.0.json), with a copy in the `kelir-schema` crate at `kelir-backend/kelir-schema/src/document_type/dtds-meta-v1.0.0.json`, because the release image builds from `kelir-backend/` alone; this block remains the normative artifact ([ADR-0053](../architectures/adr/0053.%20The%20Schema%20Crate%20Is%20a%20Workspace%20Member%20Inside%20kelir-backend%20and%20Carries%20Kelir's%20Release%20Version.md)). `kelir-backend/tests/dtds_meta_schema.rs` holds this block, the extracted file and the copy equal, and compiles the copy. **It is not self-contained**: `hooks` items `$ref` the LHCS meta-schema's `hookRegistrationEntry` by URI, and LHCS's meta-schema is not extracted, so a consumer compiling it registers [LHCS](Lifecycle%20Hook%20Contract.md)'s fenced block under `https://kelir.dev/schemas/lhcs-meta-v1.0.0.json` first, as the test does. No activation validator exists yet (struck and restated 2026-12-16, [#1138](https://github.com/sujanto-gaws/kelir/issues/1138)). Reference resolution (S2–S4, S7), the single-fallback rule (S3), operator and var-path checks (S6), and master-data consistency (S8) require registry state and MUST be enforced by the activation validator in code. The `template` pattern approximates §3.1; the validator remains authoritative for token grammar.

@@ -92,15 +92,10 @@ fn example() -> Value {
     serde_json::from_str(block).expect("§9's example parses")
 }
 
-/// §9's example with the one value its own meta-schema refuses replaced:
-/// `PR-{sequence}` for `PR-{year}-{sequence}`
-/// ([`gap_the_template_pattern_refuses_the_specifications_example`]). Every
-/// fixture below starts from it, so each is refused for its own edit alone.
+/// §9's example. Every fixture below starts from it, so each is refused for
+/// its own edit alone.
 fn base() -> Value {
-    let mut aggregate = example();
-
-    aggregate["numbering"]["template"] = json!("PR-{sequence}");
-    aggregate
+    example()
 }
 
 /// The base with `edit` applied.
@@ -141,29 +136,14 @@ fn the_crate_copy_compiles() {
     validator();
 }
 
-/// **Gap: the meta-schema refuses the specification's own example.** The
-/// `template` pattern's lookahead, `(?:[^{]*\{sequence\}){1}`, admits no brace
-/// before `{sequence}`, so it holds only where `{sequence}` is the first token,
-/// and §9's `PR-{year}-{sequence}` is refused. ECMA-262 reads the pattern the
-/// same way. §8 makes the meta-schema normative and §3.1 allows the token
-/// anywhere; the specification has to change one of them. Asserted as it
-/// stands, and with the template alone replaced the example is accepted.
+/// §9's example, the one complete aggregate the specification carries, is
+/// accepted as written. Until DTDS R-4 the `template` pattern's lookahead
+/// admitted `{sequence}` only as the first token and refused
+/// `PR-{year}-{sequence}`, which §3.1 and S5 allow.
 #[test]
-fn gap_the_template_pattern_refuses_the_specifications_example() {
-    let validator = validator();
-    let refusals: Vec<String> = validator
+fn accepts_the_specifications_example() {
+    let errors: Vec<String> = validator()
         .iter_errors(&example())
-        .map(|error| error.instance_path().to_string())
-        .collect();
-
-    assert_eq!(
-        refusals,
-        ["/numbering/template"],
-        "§9's example is now refused differently, or accepted: the gap moved"
-    );
-
-    let errors: Vec<String> = validator
-        .iter_errors(&base())
         .map(|error| error.to_string())
         .collect();
     assert!(errors.is_empty(), "§9's example is refused: {errors:?}");
@@ -215,6 +195,10 @@ fn refuses_one_fixture_per_section() {
         (
             "§3 template without {sequence}",
             with(|a| a["numbering"]["template"] = json!("PR-{year}")),
+        ),
+        (
+            "§3 {sequence} twice",
+            with(|a| a["numbering"]["template"] = json!("PR-{sequence}-{sequence}")),
         ),
         (
             "§3 unknown token",

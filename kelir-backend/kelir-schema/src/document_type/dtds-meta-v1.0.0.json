@@ -18,7 +18,7 @@
       "required": ["template"],
       "additionalProperties": false,
       "properties": {
-        "template": { "type": "string", "pattern": "^(?=(?:[^{]*\\{sequence\\}){1}(?!.*\\{sequence\\}.*\\{sequence\\}))[A-Za-z0-9._/-]*(\\{(year|month|sequence|department|typeCode)\\}[A-Za-z0-9._/-]*)+$" },
+        "template": { "type": "string", "pattern": "^(?=.*\\{sequence\\})(?!.*\\{sequence\\}.*\\{sequence\\})[A-Za-z0-9._/-]*(\\{(year|month|sequence|department|typeCode)\\}[A-Za-z0-9._/-]*)+$" },
         "sequenceScope": { "enum": ["GLOBAL", "YEAR", "MONTH", "DEPARTMENT_YEAR"], "default": "YEAR" },
         "sequencePadding": { "type": "integer", "minimum": 1, "maximum": 12, "default": 6 }
       }
