@@ -417,10 +417,10 @@ jobs:
           done
 
       - name: Formatting
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Offline query cache is current
         # The release image builds with SQLX_OFFLINE=true against the committed
@@ -436,10 +436,10 @@ jobs:
         # entry is harmless.
         env:
           SQLX_OFFLINE: "true"
-        run: cargo check --all-targets
+        run: cargo check --workspace --all-targets
 
       - name: Tests
-        run: cargo test
+        run: cargo test --workspace
 
       - name: Build
         run: cargo build --release
@@ -573,7 +573,35 @@ jobs:
           done
 
       - name: Tests
-        run: cargo test
+        run: cargo test --workspace
+
+  kelir-schema-msrv:
+    # ADR-0053 §5: the crate declares `rust-version = "1.89"`, the release
+    # image's compiler, and is built and tested at exactly that version with
+    # its default features. The main jobs' toolchain stays unpinned (plan 23
+    # §9, the product owner's).
+    name: kelir-schema (Rust 1.89.0)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kelir-backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust 1.89.0
+        run: rustup toolchain install 1.89.0 --profile minimal
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-schema-${{ runner.os }}-${{ hashFiles('kelir-backend/Cargo.lock') }}
+          restore-keys: cargo-schema-${{ runner.os }}-
+
+      - name: Build and test kelir-schema
+        run: cargo +1.89.0 test --locked -p kelir-schema
 
   frontend:
     name: Frontend (Vue)
