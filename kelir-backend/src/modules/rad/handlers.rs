@@ -44,6 +44,8 @@ pub fn routes() -> Router<AppState> {
         // and a `status` a caller could set to PUBLISHED would be a way past
         // that permission.
         .route("/forms/{id}/publish", post(publish_form))
+        // Its opposite number, spelled as its sibling is (#1139, FR-RAD-014).
+        .route("/forms/{id}/deprecate", post(deprecate_form))
         // A new revision is a new row, so it is a POST that creates something
         // under the revision it is derived from.
         .route("/forms/{id}/revisions", post(create_revision))
@@ -192,6 +194,30 @@ async fn publish_form(
 ) -> Result<Json<ItemEnvelope<Form>>, AppError> {
     Ok(Json(ItemEnvelope::new(
         service::form::publish_form(&state, &caller, id).await?,
+    )))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/rad/forms/{id}/deprecate", tag = "rad",
+    responses(
+        (status = 200, description = "Deprecated: a new document of a type bound to this revision \
+                                      is refused with 422 NOT_PUBLISHED at documentTypeId until the \
+                                      type is bound to a published revision. Documents already \
+                                      pinned to it keep reading it; it stays listed, and a revision \
+                                      can still be created from it", body = Form),
+        (status = 403, description = "Missing rad:form:deprecate"),
+        (status = 404, description = "No such form definition in the caller's tenant"),
+        (status = 409, description = "The revision is a draft, or is already deprecated")
+    ),
+    security(("bearer" = []))
+)]
+async fn deprecate_form(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam(id): PathParam<Uuid>,
+) -> Result<Json<ItemEnvelope<Form>>, AppError> {
+    Ok(Json(ItemEnvelope::new(
+        service::form::deprecate_form(&state, &caller, id).await?,
     )))
 }
 

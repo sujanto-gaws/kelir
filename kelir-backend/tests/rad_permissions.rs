@@ -21,16 +21,18 @@ use common::{fixtures, TestApp};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-/// The RAD catalogue, seeded by `0014_rad.sql`.
+/// The RAD catalogue, seeded by `0014_rad.sql`, with `rad:form:deprecate`
+/// from `0055` (#1139).
 ///
 /// Written out rather than read from `permissions`: this list is the claim
 /// under test, and reading it back would make the test agree with whatever the
 /// catalogue happens to hold — including a permission nothing enforces.
-const RAD_PERMISSIONS: [&str; 9] = [
+const RAD_PERMISSIONS: [&str; 10] = [
     "rad:form:create",
     "rad:form:read",
     "rad:form:update",
     "rad:form:publish",
+    "rad:form:deprecate",
     "rad:form:delete",
     "rad:list:create",
     "rad:list:read",
@@ -108,6 +110,12 @@ fn rad_routes(form: Uuid, list: Uuid, nonce: usize) -> Vec<Route> {
             method: Method::POST,
             path: format!("/api/v1/rad/forms/{form}/publish"),
             permission: "rad:form:publish",
+            body: None,
+        },
+        Route {
+            method: Method::POST,
+            path: format!("/api/v1/rad/forms/{form}/deprecate"),
+            permission: "rad:form:deprecate",
             body: None,
         },
         // A new revision is a new row, so it takes the create permission rather

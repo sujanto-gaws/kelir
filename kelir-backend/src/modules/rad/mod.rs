@@ -24,6 +24,15 @@ pub const FORM_READ: &str = "rad:form:read";
 pub const FORM_UPDATE: &str = "rad:form:update";
 pub const FORM_PUBLISH: &str = "rad:form:publish";
 pub const FORM_DELETE: &str = "rad:form:delete";
+/// Deprecating a published revision, so new documents stop being created
+/// against it (FR-RAD-014, [#1139]; `0055`).
+///
+/// **Not [`FORM_UPDATE`]**, which edits a draft only; nor [`FORM_PUBLISH`],
+/// which fixes a revision, the opposite act; nor [`FORM_DELETE`], which
+/// removes one. `workflow::DEFINITION_DEPRECATE` is the same code on workflows.
+///
+/// [#1139]: https://github.com/sujanto-gaws/kelir/issues/1139
+pub const FORM_DEPRECATE: &str = "rad:form:deprecate";
 /// Filling in a published form and recording the submission ([#164]).
 ///
 /// **Distinct from [`FORM_READ`] on purpose.** Opening a requisition to read it
