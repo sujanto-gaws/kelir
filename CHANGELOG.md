@@ -118,7 +118,8 @@ a major version (release process §1).
   API credential for a non-interactive client, limited to a subset of permissions (K2); FR-RAD-014, deprecating
   a published form definition revision (K3); FR-API-009, asking whether a form or workflow definition write
   would be accepted without storing it (K5); and FR-API-010, a published stability policy for `/api/v1` (K6).
-  NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. Nothing is built yet.
+  NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. ~~Nothing is built yet.~~ FR-RAD-014 has since been built
+  (K3, under *Added*); the other three are not (restated 2026-12-16, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
 
 ### Fixed
 

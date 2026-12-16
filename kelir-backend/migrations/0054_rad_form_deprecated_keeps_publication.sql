@@ -11,9 +11,10 @@
 -- `DEPRECATED` until `POST /api/v1/rad/forms/{id}/deprecate`, and a deprecate
 -- that kept the stamp was refused with 23514. The product owner ruled on #1139
 -- (2026-12-16) that a deprecated revision keeps `published_at` and
--- `published_by`, as a deprecated workflow revision does (`0051`, Database
--- Schema §7.1): documents still pin it, and when and by whom it was fixed stays
--- a fact about the row.
+-- `published_by`, as a deprecated workflow revision does (Database Schema
+-- §7.1; `workflow/repository/definition.rs` `deprecate` moves `status` alone):
+-- documents still pin it, and when and by whom it was fixed stays a fact about
+-- the row.
 --
 -- # What replaces it
 --
