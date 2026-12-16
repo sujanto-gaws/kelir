@@ -103,7 +103,7 @@ async fn get_document(
     responses(
         (status = 201, description = "Created as a draft, with its reference assigned and its form revision pinned", body = Document),
         (status = 403, description = "Missing document:create"),
-        (status = 422, description = "Validation failed, the type does not exist, or the form data is not what its definition accepts. A blank title is REQUIRED and a blank metadata key EMPTY_KEY; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797). A requestedForDepartmentId that is not a live department of the caller's tenant (another tenant's, a soft-deleted one, or none; an INACTIVE one is accepted), or a requestedForFacilityId that is not a live facility of the caller's tenant (another tenant's, a soft-deleted one, or none; any record status is accepted), is a NOT_FOUND detail at that field, the same for each (#906, #902, #1112)")
+        (status = 422, description = "Validation failed, the type does not exist, the type binds a form revision that is deprecated (NOT_PUBLISHED at documentTypeId, #1139), or the form data is not what its definition accepts. A blank title is REQUIRED and a blank metadata key EMPTY_KEY; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797). A requestedForDepartmentId that is not a live department of the caller's tenant (another tenant's, a soft-deleted one, or none; an INACTIVE one is accepted), or a requestedForFacilityId that is not a live facility of the caller's tenant (another tenant's, a soft-deleted one, or none; any record status is accepted), is a NOT_FOUND detail at that field, the same for each (#906, #902, #1112)")
     ),
     security(("bearer" = []))
 )]

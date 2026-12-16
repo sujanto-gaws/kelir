@@ -19,7 +19,7 @@
 use uuid::Uuid;
 
 use super::super::repository::LockedDocument;
-use crate::error::AppError;
+use crate::error::{AppError, ValidationDetail};
 
 /// The definition a document is held to, and the revision it was pinned from.
 pub struct PinnedForm {
@@ -124,4 +124,61 @@ async fn definition_of(
     .await?;
 
     Ok(row)
+}
+
+/// Refuses a new document whose type binds a form revision that is no longer
+/// published ([#1139], FR-RAD-014), holding the revision `FOR SHARE`.
+///
+/// **Creation only.** A document already pinned to the revision keeps reading
+/// it through [`definition_of`], which asks no status; this is the product
+/// owner's ruling on #1139 criterion 5 (2026-12-16), and the refusal is the one
+/// `engine::start` gives a type bound to a deprecated workflow, at the same
+/// path: what the administrator does about it is rebind the type.
+///
+/// **The share lock is what makes it true under a race.** The deprecate holds
+/// the revision `FOR UPDATE` (`rad::repository::form::lock_for_publish`), so a
+/// creation reading here either commits before the deprecate reads the row or
+/// waits for it and then reads `DEPRECATED`; no document pins a revision
+/// deprecated before it committed. Two creations do not contend.
+///
+/// A soft-deleted revision is not refused here: it is read as `definition_of`
+/// reads it, and only its status decides.
+///
+/// [#1139]: https://github.com/sujanto-gaws/kelir/issues/1139
+pub async fn refuse_unpublished(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    form_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    let Some(form_id) = form_id else {
+        return Ok(());
+    };
+
+    let row = sqlx::query!(
+        "SELECT form_key, revision, status FROM rad_forms \
+         WHERE tenant_id = $1 AND id = $2 FOR SHARE",
+        tenant_id,
+        form_id
+    )
+    .fetch_optional(&mut **transaction)
+    .await?;
+
+    match row {
+        Some(row) if row.status != "PUBLISHED" => {
+            Err(AppError::validation(vec![ValidationDetail::new(
+                "documentTypeId",
+                "reference",
+                "NOT_PUBLISHED",
+                format!(
+                    "this document type binds revision {} of form `{}`, which is {} rather \
+                     than published; no new document can be created against it. Bind the \
+                     type to a published revision",
+                    row.revision,
+                    row.form_key,
+                    row.status.to_lowercase()
+                ),
+            )]))
+        }
+        _ => Ok(()),
+    }
 }

@@ -128,6 +128,10 @@ pub async fn create_document(
             )])
         })?;
 
+    // A type bound to a deprecated form creates nothing new (#1139); a
+    // document already pinned to it is not asked.
+    form::refuse_unpublished(&mut transaction, tenant_id, pinned.form_id).await?;
+
     if let Some(entity) = entity {
         check_entity(&mut transaction, tenant_id, entity).await?;
     }
