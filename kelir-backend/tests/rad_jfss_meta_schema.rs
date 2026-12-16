@@ -1,6 +1,6 @@
 //! The vendored JFSS meta-schema is the canonical one (#156 AC2).
 //!
-//! `src/modules/rad/jfss-meta-v2.0.1.json` is a copy of
+//! `kelir-schema/src/rad/jfss-meta-v2.0.1.json` is a copy of
 //! `docs/schema/jfss-meta-v2.0.1.json`. The copy exists because the release
 //! image builds from the `kelir-backend` directory alone, so `include_str!`
 //! cannot reach `docs/` — and a validator that read the schema off disk at
@@ -29,7 +29,7 @@ fn repository_root() -> PathBuf {
 fn the_vendored_meta_schema_matches_the_canonical_one() {
     let canonical_path = repository_root().join("docs/schema/jfss-meta-v2.0.1.json");
     let vendored_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/modules/rad/jfss-meta-v2.0.1.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("kelir-schema/src/rad/jfss-meta-v2.0.1.json");
 
     let canonical = std::fs::read_to_string(&canonical_path)
         .unwrap_or_else(|error| panic!("{} is readable: {error}", canonical_path.display()));
@@ -48,7 +48,7 @@ fn the_vendored_meta_schema_matches_the_canonical_one() {
     assert_eq!(
         vendored, canonical,
         "the vendored meta-schema has drifted from docs/schema/jfss-meta-v2.0.1.json. \
-         The canonical file wins: copy it over src/modules/rad/jfss-meta-v2.0.1.json."
+         The canonical file wins: copy it over kelir-schema/src/rad/jfss-meta-v2.0.1.json."
     );
 }
 
@@ -61,7 +61,7 @@ fn the_vendored_meta_schema_matches_the_canonical_one() {
 #[test]
 fn the_vendored_meta_schema_compiles() {
     let vendored = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/modules/rad/jfss-meta-v2.0.1.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("kelir-schema/src/rad/jfss-meta-v2.0.1.json"),
     )
     .expect("the vendored meta-schema is readable");
 

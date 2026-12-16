@@ -216,7 +216,7 @@ fn child_containers<'a>(component: &'a Value, here: &str) -> Vec<(&'a Value, Str
 pub(crate) const SLOT_KEYS: [&str; 2] = ["columns", "tabs"];
 
 /// A component's `role`, or `None` where a document omits it.
-pub(crate) fn role_of(component: &Value) -> Option<&str> {
+pub fn role_of(component: &Value) -> Option<&str> {
     component.get("role").and_then(Value::as_str)
 }
 
@@ -230,7 +230,7 @@ pub(crate) fn role_of(component: &Value) -> Option<&str> {
 /// which is the shape [`row_template`] exists to keep separate. The frontend's
 /// `childComponents` in `types/jfss.ts` draws the same line for the same
 /// reason, and the two walks have to agree or a rule means one thing per side.
-pub(crate) fn container_children(component: &Value) -> Vec<&Value> {
+pub fn container_children(component: &Value) -> Vec<&Value> {
     container_children_at(component, "")
         .into_iter()
         .map(|(child, _)| child)
@@ -285,7 +285,7 @@ pub(crate) fn container_children_at<'a>(
 }
 
 /// A repeater's row template — the schema repeated per row (§4.3.1).
-pub(crate) fn row_template(component: &Value) -> Option<&Vec<Value>> {
+pub fn row_template(component: &Value) -> Option<&Vec<Value>> {
     if role_of(component) != Some("data") {
         return None;
     }
@@ -294,7 +294,7 @@ pub(crate) fn row_template(component: &Value) -> Option<&Vec<Value>> {
 }
 
 /// A `data` component's payload `key`, or `None` for every other role.
-pub(crate) fn data_key(component: &Value) -> Option<&str> {
+pub fn data_key(component: &Value) -> Option<&str> {
     if role_of(component) != Some("data") {
         return None;
     }
@@ -873,7 +873,7 @@ mod tests {
         // The whole shape, end to end: a conformant JFSS v2.0.1 document — no
         // property outside the frozen meta-schema — that declares a field whose
         // options come from master data.
-        for source in crate::modules::rad::domain::lookup::SOURCES {
+        for source in crate::rad::domain::lookup::SOURCES {
             assert_eq!(
                 validate_definition(&with_lookup(json!(source.key()))),
                 Vec::new(),

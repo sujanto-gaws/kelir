@@ -1576,6 +1576,7 @@ dependencies = [
  "infer",
  "jsonschema",
  "jsonwebtoken",
+ "kelir-schema",
  "lettre",
  "object_store",
  "pulldown-cmark",
@@ -1598,6 +1599,20 @@ dependencies = [
  "utoipa",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "kelir-schema"
+version = "1.0.0"
+dependencies = [
+ "bumpalo",
+ "chrono",
+ "datalogic-rs",
+ "jsonschema",
+ "regex",
+ "serde",
+ "serde_json",
+ "utoipa",
 ]
 
 [[package]]

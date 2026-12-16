@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use super::jwss::RESERVED_DEPARTMENT_SCOPES;
 use super::task_type::{self, TaskType};
-use crate::modules::hook::domain::Registration;
+use crate::hook::domain::Registration;
 
 /// The action that fires a transition (JWSS §4).
 ///
@@ -532,8 +532,8 @@ fn parse_transition(value: &Value) -> Option<Transition> {
         action: TransitionAction::parse(value.get("action")?.as_str()?)?,
         allowed_by: value.get("allowedBy").and_then(AssignmentRule::parse),
         condition: value.get("condition").cloned(),
-        guards: crate::modules::hook::service::guards_of(value),
-        actions: crate::modules::hook::service::actions_of(value),
+        guards: crate::hook::registration::guards_of(value),
+        actions: crate::hook::registration::actions_of(value),
         requires_comment: value
             .get("requiresComment")
             .and_then(Value::as_bool)

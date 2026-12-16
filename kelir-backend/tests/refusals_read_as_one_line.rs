@@ -326,6 +326,7 @@ fn no_sentence_in_the_source_carries_a_source_lines_indentation() {
     let mut files = Vec::new();
 
     rust_files(&root, &mut files);
+    rust_files(&root.join("../kelir-schema/src"), &mut files);
     files.sort();
 
     let mut read = 0;
@@ -439,7 +440,7 @@ fn the_reader_takes_a_literal_for_what_the_program_holds() {
 /// The codes `check_entry` can write, read from its source: every
 /// `SCREAMING_SNAKE` literal between its signature and the function after it.
 fn codes_check_entry_writes() -> BTreeSet<String> {
-    let source = fs::read_to_string(source_root().join("modules/hook/service.rs"))
+    let source = fs::read_to_string(source_root().join("../kelir-schema/src/hook/registration.rs"))
         .expect("the source reads")
         .replace("\r\n", "\n");
     let from = source

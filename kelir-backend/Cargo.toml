@@ -1,6 +1,30 @@
+# A workspace of two packages (ADR-0053): this one, the server, and
+# `kelir-schema`, the tenant-free validators Kelir Studio builds too. One lock,
+# one image context, one `.sqlx`. A plain `cargo test` here runs this package
+# only; `--workspace` runs both.
+[workspace]
+members = ["kelir-schema"]
+
+# **Kelir's release version, for both packages** (Release Process §1). The
+# release PR bumps it here. It must stay this file's first `^version = "`
+# line: CI reads that one.
+[workspace.package]
+version = "1.0.0"
+
+# The dependencies both packages name, so the server and the crate ask for one
+# requirement each.
+[workspace.dependencies]
+bumpalo = "3"
+datalogic-rs = { version = "=5.2.0", features = ["serde_json"] }
+jsonschema = { version = "0.51.0", default-features = false }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+utoipa = "5"
+
 [package]
 name = "kelir-backend"
-version = "1.0.0"
+version.workspace = true
 edition = "2021"
 
 [dependencies]
@@ -15,10 +39,10 @@ chrono = { version = "0.4", features = ["serde"] }
 # two runtimes, which is what makes Polyglot Parity a property that holds
 # rather than one a test suite chases. A version bump is a parity-affecting
 # change and moves on both sides together. Apache-2.0.
-datalogic-rs = { version = "=5.2.0", features = ["serde_json"] }
+datalogic-rs.workspace = true
 # datalogic-rs evaluates into a bump arena, and a custom operator has to
 # allocate its result there.
-bumpalo = "3"
+bumpalo.workspace = true
 # JWT access tokens (architecture 01 section 18.1).
 #
 # **Since 10 the caller picks a crypto backend, and this picks `rust_crypto`**
@@ -49,7 +73,7 @@ rand = "0.8"
 # pass on this side by default, which is the failure the whole unknown-operator
 # argument is about. It costs nothing new to build — `jsonschema` already
 # depends on it.
-regex = "1"
+regex.workspace = true
 # Object storage for attachments (FR-ATT-001, FR-ATT-003; #244). MinIO has been
 # in the compose stack since Sprint 0 and speaks S3, so the client has to.
 #
@@ -84,8 +108,8 @@ infer = { version = "0.16", default-features = false }
 # Refresh tokens are stored as a SHA-256 digest, never in the clear. Also the
 # `checksum` an attachment row carries (#244 AC1).
 sha2 = "0.10"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 # Reports which field a deserialization error came from. serde_json alone says
 # only what went wrong, so a type error could not name the field it was on and
 # the envelope had nothing to put in ValidationDetail.path.
@@ -121,7 +145,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tower-http = { version = "0.6", features = ["cors", "set-header"] }
 tracing = { version = "0.1", features = ["log"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono"] }
+utoipa = { workspace = true, features = ["axum_extras", "uuid", "chrono"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 # Parsing an external system's base URL (FR-INT-001, #520): scheme, host, and
 # whether a user name or password is embedded in it, which is a plaintext
@@ -153,7 +177,10 @@ zeroize = "1"
 # All references in the meta-schema are internal (`#/$defs/...`), so no
 # resolver feature is enabled: a validator that can fetch a remote schema is a
 # validator that can be pointed at one.
-jsonschema = { version = "0.51.0", default-features = false }
+jsonschema.workspace = true
+# The tenant-free validators (ADR-0053). `openapi` keeps `ValidationDetail` a
+# component of the OpenAPI document.
+kelir-schema = { path = "kelir-schema", features = ["openapi"] }
 # SMTP delivery for the one transactional email the product sends: the
 # password-reset link (FR-AUTH-006, #17). Locally that is mailpit, which the
 # compose stack already runs.

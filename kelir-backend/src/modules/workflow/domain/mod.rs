@@ -2,11 +2,10 @@
 
 pub mod approval_time;
 pub mod definition;
-pub mod graph;
 pub mod instance;
-pub mod jwss;
 pub mod task;
-pub mod task_type;
+
+pub use kelir_schema::workflow::domain::{graph, jwss, task_type};
 
 pub use approval_time::ApprovalTime;
 pub use definition::{

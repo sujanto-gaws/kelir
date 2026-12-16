@@ -79,9 +79,6 @@ pub use domain::{
     HandlerKind, HandlerReference, HookResult, Invocation, Registration, Rejection, Source, Stage,
 };
 
-/// The before-hook a JWSS `guards` entry registers (architectures/01 §12.3).
-pub const BEFORE_WORKFLOW_TRANSITION: &str = "before_workflow_transition";
-
-/// The after-hook a JWSS `actions` entry registers, delivered from the outbox
-/// (ADR-0041).
-pub const AFTER_WORKFLOW_TRANSITION: &str = "after_workflow_transition";
+/// The hooks a JWSS `guards` and `actions` entry register (architectures/01
+/// §12.3, ADR-0041), named in `kelir-schema` beside the registration check.
+pub use kelir_schema::hook::{AFTER_WORKFLOW_TRANSITION, BEFORE_WORKFLOW_TRANSITION};

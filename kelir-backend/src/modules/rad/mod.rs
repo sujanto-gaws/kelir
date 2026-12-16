@@ -7,10 +7,11 @@
 //! the evaluator stay in Sprints 14–16.
 
 pub mod domain;
-pub mod evaluator;
 pub mod handlers;
 pub mod repository;
 pub mod service;
+
+pub use kelir_schema::rad::evaluator;
 
 /// The permissions `0014_rad.sql` seeds, as constants rather than literals.
 ///

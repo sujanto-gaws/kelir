@@ -47,58 +47,29 @@ pub struct CoreHandler {
     pub kind: HandlerKind,
 }
 
-/// Every `core:` handler this build performs, by name.
+/// Every `core:` handler body this build holds, by the name the catalogue
+/// gives it.
 ///
-/// A `match` rather than a map, for the reason
-/// `rad::domain::validation::registry_rule` gives about the same shape: adding
-/// a name without writing what it does does not compile — **and nor does adding
-/// one without saying which half of a chain it serves**, which is what the kind
-/// beside each is.
-///
-/// - `continue_always` serves both: `CONTINUE` means the same thing before a
-///   transition commits and after it has.
-/// - `set_form_field` and `reject_when` are before-only. Their results are
-///   `MODIFY` and `REJECT`, and after commit there is nothing left to modify
-///   and nothing left to refuse.
+/// **The names and kinds are `kelir-schema`'s** ([`kelir_schema::hook::handlers`]),
+/// because a registration is checked at publish against them alone; the bodies
+/// are here. `every_catalogue_name_has_a_body_and_every_body_a_name` holds the
+/// two together, so a name added on one side only fails there.
+pub const BODIES: [(&str, Handler); 3] = [
+    ("continue_always", continue_always),
+    ("set_form_field", set_form_field),
+    ("reject_when", reject_when),
+];
+
+/// The handler `handler` names and the half of a chain it serves, or `None`
+/// when this build performs no handler of that name.
 pub fn resolve(handler: &str) -> Option<CoreHandler> {
-    let (run, kind): (Handler, HandlerKind) = match handler {
-        "continue_always" => (continue_always, HandlerKind::Both),
-        "set_form_field" => (set_form_field, HandlerKind::Before),
-        "reject_when" => (reject_when, HandlerKind::Before),
-        _ => return None,
-    };
+    let kind = kelir_schema::hook::handlers::kind_of(handler)?;
+    let (_, run) = BODIES.iter().find(|(name, _)| *name == handler)?;
 
-    Some(CoreHandler { run, kind })
+    Some(CoreHandler { run: *run, kind })
 }
 
-/// The names, for a refusal that says what *is* available.
-///
-/// A refusal naming only the bad handler leaves somebody guessing; the point of
-/// a closed registry is that it can be shown.
-pub const NAMES: [&str; 3] = ["continue_always", "set_form_field", "reject_when"];
-
-/// The names as a message lists them.
-pub fn available() -> String {
-    listed(NAMES.iter().copied())
-}
-
-/// The names whose kind passes `serves`, as a message lists them — what a
-/// `HANDLER_KIND_MISMATCH` offers instead.
-pub fn available_for(serves: fn(HandlerKind) -> bool) -> String {
-    listed(
-        NAMES
-            .iter()
-            .copied()
-            .filter(|name| resolve(name).is_some_and(|handler| serves(handler.kind))),
-    )
-}
-
-fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    names
-        .map(|name| format!("`core:{name}`"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
+pub use kelir_schema::hook::handlers::{available, available_for, NAMES};
 
 /// `CONTINUE`, always.
 ///
@@ -212,6 +183,23 @@ mod tests {
 
     /// §2: an unknown `core:` handler is an ERROR, so this has to be `None`
     /// rather than a no-op that would let a typo run as a passing guard.
+    /// ADR-0053 §5: the catalogue's names and the bodies here are one set.
+    #[test]
+    fn every_catalogue_name_has_a_body_and_every_body_a_name() {
+        let bodies: Vec<&str> = BODIES.iter().map(|(name, _)| *name).collect();
+
+        for name in NAMES {
+            assert!(bodies.contains(&name), "`core:{name}` has no body");
+        }
+        for name in &bodies {
+            assert!(
+                NAMES.contains(name),
+                "`core:{name}` is not in the catalogue"
+            );
+        }
+        assert_eq!(bodies.len(), NAMES.len());
+    }
+
     #[test]
     fn a_name_the_registry_does_not_hold_does_not_resolve() {
         assert!(resolve("reserve_bugdet").is_none());

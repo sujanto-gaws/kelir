@@ -1,7 +1,7 @@
 //! Validating a stored workflow definition (FR-WF-001, [#174] AC1, AC3).
 //!
 //! Three checks, and they catch different things — the arrangement
-//! [`jfss`][crate::modules::rad::domain::jfss] uses one module over, for the
+//! [`jfss`][crate::rad::domain::jfss] uses one module over, for the
 //! same reasons and deliberately in the same shape. A reader who has understood
 //! one should recognise the other rather than have to learn it again.
 //!
@@ -89,15 +89,15 @@ use serde_json::Value;
 use super::graph::{DepartmentReference, RoleReference};
 use super::task_type;
 use crate::error::ValidationDetail;
-use crate::modules::rad::domain::engine::{
+use crate::rad::domain::engine::{
     iterator_operands, reads_computed_path, var_default, var_path, visit_paths, ITERATORS,
 };
-use crate::modules::rad::domain::jfss::{check_operators, CONDITIONAL_OPERATORS};
+use crate::rad::domain::jfss::{check_operators, CONDITIONAL_OPERATORS};
 
 /// The meta-schema, vendored into the crate.
 ///
 /// A copy of `docs/schema/jwss-meta-v1.0.0.json`, which stays canonical. It is
-/// duplicated for [`jfss`][crate::modules::rad::domain::jfss]'s reason: the
+/// duplicated for [`jfss`][crate::rad::domain::jfss]'s reason: the
 /// release image builds from the `kelir-backend` directory alone, so
 /// `include_str!` cannot reach `docs/`, and a validator that read the schema off
 /// disk at startup would make a deployment's correctness depend on a file
@@ -241,9 +241,7 @@ pub fn validate_definition(definition: &Value) -> Vec<ValidationDetail> {
     // that moment for a workflow definition, and `hook::service` owns the
     // question so that a document type's registrations and a workflow's are
     // resolved by one piece of code (#339).
-    details.extend(crate::modules::hook::service::registration_errors(
-        definition,
-    ));
+    details.extend(crate::hook::registration::registration_errors(definition));
     details.extend(structural_errors(definition));
     details
 }
@@ -1235,8 +1233,7 @@ fn array<'a>(definition: &'a Value, key: &str) -> &'a [Value] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::rad::evaluator::RuleEvaluator;
-    use crate::modules::workflow::domain::instance::{read_variable, write_variable};
+    use crate::rad::evaluator::RuleEvaluator;
 
     fn reference(path: &str, role_code: &str) -> RoleReference {
         RoleReference {
@@ -2532,54 +2529,6 @@ mod tests {
         }
     }
 
-    /// What a condition reads of variable `doc`, declared `JSON` with `source`,
-    /// through the variable's own route: evaluated, stored by `write_variable`,
-    /// parsed back by `read_variable`, and put under `variables`.
-    fn read_through_a_json_variable(source: &Value, path: &str, sentinel: bool) -> Value {
-        let evaluator = RuleEvaluator::new();
-        let value = evaluator
-            .evaluate(source, &context(sentinel))
-            .expect("the source evaluates");
-        let stored = write_variable("doc", &value, "JSON").expect("a JSON variable takes it");
-
-        let mut facts = context(sentinel);
-        facts["variables"]["doc"] = read_variable(&stored, "JSON");
-
-        evaluator
-            .evaluate(&serde_json::json!({ "==": [var(path), 7] }), &facts)
-            .expect("the condition evaluates")
-    }
-
-    /// #789: a `JSON` variable stores what its `source` answers, and `is_built`
-    /// checks only the declared key, so one holding the context would give every
-    /// condition a path no one could see. Run through the variable's own route.
-    #[test]
-    fn a_json_variable_holding_the_context_is_refused() {
-        for (source, path) in [
-            (var("document"), "variables.doc.amount"),
-            (var(""), "variables.doc.document.amount"),
-        ] {
-            assert_ne!(
-                read_through_a_json_variable(&source, path, true),
-                read_through_a_json_variable(&source, path, false),
-                "{source} does not carry the sentinel to {path}"
-            );
-
-            let details = condition_path_errors(&serde_json::json!({
-                "transitions": [{ "condition": { "==": [var(path), 7] } }],
-                "variables": [{ "key": "doc", "dataType": "JSON", "source": source }]
-            }));
-            assert_eq!(
-                refused_codes(&details),
-                [(
-                    "definition.variables.0.source".to_owned(),
-                    CONDITION_PATH_COMPUTED.to_owned()
-                )],
-                "{source}"
-            );
-        }
-    }
-
     /// Only the whole `source` of a `JSON` variable is held to it. `formData`
     /// stays accepted, and another `dataType` cannot store an object.
     #[test]
@@ -2844,38 +2793,6 @@ mod tests {
             "formData.<key>",
         ] {
             assert!(message.contains(said), "{said}: {message}");
-        }
-    }
-
-    /// AC5: each refused path, run through the evaluator over a value stored
-    /// and read back as its `dataType` is, reads null.
-    #[test]
-    fn a_path_past_a_keyless_variable_reads_null_in_the_evaluator() {
-        let evaluator = RuleEvaluator::new();
-
-        for (data_type, value) in [
-            ("STRING", serde_json::json!("abc")),
-            ("NUMBER", serde_json::json!(250)),
-            ("BOOLEAN", serde_json::json!(true)),
-            ("DATE", serde_json::json!("2026-12-10")),
-        ] {
-            let stored = write_variable("amount", &value, data_type).expect("it holds the value");
-            let mut facts = context(false);
-            facts["variables"]["amount"] = read_variable(&stored, data_type);
-
-            for path in [
-                "variables.amount.deeper",
-                "variables.amount.0",
-                "variables.amount.length",
-                "variables.amount.",
-            ] {
-                assert_eq!(
-                    evaluator.evaluate(&var(path), &facts),
-                    Ok(Value::Null),
-                    "{data_type} {path}"
-                );
-                assert!(!condition_path_errors(&over(data_type, var(path), &[])).is_empty());
-            }
         }
     }
 

@@ -13,7 +13,7 @@
 //! **Pure, and deliberately so.** A value and the scope its `key` addresses go
 //! in; a violation or nothing comes out. Nothing here touches the database, the
 //! caller's claims or the request — which is what lets
-//! [`crate::modules::rad::service::evaluation`] run inside Sprint 9's numbering
+//! [`crate::rad::service::evaluation`] run inside Sprint 9's numbering
 //! transaction ([#168](https://github.com/sujanto-gaws/kelir/issues/168))
 //! without dragging a submission row along.
 //!
