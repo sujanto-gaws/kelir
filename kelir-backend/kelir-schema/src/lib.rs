@@ -16,6 +16,7 @@
 //! The paths mirror the backend's `modules::` tree, which re-exports them, so
 //! the server and this crate name each rule the same way.
 
+pub mod document_type;
 pub mod error;
 pub mod hook;
 pub mod rad;
