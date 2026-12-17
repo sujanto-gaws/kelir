@@ -172,7 +172,7 @@ async fn a_working_list(app: &TestApp, token: &str, key: &str) -> (Uuid, Uuid) {
         }),
     )
     .await;
-    let type_id = bound_type(app, token, &key.to_uppercase(), list_id).await;
+    let type_id = bound_type(app, token, &key.replace('-', "_").to_uppercase(), list_id).await;
 
     (list_id, type_id)
 }

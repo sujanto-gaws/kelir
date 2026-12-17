@@ -962,7 +962,7 @@ describe('DocumentTypeFormDialog choosers', () => {
     expect(wrapper.find('[data-testid="document-type-unplaced-errors"]').exists()).toBe(false)
   })
 
-  // #716's verification campaign: the other two paths the dialog places, each
+  // #716's verification campaign: the other paths the dialog places, each
   // on the write that can be refused at it. Survived before these: dropping
   // either path from the placed list, its `invalid`, or its `described-by`.
   it.each([
@@ -972,7 +972,15 @@ describe('DocumentTypeFormDialog choosers', () => {
       'type-code',
       'typeCode',
       'TOO_LONG',
-      'typeCode must be at most 64 characters',
+      'typeCode must be at most 60 characters',
+    ],
+    [
+      'category',
+      'put',
+      'type-category',
+      'category',
+      'INVALID_FORMAT',
+      'category must start with a capital letter and hold only capital letters A-Z, digits and underscores',
     ],
     [
       'governed record',

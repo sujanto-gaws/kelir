@@ -22,10 +22,10 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::domain::{
-    changed_bindings, changed_reference, normalized_type_code, same_bindings, validate_create,
-    validate_update, workflows_changed, CreateDocumentTypeRequest, DocumentType, DocumentTypeQuery,
-    DocumentTypeStatus, DocumentTypeSummary, SecurityLevel, UpdateDocumentTypeRequest,
-    WorkflowBinding,
+    changed_bindings, changed_reference, check_changed_category, normalized_type_code,
+    same_bindings, validate_create, validate_update, workflows_changed, CreateDocumentTypeRequest,
+    DocumentType, DocumentTypeQuery, DocumentTypeStatus, DocumentTypeSummary, SecurityLevel,
+    UpdateDocumentTypeRequest, WorkflowBinding,
 };
 use super::repository::{self as repo, DocumentTypeFields, NewDocumentType};
 use super::{TYPE_CREATE, TYPE_DELETE, TYPE_READ, TYPE_UPDATE};
@@ -220,6 +220,10 @@ pub async fn update_type(
             return Err(workflows_changed());
         }
     }
+
+    // Only a category this write changes is held to the grammar: one stored
+    // before it was checked is sent back by every save of the dialog (#1153).
+    check_changed_category(request.category.as_ref(), held.category.as_deref())?;
 
     // A binding is checked only when it is sent, only when it names something,
     // and only when it differs from the one stored. Re-checking an unchanged

@@ -17,8 +17,12 @@ use crate::response::Pagination;
 use crate::utils::serde::present_or_absent;
 use crate::utils::text::is_blank_text;
 
-/// Longest `typeCode` §6.2 holds — `type_code VARCHAR(64)`.
-pub const MAX_TYPE_CODE_LENGTH: usize = 64;
+/// Longest `typeCode` a create accepts: DTDS's `documentTypeKey` limit
+/// ([#1153]). §6.2's column is wider, `type_code VARCHAR(64)`, and a type stored
+/// before the limit was 60 keeps its code.
+///
+/// [#1153]: https://github.com/sujanto-gaws/kelir/issues/1153
+pub const MAX_TYPE_CODE_LENGTH: usize = 60;
 /// Longest `name` §6.2 holds — `name VARCHAR(200)`.
 pub const MAX_NAME_LENGTH: usize = 200;
 /// Longest `category` and `targetEntityType` hold — `VARCHAR(64)`.
@@ -457,8 +461,9 @@ fn check_workflows(workflows: &[WorkflowBinding], details: &mut Vec<ValidationDe
 /// `PURCHASE_ORDER`, and a letter outside ASCII is left as sent: a locale's
 /// upper-casing would make the stored code depend on the server's collation
 /// and could change its length. ASCII upper-casing changes no length, so the
-/// 64-character limit [`validate_create`] checks on the trimmed input is the
-/// limit on the stored form. A type stored before the fix keeps its code as it
+/// limit [`validate_create`] checks on the trimmed input is the limit on the
+/// stored form. Such a letter is then refused by the grammar [`is_code`]
+/// checks on this value (#1153). A type stored before the fix keeps its code as it
 /// was, lower-case included; an update cannot carry `typeCode` at all
 /// ([`UpdateDocumentTypeRequest`]).
 ///
@@ -477,10 +482,20 @@ pub fn validate_create(request: &CreateDocumentTypeRequest) -> Result<(), AppErr
         true,
         &mut details,
     );
+    // One refusal per path: a blank or over-long code is already named.
+    if details.is_empty() && !is_code(&normalized_type_code(&request.type_code)) {
+        details.push(not_a_code(
+            "typeCode",
+            "typeCode must start with a letter and hold only letters A-Z, digits and underscores",
+        ));
+    }
     bounded(&request.name, "name", MAX_NAME_LENGTH, true, &mut details);
 
     if let Some(category) = &request.category {
         bounded(category, "category", MAX_CODE_LENGTH, false, &mut details);
+        if !details.iter().any(|detail| detail.path == "category") {
+            details.extend(category_refusal(category));
+        }
     }
 
     if let Some(entity) = &request.target_entity_type {
@@ -497,6 +512,53 @@ pub fn validate_create(request: &CreateDocumentTypeRequest) -> Result<(), AppErr
     check_workflows(&request.workflows, &mut details);
 
     finish(details)
+}
+
+/// DTDS's grammar for an upper-case code, `^[A-Z][A-Z0-9_]*$` ([#1153]).
+///
+/// [#1153]: https://github.com/sujanto-gaws/kelir/issues/1153
+fn is_code(value: &str) -> bool {
+    value.starts_with(|first: char| first.is_ascii_uppercase())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn not_a_code(path: &str, message: &str) -> ValidationDetail {
+    ValidationDetail::new(path, "pattern", "INVALID_FORMAT", message)
+}
+
+/// What is wrong with a `category`'s grammar. A blank one is absent, not wrong
+/// (#797). Not upper-cased first, unlike a type code: the product owner ruled
+/// that `Procurement` is refused rather than stored as something else (#1153).
+fn category_refusal(sent: &str) -> Option<ValidationDetail> {
+    let trimmed = sent.trim();
+
+    (!is_blank_text(trimmed) && !is_code(trimmed)).then(|| {
+        not_a_code(
+            "category",
+            "category must start with a capital letter and hold only capital letters A-Z, \
+             digits and underscores",
+        )
+    })
+}
+
+/// Refuses an update's `category` outside the grammar, unless it is the one
+/// stored (#1153).
+///
+/// A category stored before the grammar was checked may be any text, and the
+/// admin dialog sends the field on every save, so judging an unchanged value
+/// would refuse a rename: [`changed_reference`]'s reasoning. `stored` is read
+/// under the type row's lock, which is why this is not in [`validate_update`].
+pub fn check_changed_category(
+    sent: Option<&Option<String>>,
+    stored: Option<&str>,
+) -> Result<(), AppError> {
+    let changed = sent
+        .and_then(Option::as_deref)
+        .filter(|sent| Some(sent.trim()) != stored.map(str::trim));
+
+    finish(changed.and_then(category_refusal).into_iter().collect())
 }
 
 /// Refuses a `targetEntityType` this build cannot route a change to
@@ -625,6 +687,10 @@ mod tests {
         // changing the length or colliding with an ASCII code.
         assert_eq!(normalized_type_code("straße_ı"), "STRAßE_ı");
         assert_eq!(normalized_type_code("pö"), "Pö");
+        // Left as sent, and so refused: neither is a code (#1153).
+        for sent in ["straße_ı", "pö"] {
+            assert!(!is_code(&normalized_type_code(sent)), "{sent}");
+        }
         let longest = "t".repeat(MAX_TYPE_CODE_LENGTH);
         assert_eq!(
             normalized_type_code(&longest).chars().count(),
@@ -662,13 +728,95 @@ mod tests {
         let refused = validate_update(&update).expect_err("refused");
         assert_eq!(refused.code_at("name"), Some("REQUIRED"));
 
-        request.type_code = "\u{200B}PR".to_owned();
+        request.type_code = "PR".to_owned();
         request.name = "Name\u{200B}".to_owned();
         assert!(validate_create(&request).is_ok());
     }
 
+    /// #1153: the code is judged as it would be stored, trimmed and
+    /// upper-cased, and a refused one is named once.
     #[test]
-    fn refuses_a_type_code_longer_than_the_column() {
+    fn a_type_code_is_held_to_the_dtds_grammar() {
+        for good in ["PO", "po", " Purchase_Order ", "A1", "A_", "Z"] {
+            let mut request = create();
+            request.type_code = good.to_owned();
+            assert!(validate_create(&request).is_ok(), "{good:?}");
+        }
+
+        for bad in [
+            "purchase-requisition",
+            "PURCHASE ORDER",
+            "1PO",
+            "_PO",
+            "PÖ",
+            "\u{200B}PR",
+            "PR\u{200B}",
+            "PR\nX",
+            "PR٣",
+        ] {
+            let mut request = create();
+            request.type_code = bad.to_owned();
+            let refused = details(validate_create(&request).expect_err("refused"));
+            assert_eq!(refused.len(), 1, "{bad:?}: {refused:?}");
+            assert_eq!(refused[0].path, "typeCode", "{bad:?}");
+            assert_eq!(refused[0].code, "INVALID_FORMAT", "{bad:?}");
+        }
+    }
+
+    /// #1153: a category is judged as sent, not upper-cased first.
+    #[test]
+    fn a_category_is_held_to_the_dtds_grammar() {
+        for good in ["PROCUREMENT", " HR ", "MASTER_DATA", "A1", "", "\u{200B}"] {
+            let mut request = create();
+            request.category = Some(good.to_owned());
+            assert!(validate_create(&request).is_ok(), "{good:?}");
+        }
+
+        let long = "c".repeat(MAX_CODE_LENGTH + 1);
+        for (bad, code) in [
+            ("Procurement", "INVALID_FORMAT"),
+            ("HUMAN RESOURCES", "INVALID_FORMAT"),
+            ("1HR", "INVALID_FORMAT"),
+            ("HR\u{200B}", "INVALID_FORMAT"),
+            (long.as_str(), "TOO_LONG"),
+        ] {
+            let mut request = create();
+            request.category = Some(bad.to_owned());
+            let refused = details(validate_create(&request).expect_err("refused"));
+            assert_eq!(refused.len(), 1, "{bad:?}: {refused:?}");
+            assert_eq!(refused[0].path, "category", "{bad:?}");
+            assert_eq!(refused[0].code, code, "{bad:?}");
+        }
+    }
+
+    /// #1153: an update judges only a category that differs from the stored one.
+    #[test]
+    fn an_unchanged_category_is_not_judged() {
+        let sent = |value: &str| Some(Some(value.to_owned()));
+        let stored = Some("Human resources");
+
+        for unjudged in [
+            None,
+            Some(None),
+            sent(" Human resources "),
+            sent(" "),
+            sent("HR"),
+        ] {
+            assert!(
+                check_changed_category(unjudged.as_ref(), stored).is_ok(),
+                "{unjudged:?}"
+            );
+        }
+
+        for stored in [stored, Some("HR"), None] {
+            let refused = check_changed_category(sent("Human Resources").as_ref(), stored)
+                .expect_err("refused");
+            assert_eq!(refused.code_at("category"), Some("INVALID_FORMAT"));
+        }
+    }
+
+    #[test]
+    fn refuses_a_type_code_past_the_dtds_limit() {
         let mut request = create();
         request.type_code = "T".repeat(MAX_TYPE_CODE_LENGTH + 1);
 

@@ -144,7 +144,7 @@ async fn get_type(
     responses(
         (status = 201, description = "Created. typeCode is trimmed and upper-cased in ASCII before it is stored and returned (#873); a type stored before that may be lower-case and is returned as stored", body = DocumentType),
         (status = 409, description = "CONFLICT: a live type of the tenant already has this typeCode once both are upper-cased in ASCII, so PO is refused while po exists and the other way round (#873)"),
-        (status = 422, description = "Validation failed, or a binding names something that does not exist. A blank typeCode or name is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797)")
+        (status = 422, description = "Validation failed, or a binding names something that does not exist. A blank typeCode or name is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797). typeCode, once trimmed and upper-cased, must match ^[A-Z][A-Z0-9_]*$ and category, once trimmed, the same (INVALID_FORMAT); typeCode holds at most 60 characters and category 64 (TOO_LONG) (#1153)")
     ),
     security(("bearer" = []))
 )]
@@ -172,7 +172,9 @@ async fn create_type(
         (status = 422, description = "Validation failed, or a binding names something that does not \
             exist, or `expectedWorkflows` was sent without `workflows` (at `expectedWorkflows`, \
             code `REQUIRES_WORKFLOWS`). A blank name is REQUIRED; blank is whitespace or a code \
-            point that shows nothing, such as U+200B or U+FEFF (#797)")
+            point that shows nothing, such as U+200B or U+FEFF (#797). A category that differs \
+            from the stored one must match ^[A-Z][A-Z0-9_]*$ once trimmed (INVALID_FORMAT); the \
+            stored one sent back is accepted whatever it is (#1153)")
     ),
     security(("bearer" = []))
 )]
