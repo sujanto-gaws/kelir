@@ -7,6 +7,8 @@
 //!
 //! [#1143]: https://github.com/sujanto-gaws/kelir/issues/1143
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -278,8 +280,10 @@ pub fn validate_issue(request: &IssueApiTokenRequest, max_life_days: u32) -> Res
             "A token needs at least one permission",
         ));
     }
+    // A set, since nothing bounds the list but the body's own limit.
+    let mut seen = HashSet::new();
     for (index, code) in request.permission_codes.iter().enumerate() {
-        if request.permission_codes[..index].contains(code) {
+        if !seen.insert(code) {
             details.push(scope_detail(
                 index,
                 "uniqueItems",
@@ -447,6 +451,17 @@ mod tests {
         assert_eq!(code(Some(90)), None);
         assert_eq!(code(Some(91)).as_deref(), Some("TOO_LARGE"));
         assert_eq!(code(Some(i64::MAX)).as_deref(), Some("TOO_LARGE"));
+    }
+
+    /// Comparing each code with every one before it took about a minute here.
+    #[test]
+    fn a_very_long_scope_is_judged_in_moments() {
+        let codes: Vec<String> = (0..50_000).map(|n| format!("no:such:code-{n}")).collect();
+        let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+
+        let started = std::time::Instant::now();
+        validate_issue(&request(&codes, Some(1)), 90).expect("no rule of its own broken");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]

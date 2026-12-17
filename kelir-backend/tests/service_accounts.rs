@@ -9,7 +9,7 @@
 //!
 //! Each mutation was made alone in a copy of the backend, this file run, and
 //! the mutation reverted. **Seen red, 2026-12-17**, in Rust 1.89. The binary
-//! holds 20 tests. `;` separates mutations, each of which reddened the tests
+//! holds 21 tests. `;` separates mutations, each of which reddened the tests
 //! beside it.
 //!
 //! | Mutation | Reddened |
@@ -34,6 +34,8 @@
 //! | `PERSON` dropped from the email search of `list_users`; or `count_users` | `an_account_is_created_read_changed_and_deleted_and_each_is_audited_with_its_values` |
 //! | `PERSON` dropped from `count_live_holders`; or either tenant `userCount` | `a_service_account_is_counted_where_a_reference_is_protected_and_not_where_people_are` |
 //! | `PERSON` dropped from `holders_of_role`, `claim_deliveries`, `user_is_available`, `holds_role`, `list_for_caller` or `count_for_caller` | `a_service_account_holding_a_role_is_neither_told_of_its_tasks_nor_offered_them` |
+//! | a reset that wrote no password answered as one | `a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_password` |
+//! | `notifications` inserted whatever the recipient's kind | `a_service_account_is_not_told_what_was_decided_about_its_document` |
 //! | `PERSON` dropped from `active_delegate_of`; or the kind not read in `assignment::direct` | `a_rule_that_resolves_to_a_service_account_assigns_it_no_task` |
 //! | `PERSON` dropped from either user edge of the inbox's waiting clause | `a_task_only_a_service_account_could_decide_is_not_waiting_for_anybody` |
 //!
@@ -729,6 +731,25 @@ async fn a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_pas
         401
     );
 
+    // A link the previous release sent it after a rollback resets nothing, and
+    // no audit row says it did.
+    sqlx::query(
+        "INSERT INTO password_reset_tokens (id, tenant_id, user_id, token_hash, expires_at) \
+         VALUES (gen_random_uuid(), $1, $2, $3, now() + interval '1 hour')",
+    )
+    .bind(SYSTEM_TENANT_ID)
+    .bind(id)
+    .bind(hash_refresh_token("a-planted-link"))
+    .execute(&app.pool)
+    .await
+    .expect("plant a reset link");
+    let body = json!({ "token": "a-planted-link", "newPassword": "a-second-password" });
+    let reset = app.post("/api/v1/auth/reset-password", None, body).await;
+    assert_eq!(reset.status, 422, "{}", reset.body);
+    let resets = "SELECT count(*) FROM audit_events \
+                  WHERE object_id = $1 AND event_type = 'User.PasswordReset'";
+    assert_eq!(one::<i64>(&app, resets, id).await, 0);
+
     // Its own route to a password, with a token that is good.
     let body = json!({ "currentPassword": ADMIN_PASSWORD, "newPassword": "a-second-password" });
     must(&app, &secret, POST, CHANGE_PASSWORD, body, 403).await;
@@ -914,6 +935,42 @@ async fn a_service_account_holding_a_role_is_neither_told_of_its_tasks_nor_offer
 
     // And it has no approvals of its own to hand over.
     must(&app, &secret, POST, WINDOWS, window(human), 403).await;
+}
+
+/// The owner of a document is told what was decided about it, unless the owner
+/// is a service account, which has nobody to tell.
+#[tokio::test]
+async fn a_service_account_is_not_told_what_was_decided_about_its_document() {
+    const TOLD: &str = "SELECT count(*) FROM notifications WHERE recipient_user_id = $1";
+
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let worker = role(&app, "SA-SUBMITTER", &WORKS_TASKS).await;
+    let human = person(&app, SYSTEM_TENANT_ID, "a.decider", &[worker]).await;
+    let by_human = app.sign_in("a.decider", ADMIN_PASSWORD).await;
+    let id = account(&app, &admin, "ci.submitter", &[worker]).await;
+    let (_, secret) = token(&app, &admin, id, &WORKS_TASKS).await;
+
+    let rule = json!({ "assigneeType": "USER", "userId": human });
+    let (answer, document) = submitted(&app, &admin, "wf_decided", rule, &secret).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(one::<i64>(&app, TOLD, human).await, 1);
+
+    let query = "SELECT id FROM workflow_tasks WHERE document_id = $1";
+    let task: Uuid = one(&app, query, document).await;
+    let uri = format!("/api/v1/workflow/tasks/{task}/decision");
+    must(
+        &app,
+        &by_human,
+        POST,
+        &uri,
+        json!({ "action": "APPROVE" }),
+        OK,
+    )
+    .await;
+    let query = "SELECT status FROM documents WHERE id = $1";
+    assert_eq!(one::<String>(&app, query, document).await, "COMPLETED");
+    assert_eq!(one::<i64>(&app, TOLD, id).await, 0);
 }
 
 /// A rule naming the account, a document it owns, and a window left pointing

@@ -36,6 +36,9 @@ pub struct NewNotification<'a> {
 /// `activity::repository::insert_event` established and for the reason
 /// [`super::service::notify`] states: a notification must not outlive the
 /// action it announces, and must not be lost when that action commits.
+/// Writes one notification, unless its recipient is a service account: nobody
+/// reads its centre and its address is made up (ADR-0054 §2). Asked here, so
+/// that no caller has to ask, such as the one telling a document's owner.
 pub async fn insert<'e, E: PgExecutor<'e>>(
     executor: E,
     notification: &NewNotification<'_>,
@@ -45,7 +48,10 @@ pub async fn insert<'e, E: PgExecutor<'e>>(
         INSERT INTO notifications
             (id, tenant_id, recipient_user_id, document_id, workflow_instance_id, task_id,
              notification_type, title, body, created_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid,
+               $7::varchar, $8::varchar, $9::text, $10::uuid
+        WHERE NOT EXISTS (SELECT 1 FROM users
+                          WHERE tenant_id = $2 AND id = $3 AND kind = 'SERVICE')
         "#,
         Uuid::now_v7(),
         notification.tenant_id,
