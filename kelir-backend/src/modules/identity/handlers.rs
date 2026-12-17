@@ -419,7 +419,8 @@ async fn end_delegation(
     params(ServiceAccountQuery),
     responses(
         (status = 200, description = "The tenant's service accounts, by username. A deleted one is never listed", body = [ServiceAccount]),
-        (status = 403, description = "Missing identity:service-account:read")
+        (status = 403, description = "Missing identity:service-account:read"),
+        (status = 422, description = "A query parameter that does not parse, such as a status outside ACTIVE and INACTIVE")
     ),
     security(("bearer" = []))
 )]
@@ -524,7 +525,8 @@ async fn delete_service_account(
     responses(
         (status = 200, description = "The account's API tokens, newest first, revoked and expired ones among them, without the token itself", body = [ApiToken]),
         (status = 403, description = "Missing identity:service-account:read"),
-        (status = 404, description = "No such service account in this tenant")
+        (status = 404, description = "No such service account in this tenant"),
+        (status = 422, description = "A page or pageSize that does not parse")
     ),
     security(("bearer" = []))
 )]
