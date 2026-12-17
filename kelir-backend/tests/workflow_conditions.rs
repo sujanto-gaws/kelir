@@ -25,11 +25,12 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
+use common::definition_fixtures::{
+    branching_workflow, with_unregistered_operator, COND_APPROVER_ROLE as APPROVER_ROLE,
+};
 use common::{fixtures, TestApp};
 use serde_json::{json, Value};
 use uuid::Uuid;
-
-const APPROVER_ROLE: &str = "COND-APPROVER";
 
 fn id_of(value: &Value) -> Uuid {
     value["id"]
@@ -42,56 +43,6 @@ fn id_of(value: &Value) -> Uuid {
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-/// A workflow that branches on the amount: over the threshold goes to the
-/// director, under it completes.
-///
-/// The shape FR-WF-015 exists for, and JWSS §10's own worked example: the
-/// approval that goes to a senior approver above a threshold.
-fn branching_workflow(key: &str, threshold: i64, fallback: bool) -> Value {
-    let mut transitions = vec![json!({
-        "from": "MANAGER_APPROVAL", "to": "DIRECTOR_APPROVAL", "action": "APPROVE",
-        "allowedBy": format!("ROLE:{APPROVER_ROLE}"),
-        "condition": { ">": [{ "var": "variables.amount" }, threshold] }
-    })];
-
-    if fallback {
-        // The unconditioned edge. S7 evaluates it last whatever its document
-        // position, which is why it is written first here.
-        transitions.push(json!({
-            "from": "MANAGER_APPROVAL", "to": "COMPLETED", "action": "APPROVE",
-            "allowedBy": format!("ROLE:{APPROVER_ROLE}")
-        }));
-    }
-
-    transitions.push(json!({
-        "from": "DIRECTOR_APPROVAL", "to": "COMPLETED", "action": "APPROVE",
-        "allowedBy": format!("ROLE:{APPROVER_ROLE}")
-    }));
-
-    json!({
-        "workflowKey": key,
-        "version": "1.0.0",
-        "name": "Threshold approval",
-        "initialState": "MANAGER_APPROVAL",
-        "states": [
-            { "code": "MANAGER_APPROVAL", "name": "Manager approval",
-              "mapsToDocumentStatus": "PENDING_APPROVAL",
-              "task": { "taskDefinitionKey": "manager_approval", "taskName": "Approve the request",
-                        "assignment": { "assigneeType": "ROLE", "roleCode": APPROVER_ROLE } } },
-            { "code": "DIRECTOR_APPROVAL", "name": "Director approval",
-              "mapsToDocumentStatus": "PENDING_APPROVAL",
-              "task": { "taskDefinitionKey": "director_approval", "taskName": "Approve the request",
-                        "assignment": { "assigneeType": "ROLE", "roleCode": APPROVER_ROLE } } },
-            { "code": "COMPLETED", "name": "Completed", "mapsToDocumentStatus": "COMPLETED",
-              "isFinal": true }
-        ],
-        "transitions": transitions,
-        "variables": [
-            { "key": "amount", "dataType": "NUMBER", "source": { "var": "formData.amount" } }
-        ]
-    })
-}
 
 async fn create_definition(app: &TestApp, token: &str, definition: Value) -> common::TestResponse {
     let key = definition["workflowKey"]
@@ -387,10 +338,9 @@ async fn an_operator_outside_the_registry_is_refused_before_it_is_stored() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = branching_workflow("wf_cond_operator", 10, true);
     // `cat` is real in `datalogic-rs` and absent from the registry, which is
     // exactly the gap the bound exists to close.
-    definition["transitions"][0]["condition"] = json!({ "cat": ["a", "b"] });
+    let definition = with_unregistered_operator(branching_workflow("wf_cond_operator", 10, true));
 
     let refused = create_definition(&app, &token, definition).await;
 

@@ -23,8 +23,11 @@
 //! crate, and a unit test that reaches out of `src/` is a unit test lying about
 //! what it is.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
+use common::definition_fixtures::unapproved_form;
 use kelir_backend::modules::rad::domain::jfss::validate_definition;
 use serde_json::Value;
 
@@ -115,21 +118,8 @@ fn every_frontend_jfss_fixture_is_a_definition_this_backend_would_store() {
 /// standard §2.9 calls a test reporting on nothing.
 #[test]
 fn the_validator_this_test_relies_on_refuses_a_definition_it_should() {
-    let unapproved = serde_json::json!({
-        "formId": "not-storable",
-        "version": "2.0.1",
-        "components": [{
-            "id": "t",
-            "role": "data",
-            "type": "number",
-            "key": "t",
-            "label": "T",
-            // `pow` is an operator the engine supports and the Calculation Rule
-            // Registry does not approve, which is the distinction §2.1 draws.
-            "calculate": {"pow": [{"var": "a"}, 2]},
-            "validation": {"type": "number"}
-        }]
-    });
+    // `pow`: an operator the engine supports and the registry does not approve.
+    let unapproved = unapproved_form();
 
     assert!(
         !validate_definition(&unapproved).is_empty(),
