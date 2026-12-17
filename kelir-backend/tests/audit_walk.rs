@@ -222,7 +222,7 @@ const EXEMPT: [(&str, &str, &str); 4] = [
 
 /// **Every mutating operation that writes an audit row.** [`setup`] holds each
 /// one's cell, and a name here with no cell there fails the walk.
-const CELLS: [&str; 78] = [
+const CELLS: [&str; 79] = [
     // Authentication.
     "POST /api/v1/auth/login",
     "POST /api/v1/auth/logout",
@@ -291,6 +291,7 @@ const CELLS: [&str; 78] = [
     "PUT /api/v1/rad/forms/{id}",
     "DELETE /api/v1/rad/forms/{id}",
     "POST /api/v1/rad/forms/{id}/publish",
+    "POST /api/v1/rad/forms/{id}/deprecate",
     "POST /api/v1/rad/forms/{id}/revisions",
     "POST /api/v1/rad/forms/{id}/submissions",
     "POST /api/v1/rad/lists",
@@ -2189,6 +2190,17 @@ async fn setup(walk: &mut Walk, name: &str) -> Option<Cell> {
                 format!("/api/v1/rad/forms/{form}/publish"),
                 Body::Empty,
                 "RadForm.Published",
+                "RAD_FORM",
+                Known(form),
+            )
+        }
+        "POST /api/v1/rad/forms/{id}/deprecate" => {
+            let form = walk.form(true).await;
+            cell(
+                walk.admin(),
+                format!("/api/v1/rad/forms/{form}/deprecate"),
+                Body::Empty,
+                "RadForm.Deprecated",
                 "RAD_FORM",
                 Known(form),
             )

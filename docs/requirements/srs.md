@@ -1,6 +1,6 @@
 # Kelir Software Requirements Specification
 
-**Status:** Draft · **Last updated:** 2026-12-14
+**Status:** Draft · **Last updated:** 2026-12-16
 
 The companion Solution Blueprint formerly bundled in this file now lives in the System Design Document: `docs/design/01. System Design Document.md`.
 
@@ -356,7 +356,7 @@ Note: supplier, customer, and employee master data follow the OFBiz-style Party 
 
 Note: FR-RAD-013 was added in v0.10 (decision **D-109**). FR-RAD-002 is met by the definition, its API and the JFSS; this requirement is authoring one from the browser, which the flat builder of Sprint 15 did only for a list of fields with its expressions as raw JSON. **Nested containers** are panel, fieldset, columns and tabs, placed on a drag-and-drop canvas from a palette that offers only the types the renderer draws (**D-86**). **Visually built expressions** cover comparisons, `and`, `or` and `not`, arithmetic and `var`; an expression the builder cannot represent opens as raw JSON, marked advanced, and is never rewritten (**D-110**). The same expression builder edits workflow conditions under FR-WF-018 (**D-95**), and the pair comes before the hardening sprints (**D-98**), with the explicit retirement of a workflow revision (**D-101**). §10's *Drag-and-drop form builder with advanced logic* is struck in v0.10, and its note says what is built instead.
 
-Note: FR-RAD-014 was added in v0.11 (decision **D-164**, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), Kelir Studio's prerequisite K3). FR-RAD-002 is met by a form definition's create, revise and publish; no requirement named retiring a published revision, which a workflow definition has had since **D-101** and **D-108**. **Deprecating is explicit**, as publishing a workflow revision does not retire the one before it (§4.8), and a deprecated revision stays readable and listed, and can be revised into a new draft. **What deprecation refuses beyond that is not fixed here.** A submission against a revision that is not published, and binding one to a document type, are refused already; whether a new document of a type bound to a deprecated form is refused is open with the product owner, and this requirement takes no answer to it.
+Note: FR-RAD-014 was added in v0.11 (decision **D-164**, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), Kelir Studio's prerequisite K3). FR-RAD-002 is met by a form definition's create, revise and publish; no requirement named retiring a published revision, which a workflow definition has had since **D-101** and **D-108**. **Deprecating is explicit**, as publishing a workflow revision does not retire the one before it (§4.8), and a deprecated revision stays readable and listed, and can be revised into a new draft. **What deprecation refuses beyond that is not fixed here.** A submission against a revision that is not published, and binding one to a document type, are refused already; ~~whether a new document of a type bound to a deprecated form is refused is open with the product owner, and this requirement takes no answer to it.~~ a new document of a type bound to a deprecated form is refused too, with 422 `NOT_PUBLISHED` at `documentTypeId` — the product owner's ruling of 2026-12-16 (restated 2026-12-16, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
 
 ---
 

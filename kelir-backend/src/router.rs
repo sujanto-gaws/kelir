@@ -84,6 +84,7 @@ use crate::state::AppState;
         rad::handlers::create_form,
         rad::handlers::update_form,
         rad::handlers::publish_form,
+        rad::handlers::deprecate_form,
         rad::handlers::create_revision,
         rad::handlers::submit_form,
         rad::handlers::delete_form,

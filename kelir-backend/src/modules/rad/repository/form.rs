@@ -318,6 +318,37 @@ pub async fn publish<'e, E: PgExecutor<'e>>(
     .map(|result| result.rows_affected())
 }
 
+/// Deprecates a published revision, conditionally on it still being one
+/// ([#1139], FR-RAD-014).
+///
+/// `status` alone moves: `published_at` and `published_by` keep saying who
+/// fixed the revision and when (`0054`), and the definition every pinned
+/// document reads is not touched. `deprecate_form` holds the row
+/// ([`lock_for_publish`]) and has read it `PUBLISHED`, so `AND status =
+/// 'PUBLISHED'` is the second line, [`publish`]'s reasoning.
+///
+/// [#1139]: https://github.com/sujanto-gaws/kelir/issues/1139
+pub async fn deprecate<'e, E: PgExecutor<'e>>(
+    executor: E,
+    tenant_id: Uuid,
+    id: Uuid,
+    actor: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query!(
+        r#"
+        UPDATE rad_forms
+        SET status = 'DEPRECATED', updated_by = $3, updated_at = now()
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'PUBLISHED'
+        "#,
+        tenant_id,
+        id,
+        actor,
+    )
+    .execute(executor)
+    .await
+    .map(|result| result.rows_affected())
+}
+
 /// Retires a revision by soft delete.
 pub async fn soft_delete<'e, E: PgExecutor<'e>>(
     executor: E,

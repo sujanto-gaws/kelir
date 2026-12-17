@@ -6,6 +6,26 @@
 //! later, with nothing recording that it moved. Editing a published form
 //! therefore creates the *next* revision as a draft, which is why
 //! [`create_revision`] exists beside [`update_form`] rather than inside it.
+//!
+//! # Deprecating stops new documents and nothing else
+//!
+//! FR-RAD-014 ([#1139]). [`deprecate_form`] moves a `PUBLISHED` revision to
+//! `DEPRECATED`, and that one column is the whole of the write; the stamp of its
+//! publication stays (`0054`). What follows is read elsewhere:
+//!
+//! * **A document already pinned to it carries on**: `document::service::form`
+//!   reads a pinned definition without asking its status.
+//! * **A new document of a type bound to it is refused** as `NOT_PUBLISHED`
+//!   (422) by `document::service::form::refuse_unpublished`, until the type is
+//!   bound to a published revision (the product owner's ruling, 2026-12-16).
+//! * **A submission against it** is refused by `submission::submit_form`, and
+//!   **binding it to a type** by `document_type::service::check_bindings`, as
+//!   for any revision that is not published.
+//!
+//! It is not reversible. A deprecated revision stays listed and readable, and
+//! [`create_revision`] from it makes the next draft.
+//!
+//! [#1139]: https://github.com/sujanto-gaws/kelir/issues/1139
 
 use serde_json::{json, Value};
 use sqlx::PgExecutor;
@@ -16,7 +36,9 @@ use super::super::domain::{
     FormStatus, FormSummary, UpdateFormRequest,
 };
 use super::super::repository::form::{self as repo, FormFields, NewForm};
-use super::super::{FORM_CREATE, FORM_DELETE, FORM_PUBLISH, FORM_READ, FORM_UPDATE};
+use super::super::{
+    FORM_CREATE, FORM_DELETE, FORM_DEPRECATE, FORM_PUBLISH, FORM_READ, FORM_UPDATE,
+};
 use crate::error::{AppError, ValidationDetail};
 use crate::middleware::auth::Authenticated;
 use crate::modules::audit::{self, domain::ObjectType, AuditEntry, ChangeSet};
@@ -349,6 +371,89 @@ pub async fn publish_form(
                 "status": after.status,
                 "publishedAt": after.published_at,
                 "publishedBy": after.published_by,
+            })),
+        },
+    )
+    .await;
+
+    Ok(after)
+}
+
+/// Deprecates a published revision, so new documents stop being created
+/// against it (FR-RAD-014, [#1139]). The module documentation says what follows.
+///
+/// **The row is held `FOR UPDATE` before it is read**, as [`publish_form`]
+/// holds it, so the status checked is the status changed: a deprecate sent while
+/// a publish of the same draft is in flight waits for it and deprecates what it
+/// published, and a second deprecate waits for the first and is refused.
+///
+/// [#1139]: https://github.com/sujanto-gaws/kelir/issues/1139
+pub async fn deprecate_form(
+    state: &AppState,
+    caller: &Authenticated,
+    id: Uuid,
+) -> Result<Form, AppError> {
+    caller.require(FORM_DEPRECATE)?;
+
+    let tenant_id = caller.tenant_id();
+    let actor = Some(caller.user_id());
+
+    let mut transaction = state.pool.begin().await?;
+
+    if !repo::lock_for_publish(&mut transaction, tenant_id, id).await? {
+        return Err(AppError::not_found("Form definition"));
+    }
+
+    let before = repo::find_form(&mut *transaction, tenant_id, id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Form definition"))?;
+
+    match before.status {
+        FormStatus::Published => {}
+        FormStatus::Draft => {
+            return Err(AppError::conflict(format!(
+                "revision {} of `{}` is a draft, and only a published revision can be \
+                 deprecated; no document pins a draft, so delete it instead",
+                before.revision, before.form_key
+            )))
+        }
+        FormStatus::Deprecated => {
+            return Err(AppError::conflict(format!(
+                "revision {} of `{}` is already deprecated",
+                before.revision, before.form_key
+            )))
+        }
+    }
+
+    if repo::deprecate(&mut *transaction, tenant_id, id, actor).await? == 0 {
+        // Not reached while the row is held and was read `PUBLISHED`; kept for
+        // `publish_form`'s reason.
+        return Err(AppError::conflict(format!(
+            "revision {} of `{}` was deprecated by another request",
+            before.revision, before.form_key
+        )));
+    }
+
+    let after = load(&mut *transaction, tenant_id, id).await?;
+
+    transaction.commit().await?;
+
+    audit::record_or_warn(
+        &state.pool,
+        AuditEntry {
+            tenant_id,
+            event_type: "RadForm.Deprecated",
+            action: "UPDATE",
+            object_type: ObjectType::RadForm,
+            object_id: id,
+            actor_user_id: actor,
+            ip_address: caller.ip_address(),
+            reason: None,
+            old_value: Some(json!({ "status": before.status })),
+            new_value: Some(json!({
+                "status": after.status,
+                "formKey": after.form_key,
+                "revision": after.revision,
             })),
         },
     )
