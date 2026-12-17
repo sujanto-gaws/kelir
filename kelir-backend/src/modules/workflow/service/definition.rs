@@ -94,6 +94,16 @@
 //! **This says what the paths lock. It is not a complete lock order**
 //! (ADR-0042 §2).
 //!
+//! # A dry run is the save, rolled back
+//!
+//! FR-API-009 ([#1140]). Under `?dryRun=true` a create, an edit and a new
+//! revision run as for real, then `checked` runs `publish_refusals`, the list
+//! [`publish_definition`] refuses on, in the same transaction and rolls it
+//! back, before the commit and the audit record. Its locks are the save's row,
+//! then the roles, then the departments: a publish's order, held only until the
+//! rollback.
+//!
+//! [#1140]: https://github.com/sujanto-gaws/kelir/issues/1140
 //! [#174]: https://github.com/sujanto-gaws/kelir/issues/174
 //! [#572]: https://github.com/sujanto-gaws/kelir/issues/572
 //! [#573]: https://github.com/sujanto-gaws/kelir/issues/573
@@ -121,9 +131,10 @@ use super::super::{
     DEFINITION_READ, DEFINITION_UPDATE,
 };
 use crate::error::{AppError, ValidationDetail};
+use crate::extract::DryRun;
 use crate::middleware::auth::Authenticated;
 use crate::modules::audit::{self, domain::ObjectType, AuditEntry, ChangeSet};
-use crate::response::PageMeta;
+use crate::response::{DryRunReport, PageMeta, Written};
 use crate::state::AppState;
 use crate::utils::search::search_term;
 use crate::utils::text::non_blank;
@@ -171,7 +182,8 @@ pub async fn create_definition(
     state: &AppState,
     caller: &Authenticated,
     request: CreateWorkflowRequest,
-) -> Result<WorkflowDefinition, AppError> {
+    dry_run: DryRun,
+) -> Result<Written<WorkflowDefinition>, AppError> {
     caller.require(DEFINITION_CREATE)?;
     validate_create(&request)?;
 
@@ -221,6 +233,10 @@ pub async fn create_definition(
     // commit, so a fault on the read stores nothing (#1061).
     let created = load(&mut *transaction, tenant_id, id).await?;
 
+    if dry_run.0 {
+        return checked(transaction, tenant_id, &created).await;
+    }
+
     transaction.commit().await?;
 
     audit::record_or_warn(
@@ -251,7 +267,7 @@ pub async fn create_definition(
     )
     .await;
 
-    Ok(created)
+    Ok(Written::Stored(created))
 }
 
 pub async fn update_definition(
@@ -259,7 +275,8 @@ pub async fn update_definition(
     caller: &Authenticated,
     id: Uuid,
     request: UpdateWorkflowRequest,
-) -> Result<WorkflowDefinition, AppError> {
+    dry_run: DryRun,
+) -> Result<Written<WorkflowDefinition>, AppError> {
     caller.require(DEFINITION_UPDATE)?;
     validate_update(&request)?;
 
@@ -311,6 +328,10 @@ pub async fn update_definition(
 
     let after = load(&mut *transaction, tenant_id, id).await?;
 
+    if dry_run.0 {
+        return checked(transaction, tenant_id, &after).await;
+    }
+
     transaction.commit().await?;
 
     let mut changes = ChangeSet::new();
@@ -342,7 +363,7 @@ pub async fn update_definition(
     )
     .await;
 
-    Ok(after)
+    Ok(Written::Stored(after))
 }
 
 /// Publishes a draft revision, fixing it for every instance that starts against
@@ -391,93 +412,13 @@ pub async fn publish_definition(
         )));
     }
 
-    // **The conformance check** (JWSS §1.3 clause 2, §8). The save path has
-    // already run these rules, so this fires only for a row that reached the
-    // database another way — and the publish is the last gate before instances
-    // start executing it. See the module documentation for the test that
-    // reaches it.
-    let problems = jwss::validate_definition(&before.definition);
-
-    if !problems.is_empty() {
-        return Err(AppError::validation(problems));
-    }
-
-    let graph = Graph::parse(&before.definition, before.version);
-
-    // **A `ROLE` rule takes no `departmentScope`** (**D-114** A, #613; JWSS
-    // §5.3). The engine resolves a `ROLE` rule tenant-wide and never reads the
-    // scope, so a definition saying one department would offer its tasks to the
-    // whole tenant. At publish and not at save, as D-111's check is: a draft
-    // stays open, and a revision cloned with the scope is told when it matters.
-    // Pure, read from the locked copy, and run before the roles are taken; its
-    // details lead the same 422 as D-111's, so an author learns both at once.
-    let mut refused = jwss::role_scope_errors(&before.definition);
-
-    // **Every path a condition or a variable `source` reads is one the engine
-    // builds** (**D-115** B, #706; JWSS §6.1, §6.4). An unbuilt path reads as
-    // null and the condition takes another branch without a word, so it is
-    // refused here, where the author is. At publish and not at save, as the
-    // scope check above is, and a revision already published is not
-    // re-checked: it keeps the fallback it was published with. A path worked
-    // out as the condition runs cannot be checked, so it is refused here too
-    // (#789, JWSS R-18). Pure, so it runs before the roles are taken, and its
-    // details sit between the scope details and D-111's.
-    refused.extend(jwss::condition_path_errors(&before.definition));
-
-    // **Every role it names is live, and stays live until this commits**
-    // (**D-111**, #572; JWSS §5.3). At publish and not at save: liveness is a
-    // fact about the tenant, not the document (ADR-0019), and a check at save
-    // would be stale by the publish anyway. Read before the publish is written,
-    // so a refusal writes nothing. `repo::lock_live_roles` says why its lock
-    // holds against `identity::service::delete_role`.
-    let references = graph::role_references(&before.definition);
-
-    if !references.is_empty() {
-        let codes: BTreeSet<String> = references
-            .iter()
-            .map(|reference| reference.role_code.clone())
-            .collect();
-        let codes: Vec<String> = codes.into_iter().collect();
-
-        let live: BTreeSet<String> = repo::lock_live_roles(&mut transaction, tenant_id, &codes)
-            .await?
-            .into_iter()
-            .collect();
-
-        refused.extend(jwss::dead_role_errors(&references, &live));
-    }
-
-    // **Every department code it names is live, and stays live until this
-    // commits** (**D-142**, #764; JWSS §5.3). D-111 for the literal
-    // `departmentScope` on a `DEPARTMENT_ROLE` rule: a code naming no live
-    // department would refuse every task and decision scoped to it as
-    // `ASSIGNMENT_UNRESOLVED`. The reserved words, a `ROLE` rule's scope and an
-    // escalation are not codes (`graph::department_references`). Taken after
-    // the roles, so the lock order is the definition row, its roles, then its
-    // departments, and before any write, so a refusal writes nothing; its
-    // details follow D-111's. `repo::lock_live_departments` says why its lock
-    // holds against `organization::department_service::delete_department`.
-    let departments = graph::department_references(&before.definition);
-
-    if !departments.is_empty() {
-        let codes: BTreeSet<String> = departments
-            .iter()
-            .map(|reference| reference.department_code.clone())
-            .collect();
-        let codes: Vec<String> = codes.into_iter().collect();
-
-        let live: BTreeSet<String> =
-            repo::lock_live_departments(&mut transaction, tenant_id, &codes)
-                .await?
-                .into_iter()
-                .collect();
-
-        refused.extend(jwss::dead_department_errors(&departments, &live));
-    }
+    let refused = publish_refusals(&mut transaction, tenant_id, &before.definition).await?;
 
     if !refused.is_empty() {
         return Err(AppError::validation(refused));
     }
+
+    let graph = Graph::parse(&before.definition, before.version);
 
     if repo::publish(&mut *transaction, tenant_id, id, actor).await? == 0 {
         // Not reached while the row is locked above and was a draft; kept so
@@ -525,6 +466,115 @@ pub async fn publish_definition(
     .await;
 
     Ok(after)
+}
+
+/// What [`publish_definition`] would refuse `definition` for with a 422: its
+/// details, in order, or none. Run in the publish's transaction, after the
+/// row's lock; a dry run of a save runs it in the save's, before the rollback
+/// (#1140), so both answer the same list.
+async fn publish_refusals(
+    transaction: &mut sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    definition: &Value,
+) -> Result<Vec<ValidationDetail>, AppError> {
+    // **The conformance check** (JWSS §1.3 clause 2, §8). The save path has
+    // already run these rules, so this fires only for a row that reached the
+    // database another way — and the publish is the last gate before instances
+    // start executing it. See the module documentation for the test that
+    // reaches it.
+    let problems = jwss::validate_definition(definition);
+
+    if !problems.is_empty() {
+        return Ok(problems);
+    }
+
+    // **A `ROLE` rule takes no `departmentScope`** (**D-114** A, #613; JWSS
+    // §5.3). The engine resolves a `ROLE` rule tenant-wide and never reads the
+    // scope, so a definition saying one department would offer its tasks to the
+    // whole tenant. At publish and not at save, as D-111's check is: a draft
+    // stays open, and a revision cloned with the scope is told when it matters.
+    // Pure, read from the locked copy, and run before the roles are taken; its
+    // details lead the same 422 as D-111's, so an author learns both at once.
+    let mut refused = jwss::role_scope_errors(definition);
+
+    // **Every path a condition or a variable `source` reads is one the engine
+    // builds** (**D-115** B, #706; JWSS §6.1, §6.4). An unbuilt path reads as
+    // null and the condition takes another branch without a word, so it is
+    // refused here, where the author is. At publish and not at save, as the
+    // scope check above is, and a revision already published is not
+    // re-checked: it keeps the fallback it was published with. A path worked
+    // out as the condition runs cannot be checked, so it is refused here too
+    // (#789, JWSS R-18). Pure, so it runs before the roles are taken, and its
+    // details sit between the scope details and D-111's.
+    refused.extend(jwss::condition_path_errors(definition));
+
+    // **Every role it names is live, and stays live until this commits**
+    // (**D-111**, #572; JWSS §5.3). At publish and not at save: liveness is a
+    // fact about the tenant, not the document (ADR-0019), and a check at save
+    // would be stale by the publish anyway. Read before the publish is written,
+    // so a refusal writes nothing. `repo::lock_live_roles` says why its lock
+    // holds against `identity::service::delete_role`.
+    let references = graph::role_references(definition);
+
+    if !references.is_empty() {
+        let codes: BTreeSet<String> = references
+            .iter()
+            .map(|reference| reference.role_code.clone())
+            .collect();
+        let codes: Vec<String> = codes.into_iter().collect();
+
+        let live: BTreeSet<String> = repo::lock_live_roles(transaction, tenant_id, &codes)
+            .await?
+            .into_iter()
+            .collect();
+
+        refused.extend(jwss::dead_role_errors(&references, &live));
+    }
+
+    // **Every department code it names is live, and stays live until this
+    // commits** (**D-142**, #764; JWSS §5.3). D-111 for the literal
+    // `departmentScope` on a `DEPARTMENT_ROLE` rule: a code naming no live
+    // department would refuse every task and decision scoped to it as
+    // `ASSIGNMENT_UNRESOLVED`. The reserved words, a `ROLE` rule's scope and an
+    // escalation are not codes (`graph::department_references`). Taken after
+    // the roles, so the lock order is the definition row, its roles, then its
+    // departments, and before any write, so a refusal writes nothing; its
+    // details follow D-111's. `repo::lock_live_departments` says why its lock
+    // holds against `organization::department_service::delete_department`.
+    let departments = graph::department_references(definition);
+
+    if !departments.is_empty() {
+        let codes: BTreeSet<String> = departments
+            .iter()
+            .map(|reference| reference.department_code.clone())
+            .collect();
+        let codes: Vec<String> = codes.into_iter().collect();
+
+        let live: BTreeSet<String> = repo::lock_live_departments(transaction, tenant_id, &codes)
+            .await?
+            .into_iter()
+            .collect();
+
+        refused.extend(jwss::dead_department_errors(&departments, &live));
+    }
+
+    Ok(refused)
+}
+
+/// Ends a dry run (FR-API-009, #1140): the save has run whole, every check and
+/// statement of it, and the revision as saved is checked as a publish would
+/// check it, its roles and departments read in the same transaction, which is
+/// then rolled back. Nothing is audited, because nothing happened.
+async fn checked(
+    mut transaction: sqlx::PgTransaction<'_>,
+    tenant_id: Uuid,
+    saved: &WorkflowDefinition,
+) -> Result<Written<WorkflowDefinition>, AppError> {
+    let refused = publish_refusals(&mut transaction, tenant_id, &saved.definition).await?;
+
+    transaction.rollback().await?;
+
+    Ok(Written::DryRun(DryRunReport::new(refused)))
 }
 
 /// Deprecates a published revision, so new documents stop routing to it
@@ -625,7 +675,8 @@ pub async fn create_revision(
     caller: &Authenticated,
     id: Uuid,
     request: UpdateWorkflowRequest,
-) -> Result<WorkflowDefinition, AppError> {
+    dry_run: DryRun,
+) -> Result<Written<WorkflowDefinition>, AppError> {
     // The permission to create a workflow, not to update one: this makes a new
     // row.
     caller.require(DEFINITION_CREATE)?;
@@ -681,6 +732,10 @@ pub async fn create_revision(
 
     let created = load(&mut *transaction, tenant_id, new_id).await?;
 
+    if dry_run.0 {
+        return checked(transaction, tenant_id, &created).await;
+    }
+
     transaction.commit().await?;
 
     audit::record_or_warn(
@@ -705,7 +760,7 @@ pub async fn create_revision(
     )
     .await;
 
-    Ok(created)
+    Ok(Written::Stored(created))
 }
 
 /// Soft-deletes a revision no approval runs on ([#712]).

@@ -63,6 +63,23 @@ a major version (release process §1).
 
 ### Added
 
+- **A form or workflow definition write can be checked without storing it**
+  ([#1140](https://github.com/sujanto-gaws/kelir/issues/1140), K5,
+  FR-API-009). `?dryRun=true` on `POST /api/v1/rad/forms`,
+  `PUT /api/v1/rad/forms/{id}`, `POST /api/v1/rad/forms/{id}/revisions` and
+  the same three under `/api/v1/workflow/definitions` runs the write's own
+  save path in a transaction that is rolled back. A save the write would
+  refuse answers the write's own refusal, status and `error.details` alike.
+  A save it would make answers 200 `{valid: true, publishable,
+  publishDetails}`: `publishDetails` is what the publish route's 422 would
+  carry for the revision as saved, empty when `publishable` is true (the
+  product owner's ruling, 2026-12-17). It needs the write's permission, and
+  another tenant's id is 404. Nothing is stored, audited, projected or
+  numbered, and the revision counter does not move. `dryRun` absent or
+  `false` is the write as before; any other value is 422 `INVALID_TYPE` at
+  `dryRun`. The flag and the `DryRunReport` answer are in the OpenAPI
+  document on all six operations.
+
 - **A published form revision can be deprecated**
   ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139), K3,
   FR-RAD-014). `POST /api/v1/rad/forms/{id}/deprecate` moves a `PUBLISHED`

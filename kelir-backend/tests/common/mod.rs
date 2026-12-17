@@ -49,6 +49,7 @@
 )]
 
 pub mod audit_chain;
+pub mod definition_fixtures;
 pub mod fixtures;
 pub mod gate;
 pub mod operations;

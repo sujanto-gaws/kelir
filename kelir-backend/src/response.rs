@@ -17,6 +17,9 @@
     reason = "envelope and pagination helpers are consumed by the module routers from Phase 2"
 )]
 
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -105,6 +108,53 @@ impl ErrorEnvelope {
                 details,
             },
         }
+    }
+}
+
+/// What a definition write answers under `?dryRun=true` when the save would
+/// succeed (FR-API-009, #1140). Never the would-be resource: its id is unreal.
+///
+/// `valid` is always `true`: a save that would be refused answers the write's
+/// own refusal instead. `publishDetails` is what the publish route's 422 would
+/// carry in `error.details` for the definition as saved, in the same order,
+/// and is empty when `publishable` is true (the product owner's ruling,
+/// 2026-12-17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunReport {
+    pub valid: bool,
+    pub publishable: bool,
+    pub publish_details: Vec<ValidationDetail>,
+}
+
+impl DryRunReport {
+    pub fn new(publish_details: Vec<ValidationDetail>) -> Self {
+        Self {
+            valid: true,
+            publishable: publish_details.is_empty(),
+            publish_details,
+        }
+    }
+}
+
+/// A write's result: what it stored, or, under `?dryRun=true`, the report of a
+/// save that was rolled back. Untagged, so either reads as itself on the wire.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum Written<T> {
+    Stored(T),
+    DryRun(DryRunReport),
+}
+
+impl<T: Serialize> Written<T> {
+    /// `stored` when it stored, 200 when it checked: nothing was created.
+    pub fn respond(self, stored: StatusCode) -> Response {
+        let status = match self {
+            Self::Stored(_) => stored,
+            Self::DryRun(_) => StatusCode::OK,
+        };
+
+        (status, Json(ItemEnvelope::new(self))).into_response()
     }
 }
 

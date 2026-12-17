@@ -35,6 +35,7 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use uuid::Uuid;
@@ -50,9 +51,9 @@ use super::service::{
     definition as definition_service, instance as instance_service, task as task_service,
 };
 use crate::error::AppError;
-use crate::extract::{JsonBody, PathParam, QueryParams};
+use crate::extract::{DryRun, DryRunQuery, JsonBody, PathParam, QueryParams};
 use crate::middleware::auth::Authenticated;
-use crate::response::{ItemEnvelope, ListEnvelope};
+use crate::response::{DryRunReport, ItemEnvelope, ListEnvelope, Written};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -117,8 +118,10 @@ async fn get_definition(
 
 #[utoipa::path(
     post, path = "/api/v1/workflow/definitions", tag = "workflow",
+    params(DryRunQuery),
     request_body = CreateWorkflowRequest,
     responses(
+        (status = 200, description = "dryRun=true, and the save would succeed: nothing is stored, and the answer says whether a publish of it would be refused, and why", body = DryRunReport),
         (status = 201, description = "Created as revision 1, in DRAFT", body = WorkflowDefinition),
         (status = 403, description = "Missing workflow:definition:create"),
         (status = 409, description = "That workflow key already has revisions"),
@@ -129,18 +132,20 @@ async fn get_definition(
 async fn create_definition(
     State(state): State<AppState>,
     caller: Authenticated,
+    dry_run: DryRun,
     JsonBody(request): JsonBody<CreateWorkflowRequest>,
-) -> Result<(StatusCode, Json<ItemEnvelope<WorkflowDefinition>>), AppError> {
-    let definition = definition_service::create_definition(&state, &caller, request).await?;
+) -> Result<Response, AppError> {
+    let written = definition_service::create_definition(&state, &caller, request, dry_run).await?;
 
-    Ok((StatusCode::CREATED, Json(ItemEnvelope::new(definition))))
+    Ok(written.respond(StatusCode::CREATED))
 }
 
 #[utoipa::path(
     put, path = "/api/v1/workflow/definitions/{id}", tag = "workflow",
+    params(DryRunQuery),
     request_body = UpdateWorkflowRequest,
     responses(
-        (status = 200, description = "Updated", body = WorkflowDefinition),
+        (status = 200, description = "Updated; or, under dryRun=true, nothing is stored and the body is a DryRunReport saying whether a publish of it would be refused, and why", body = Written<WorkflowDefinition>),
         (status = 404, description = "No such definition"),
         (status = 422, description = "The revision is published, or the definition is invalid. A name sent blank is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797). A description sent blank is stored as the empty string")
     ),
@@ -150,11 +155,13 @@ async fn update_definition(
     State(state): State<AppState>,
     caller: Authenticated,
     PathParam(id): PathParam<Uuid>,
+    dry_run: DryRun,
     JsonBody(request): JsonBody<UpdateWorkflowRequest>,
-) -> Result<Json<ItemEnvelope<WorkflowDefinition>>, AppError> {
-    Ok(Json(ItemEnvelope::new(
-        definition_service::update_definition(&state, &caller, id, request).await?,
-    )))
+) -> Result<Response, AppError> {
+    let written =
+        definition_service::update_definition(&state, &caller, id, request, dry_run).await?;
+
+    Ok(written.respond(StatusCode::OK))
 }
 
 #[utoipa::path(
@@ -215,8 +222,10 @@ async fn deprecate_definition(
 
 #[utoipa::path(
     post, path = "/api/v1/workflow/definitions/{id}/revisions", tag = "workflow",
+    params(DryRunQuery),
     request_body = UpdateWorkflowRequest,
     responses(
+        (status = 200, description = "dryRun=true, and the save would succeed: nothing is stored, and the answer says whether a publish of it would be refused, and why", body = DryRunReport),
         (status = 201, description = "The next revision, as a draft", body = WorkflowDefinition),
         (status = 403, description = "Missing workflow:definition:create"),
         (status = 404, description = "No such definition"),
@@ -228,11 +237,13 @@ async fn create_revision(
     State(state): State<AppState>,
     caller: Authenticated,
     PathParam(id): PathParam<Uuid>,
+    dry_run: DryRun,
     JsonBody(request): JsonBody<UpdateWorkflowRequest>,
-) -> Result<(StatusCode, Json<ItemEnvelope<WorkflowDefinition>>), AppError> {
-    let created = definition_service::create_revision(&state, &caller, id, request).await?;
+) -> Result<Response, AppError> {
+    let written =
+        definition_service::create_revision(&state, &caller, id, request, dry_run).await?;
 
-    Ok((StatusCode::CREATED, Json(ItemEnvelope::new(created))))
+    Ok(written.respond(StatusCode::CREATED))
 }
 
 #[utoipa::path(

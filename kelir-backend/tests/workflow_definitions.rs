@@ -9,6 +9,11 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
+use common::definition_fixtures::{
+    approval_workflow, endless_workflow, not_jwss, with_ambiguous_fallback, with_dead_end,
+    with_transition_from_final, with_unreachable_state, with_unregistered_operator,
+    with_unresolvable_assignee,
+};
 use common::TestApp;
 use kelir_backend::modules::workflow::repository::definition as definition_repo;
 use serde_json::{json, Value};
@@ -22,33 +27,6 @@ fn id_of(value: &Value) -> Uuid {
         .expect("an id")
         .parse()
         .expect("a uuid")
-}
-
-/// The workflow every other test in this suite is a mutation of: submitted,
-/// approved or rejected, both ends final.
-pub fn approval_workflow(key: &str) -> Value {
-    json!({
-        "workflowKey": key,
-        "version": "1.0.0",
-        "name": "Standard approval",
-        "initialState": "MANAGER_APPROVAL",
-        "states": [
-            { "code": "MANAGER_APPROVAL", "name": "Manager approval",
-              "mapsToDocumentStatus": "PENDING_APPROVAL",
-              "task": { "taskDefinitionKey": "manager_approval", "taskName": "Approve the request",
-                        "assignment": { "assigneeType": "ROLE", "roleCode": "WF-APPROVER" } } },
-            { "code": "COMPLETED", "name": "Completed", "mapsToDocumentStatus": "COMPLETED",
-              "isFinal": true },
-            { "code": "REJECTED", "name": "Rejected", "mapsToDocumentStatus": "REJECTED",
-              "isFinal": true }
-        ],
-        "transitions": [
-            { "from": "MANAGER_APPROVAL", "to": "COMPLETED", "action": "APPROVE",
-              "allowedBy": "ROLE:WF-APPROVER" },
-            { "from": "MANAGER_APPROVAL", "to": "REJECTED", "action": "REJECT",
-              "allowedBy": "ROLE:WF-APPROVER" }
-        ]
-    })
 }
 
 async fn create(app: &TestApp, token: &str, key: &str, definition: Value) -> common::TestResponse {
@@ -242,7 +220,7 @@ async fn a_document_that_is_not_jwss_is_refused_at_save() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let refused = create(&app, &token, "wf_not_jwss", json!({ "states": "several" })).await;
+    let refused = create(&app, &token, "wf_not_jwss", not_jwss()).await;
 
     assert_eq!(
         refused.status,
@@ -269,8 +247,7 @@ async fn an_operator_no_registry_approves_is_refused_in_a_condition() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_operator");
-    definition["transitions"][0]["condition"] = json!({ "cat": ["a", "b"] });
+    let definition = with_unregistered_operator(approval_workflow("wf_operator"));
 
     let refused = create(&app, &token, "wf_operator", definition).await;
 
@@ -299,20 +276,7 @@ async fn a_workflow_that_can_deadlock_is_refused_at_save() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_deadlock");
-    definition["states"]
-        .as_array_mut()
-        .expect("states")
-        .push(json!({
-            "code": "STUCK", "name": "Stuck", "mapsToDocumentStatus": "IN_REVIEW"
-        }));
-    definition["transitions"]
-        .as_array_mut()
-        .expect("transitions")
-        .push(json!({
-            "from": "MANAGER_APPROVAL", "to": "STUCK", "action": "RETURN",
-            "allowedBy": "ROLE:WF-APPROVER"
-        }));
+    let definition = with_dead_end(approval_workflow("wf_deadlock"));
 
     let refused = create(&app, &token, "wf_deadlock", definition).await;
 
@@ -337,14 +301,7 @@ async fn a_state_nothing_routes_to_is_refused_at_save() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_orphan");
-    definition["states"]
-        .as_array_mut()
-        .expect("states")
-        .push(json!({
-            "code": "ARCHIVED", "name": "Archived", "mapsToDocumentStatus": "ARCHIVED",
-            "isFinal": true
-        }));
+    let definition = with_unreachable_state(approval_workflow("wf_orphan"));
 
     let refused = create(&app, &token, "wf_orphan", definition).await;
 
@@ -368,14 +325,7 @@ async fn a_transition_out_of_a_final_state_is_refused() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_after_final");
-    definition["transitions"]
-        .as_array_mut()
-        .expect("transitions")
-        .push(json!({
-            "from": "COMPLETED", "to": "MANAGER_APPROVAL", "action": "RESUBMIT",
-            "allowedBy": "OWNER"
-        }));
+    let definition = with_transition_from_final(approval_workflow("wf_after_final"));
 
     let refused = create(&app, &token, "wf_after_final", definition).await;
 
@@ -400,14 +350,7 @@ async fn two_unconditioned_transitions_on_one_action_are_refused() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_ambiguous");
-    definition["transitions"]
-        .as_array_mut()
-        .expect("transitions")
-        .push(json!({
-            "from": "MANAGER_APPROVAL", "to": "REJECTED", "action": "APPROVE",
-            "allowedBy": "ROLE:WF-APPROVER"
-        }));
+    let definition = with_ambiguous_fallback(approval_workflow("wf_ambiguous"));
 
     let refused = create(&app, &token, "wf_ambiguous", definition).await;
 
@@ -431,20 +374,7 @@ async fn a_workflow_nothing_can_finish_is_refused() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let definition = json!({
-        "workflowKey": "wf_endless",
-        "version": "1.0.0",
-        "name": "Endless",
-        "initialState": "REVIEW",
-        "states": [
-            { "code": "REVIEW", "name": "Review", "mapsToDocumentStatus": "IN_REVIEW" },
-            { "code": "APPROVED", "name": "Approved", "mapsToDocumentStatus": "APPROVED",
-              "isFinal": true }
-        ],
-        "transitions": [
-            { "from": "REVIEW", "to": "APPROVED", "action": "APPROVE", "allowedBy": "OWNER" }
-        ]
-    });
+    let definition = endless_workflow();
 
     let refused = create(&app, &token, "wf_endless", definition).await;
 
@@ -474,8 +404,7 @@ async fn an_assignment_this_engine_cannot_resolve_is_refused_at_save() {
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_manager");
-    definition["states"][0]["task"]["assignment"] = json!({ "assigneeType": "MANAGER_OF_OWNER" });
+    let definition = with_unresolvable_assignee(approval_workflow("wf_manager"));
 
     let refused = create(&app, &token, "wf_manager", definition).await;
 
@@ -646,20 +575,7 @@ async fn a_definition_that_reached_the_database_another_way_is_refused_at_publis
     let app = TestApp::spawn().await;
     let token = app.administrator_token().await;
 
-    let mut definition = approval_workflow("wf_smuggled");
-    definition["states"]
-        .as_array_mut()
-        .expect("states")
-        .push(json!({
-            "code": "STUCK", "name": "Stuck", "mapsToDocumentStatus": "IN_REVIEW"
-        }));
-    definition["transitions"]
-        .as_array_mut()
-        .expect("transitions")
-        .push(json!({
-            "from": "MANAGER_APPROVAL", "to": "STUCK", "action": "RETURN",
-            "allowedBy": "ROLE:WF-APPROVER"
-        }));
+    let definition = with_dead_end(approval_workflow("wf_smuggled"));
 
     let id = Uuid::now_v7();
 
