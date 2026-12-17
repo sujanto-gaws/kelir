@@ -79,6 +79,9 @@ pub async fn insert<'e, E: PgExecutor<'e>>(
 /// reinvented: a notification for somebody who cannot act on it is noise that
 /// outlives them.
 ///
+/// **A service account holding the role is not told**, and `holds_role` does
+/// not offer it the task either (ADR-0054 §2).
+///
 /// Ordered by id so a fan-out is deterministic, which is what makes a test able
 /// to assert *these people and no others* rather than *this many rows*.
 pub async fn holders_of_role<'e, E: PgExecutor<'e>>(
@@ -92,6 +95,7 @@ pub async fn holders_of_role<'e, E: PgExecutor<'e>>(
         SELECT DISTINCT ur.user_id
         FROM user_roles ur
         JOIN users u ON u.id = ur.user_id AND u.deleted_at IS NULL AND u.status = 'ACTIVE'
+                    AND u.kind = 'PERSON'
         WHERE ur.tenant_id = $1 AND ur.role_id = $2 AND ur.deleted_at IS NULL
           AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)
           AND (ur.valid_to   IS NULL OR ur.valid_to   >= current_date)
@@ -365,6 +369,9 @@ pub async fn claim_deliveries(
         LEFT JOIN users u
                ON u.id = c.recipient_user_id AND u.tenant_id = c.tenant_id
               AND u.deleted_at IS NULL
+              -- Nor has a service account, whose address is made up: a row for
+              -- one can be left by the previous release (ADR-0054 §4).
+              AND u.kind = 'PERSON'
         ORDER BY c.created_at, c.id
         "#,
         limit,

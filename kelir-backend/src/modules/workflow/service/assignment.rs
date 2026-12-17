@@ -839,9 +839,9 @@ async fn direct(
 ) -> Result<ResolvedAssignment, AppError> {
     match principal {
         Principal::User(id) => {
-            let exists = sqlx::query_scalar!(
+            let kind = sqlx::query_scalar!(
                 r#"
-                SELECT 1 AS "found!" FROM users
+                SELECT kind FROM users
                 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
                 "#,
                 tenant_id,
@@ -850,11 +850,23 @@ async fn direct(
             .fetch_optional(&mut **transaction)
             .await?;
 
-            if exists.is_none() {
-                return Err(refuse(
-                    "userId",
-                    format!("user {id} is not a live user in this tenant"),
-                ));
+            // A service account is a row here and not a person: it is given no
+            // task, as a rule's user, as a document's owner or by a reassign
+            // (ADR-0054 §2).
+            match kind.as_deref() {
+                Some("PERSON") => {}
+                Some(_) => {
+                    return Err(refuse(
+                        "userId",
+                        format!("user {id} is a service account, which is given no tasks"),
+                    ))
+                }
+                None => {
+                    return Err(refuse(
+                        "userId",
+                        format!("user {id} is not a live user in this tenant"),
+                    ))
+                }
             }
 
             Ok(ResolvedAssignment::user(id))

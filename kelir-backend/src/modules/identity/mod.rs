@@ -9,6 +9,12 @@
 //! `delegation_repository::active_delegate_of` is the statement
 //! `workflow::service::assignment` runs after a rule resolves.
 //!
+//! **Service accounts** (FR-AUTH-009, [#1143]; ADR-0054) are the fourth: a
+//! `users` row that cannot sign in, and the API tokens a pipeline presents as
+//! it. `service_account_service::authenticate` is what
+//! `middleware::auth::Authenticated` calls for one.
+//!
+//! [#1143]: https://github.com/sujanto-gaws/kelir/issues/1143
 //! [#184]: https://github.com/sujanto-gaws/kelir/issues/184
 
 pub mod delegation;
@@ -18,3 +24,6 @@ pub mod domain;
 pub mod handlers;
 pub mod repository;
 pub mod service;
+pub mod service_account;
+pub mod service_account_repository;
+pub mod service_account_service;

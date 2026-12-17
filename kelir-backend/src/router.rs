@@ -59,6 +59,14 @@ use crate::state::AppState;
         identity::handlers::list_delegations,
         identity::handlers::create_delegation,
         identity::handlers::end_delegation,
+        identity::handlers::list_service_accounts,
+        identity::handlers::get_service_account,
+        identity::handlers::create_service_account,
+        identity::handlers::update_service_account,
+        identity::handlers::delete_service_account,
+        identity::handlers::list_api_tokens,
+        identity::handlers::issue_api_token,
+        identity::handlers::revoke_api_token,
         master_data::handlers::list_parties,
         master_data::handlers::get_party,
         master_data::handlers::create_party,
@@ -229,6 +237,13 @@ use crate::state::AppState;
         identity::delegation::Delegation,
         identity::delegation::DelegationScope,
         identity::delegation::CreateDelegationRequest,
+        identity::service_account::ServiceAccount,
+        identity::service_account::ServiceAccountStatus,
+        identity::service_account::CreateServiceAccountRequest,
+        identity::service_account::UpdateServiceAccountRequest,
+        identity::service_account::ApiToken,
+        identity::service_account::IssueApiTokenRequest,
+        identity::service_account::IssuedApiToken,
         master_data::domain::PartyAggregate,
         master_data::domain::PartySummary,
         master_data::domain::PartyType,
@@ -383,10 +398,11 @@ use crate::state::AppState;
         PageMeta,
         DryRunReport,
     )),
+    modifiers(&BearerCredentials),
     tags(
         (name = "operations", description = "Health, readiness and build information"),
         (name = "auth", description = "Sign in, sign out, session refresh"),
-        (name = "identity", description = "Users, roles and permissions"),
+        (name = "identity", description = "Users, roles and permissions, and service accounts with their API tokens"),
         (
             name = "organization",
             description = "Tenants, departments, and the organizational structure a user or an employee belongs to. Tenant routes are administrable only from the deployment's default tenant"
@@ -427,6 +443,33 @@ use crate::state::AppState;
     )
 )]
 pub struct ApiDoc;
+
+/// Says what the `bearer` every protected operation names may carry.
+struct BearerCredentials;
+
+impl utoipa::Modify for BearerCredentials {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+
+        let scheme = HttpBuilder::new()
+            .scheme(HttpAuthScheme::Bearer)
+            .description(Some(
+                "Either an access token from `/api/v1/auth/login`, or a service account's API \
+                 token, which starts with `kelir_sat_` (FR-AUTH-009). An API token may do what \
+                 its scope and its account's roles both grant at the request. One that is \
+                 revoked, expired, or of an account that is disabled or deleted is the 401 an \
+                 expired access token gets. Ten refused API tokens from one address in a minute \
+                 block every API token from it for 15 minutes: 429 with `Retry-After`, on any \
+                 operation.",
+            ))
+            .build();
+
+        openapi
+            .components
+            .get_or_insert_default()
+            .add_security_scheme("bearer", SecurityScheme::Http(scheme));
+    }
+}
 
 /// Builds the application router.
 ///

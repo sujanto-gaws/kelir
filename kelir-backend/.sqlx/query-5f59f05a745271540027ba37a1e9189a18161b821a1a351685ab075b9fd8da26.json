@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(*)\n        FROM users\n        WHERE tenant_id = $1\n          AND deleted_at IS NULL\n          AND kind = $4\n          AND ($2::text IS NULL\n               OR username ILIKE $2 OR (kind = 'PERSON' AND email ILIKE $2)\n               OR display_name ILIKE $2)\n          AND ($3::text IS NULL OR status = $3)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5f59f05a745271540027ba37a1e9189a18161b821a1a351685ab075b9fd8da26"
+}

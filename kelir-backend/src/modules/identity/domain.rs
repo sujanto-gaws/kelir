@@ -62,6 +62,27 @@ impl TokenSubject {
     }
 }
 
+/// What a `users` row is: `users.kind` (ADR-0054).
+///
+/// A service account is a row of that table so that every actor column can name
+/// it, and it is not a person: it cannot sign in, and it is offered no task.
+/// `Person` is the column's default, and this type's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AccountKind {
+    #[default]
+    Person,
+    Service,
+}
+
+impl AccountKind {
+    pub fn as_db(self) -> &'static str {
+        match self {
+            Self::Person => "PERSON",
+            Self::Service => "SERVICE",
+        }
+    }
+}
+
 /// Account lifecycle (SRS FR-IDM-007).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -596,7 +617,12 @@ pub fn validate_update_user(request: &UpdateUserRequest) -> Result<(), AppError>
 /// meaning the set. The code is `DUPLICATE_IN_ARRAY`, the one JFSS §10.3 already
 /// uses for an array whose items must be unique, and the path is the repeat's
 /// own index, so a form can put the message on the entry to remove.
-fn repeated_ids(field: &str, noun: &str, ids: &[Uuid], details: &mut Vec<ValidationDetail>) {
+pub(super) fn repeated_ids(
+    field: &str,
+    noun: &str,
+    ids: &[Uuid],
+    details: &mut Vec<ValidationDetail>,
+) {
     for (index, id) in ids.iter().enumerate() {
         if let Some(first) = ids[..index].iter().position(|earlier| earlier == id) {
             details.push(ValidationDetail::new(
@@ -747,7 +773,7 @@ pub fn validate_update_role(request: &UpdateRoleRequest) -> Result<(), AppError>
 /// kept, so it is counted.
 ///
 /// [#616]: https://github.com/sujanto-gaws/kelir/issues/616
-fn bounded_text(
+pub(super) fn bounded_text(
     value: &str,
     path: &str,
     label: &str,
@@ -775,7 +801,7 @@ fn bounded_text(
     }
 }
 
-fn finish(details: Vec<ValidationDetail>) -> Result<(), AppError> {
+pub(super) fn finish(details: Vec<ValidationDetail>) -> Result<(), AppError> {
     if details.is_empty() {
         Ok(())
     } else {
@@ -799,7 +825,7 @@ pub fn validate_password_value(password: &str) -> Result<(), AppError> {
 /// `TOO_LONG`, not `INVALID_FORMAT`.
 ///
 /// [#610]: https://github.com/sujanto-gaws/kelir/issues/610
-fn validate_username(username: &str, details: &mut Vec<ValidationDetail>) {
+pub(super) fn validate_username(username: &str, details: &mut Vec<ValidationDetail>) {
     if !bounded_text(
         username,
         "username",

@@ -688,6 +688,11 @@ pub struct Decision<'a> {
 /// holder of a deleted role could still claim that role's task and then be
 /// refused its decision.
 ///
+/// **And the caller is a person.** A service account holds a role for what it
+/// permits, not to be offered its tasks (ADR-0054 §2), and
+/// `notification::repository::holders_of_role`, this query's inverse, leaves it
+/// out too.
+///
 /// # The department half, and what an unscoped grant means
 ///
 /// `DEPARTMENT_ROLE` resolves to a role **and** a department
@@ -724,6 +729,8 @@ pub async fn holds_role<'e, E: PgExecutor<'e>>(
         FROM user_roles ur
         JOIN roles ro ON ro.id = ur.role_id AND ro.tenant_id = ur.tenant_id
                      AND ro.deleted_at IS NULL
+        JOIN users u ON u.id = ur.user_id AND u.tenant_id = ur.tenant_id
+                    AND u.kind = 'PERSON'
         WHERE ur.tenant_id = $1 AND ur.user_id = $2 AND ur.role_id = $3
           AND ur.deleted_at IS NULL
           AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)

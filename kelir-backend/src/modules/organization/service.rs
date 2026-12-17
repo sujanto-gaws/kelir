@@ -265,9 +265,18 @@ pub const TENANT_ADMINISTRATION_PREFIX: &str = "organization:tenant:";
 /// their own role. What it changes is who has to decide to.
 pub const INTEGRATION_CREDENTIAL_PREFIX: &str = "integration:credential:";
 
+/// The service-account family, withheld for the same reason: **the product
+/// owner's decision of 2026-12-17** ([#1143](https://github.com/sujanto-gaws/kelir/issues/1143),
+/// ADR-0054). An API token lives for months, so a tenant chooses to have them.
+pub const SERVICE_ACCOUNT_PREFIX: &str =
+    crate::modules::identity::service_account::SERVICE_ACCOUNT_PREFIX;
+
 /// Every family a provisioned tenant's `ROLE-ADMIN` is created without.
-pub const WITHHELD_FROM_A_PROVISIONED_TENANT: [&str; 2] =
-    [TENANT_ADMINISTRATION_PREFIX, INTEGRATION_CREDENTIAL_PREFIX];
+pub const WITHHELD_FROM_A_PROVISIONED_TENANT: [&str; 3] = [
+    TENANT_ADMINISTRATION_PREFIX,
+    INTEGRATION_CREDENTIAL_PREFIX,
+    SERVICE_ACCOUNT_PREFIX,
+];
 
 /// Confirms the caller may administer tenants, and answers with the tenant they
 /// must be in.

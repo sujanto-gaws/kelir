@@ -71,6 +71,8 @@ pub async fn create_delegation(
     request: CreateDelegationRequest,
 ) -> Result<Delegation, AppError> {
     caller.require(DELEGATION_CREATE)?;
+    // A service account is offered no task, so it has none to hand over.
+    caller.require_person()?;
 
     let tenant_id = caller.tenant_id();
     let delegator = caller.user_id();

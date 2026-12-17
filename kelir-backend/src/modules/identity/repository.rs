@@ -4,6 +4,12 @@
 //! Every query filters by `tenant_id` (database schema §1.5) and excludes
 //! soft-deleted rows. [`any_user_exists`] is the one deliberate exception, and
 //! says why.
+//!
+//! **A query over `users` says which kind it means** (ADR-0054 §5): a service
+//! account is a row of that table too. One that means people carries
+//! `kind = 'PERSON'`, one that serves both takes an [`AccountKind`], and one
+//! that protects a reference or names an actor says nothing and counts both. An
+//! `UPDATE` says nothing where a read on the same path has judged the row.
 
 use std::collections::HashMap;
 
@@ -14,7 +20,8 @@ use uuid::Uuid;
 use crate::utils::search::like_contains;
 
 use super::domain::{
-    Permission, RevokeReason, Role, RoleSummary, RowState, TokenSubject, User, UserStatus,
+    AccountKind, Permission, RevokeReason, Role, RoleSummary, RowState, TokenSubject, User,
+    UserStatus,
 };
 
 /// A user row including the password hash — repository-internal, so the hash
@@ -73,6 +80,9 @@ pub async fn token_subject(
     })
 }
 
+/// The credentials a sign-in or a reset request is checked against: a person's.
+/// A service account has no password anyone knows and reads as no account
+/// (ADR-0054 §2), as it does in [`find_credentials_by_id`].
 pub async fn find_credentials_by_username(
     executor: impl PgExecutor<'_>,
     tenant_id: Uuid,
@@ -86,7 +96,7 @@ pub async fn find_credentials_by_username(
         FROM users
         WHERE tenant_id = $1
           AND (lower(username) = lower($2) OR lower(email) = lower($2))
-          AND deleted_at IS NULL
+          AND deleted_at IS NULL AND kind = 'PERSON'
         "#,
         tenant_id,
         username
@@ -105,7 +115,7 @@ pub async fn find_credentials_by_id(
         r#"
         SELECT id, username, password_hash, status, locked_until
         FROM users
-        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'
         "#,
         tenant_id,
         id
@@ -326,6 +336,34 @@ pub async fn role_codes_for_user(
     .await
 }
 
+/// How an account reads to itself, `GET /auth/me`.
+pub struct CallerRow {
+    pub username: String,
+    pub display_name: String,
+    pub email: String,
+}
+
+/// The caller's own row, **of either kind**: it names whoever is asking, and a
+/// service account may ask what its token can do (ADR-0054).
+pub async fn find_caller(
+    executor: impl PgExecutor<'_>,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<Option<CallerRow>, sqlx::Error> {
+    sqlx::query_as!(
+        CallerRow,
+        r#"
+        SELECT username, display_name, email
+        FROM users
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        "#,
+        tenant_id,
+        id
+    )
+    .fetch_optional(executor)
+    .await
+}
+
 /// The department a user sits in, `users.department_id` as stored: the
 /// `actor.departmentId` a workflow condition reads
 /// ([#706](https://github.com/sujanto-gaws/kelir/issues/706)).
@@ -484,7 +522,7 @@ pub async fn lock_password_hash_for_session(
         r#"
         SELECT password_hash
         FROM users
-        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'
         FOR SHARE
         "#,
         tenant_id,
@@ -521,6 +559,8 @@ pub async fn any_user_exists(executor: impl PgExecutor<'_>) -> Result<bool, sqlx
 /// answer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UserFilter<'a> {
+    /// People, or service accounts: no list mixes them (ADR-0054 §2).
+    pub kind: AccountKind,
     pub search: Option<&'a str>,
     pub status: Option<&'a str>,
 }
@@ -539,20 +579,24 @@ pub async fn count_users(
         FROM users
         WHERE tenant_id = $1
           AND deleted_at IS NULL
+          AND kind = $4
           AND ($2::text IS NULL
-               OR username ILIKE $2 OR email ILIKE $2 OR display_name ILIKE $2)
+               OR username ILIKE $2 OR (kind = 'PERSON' AND email ILIKE $2)
+               OR display_name ILIKE $2)
           AND ($3::text IS NULL OR status = $3)
         "#,
         tenant_id,
         search,
         filter.status,
+        filter.kind.as_db(),
     )
     .fetch_one(pool)
     .await
     .map(|count| count.unwrap_or(0))
 }
 
-/// One page of live users, ordered by username.
+/// One page of live users, ordered by username. A service account's address is
+/// generated and shown in no list, so a search does not match on it.
 pub async fn list_users(
     pool: &PgPool,
     tenant_id: Uuid,
@@ -569,8 +613,10 @@ pub async fn list_users(
         FROM users
         WHERE tenant_id = $1
           AND deleted_at IS NULL
+          AND kind = $6
           AND ($2::text IS NULL
-               OR username ILIKE $2 OR email ILIKE $2 OR display_name ILIKE $2)
+               OR username ILIKE $2 OR (kind = 'PERSON' AND email ILIKE $2)
+               OR display_name ILIKE $2)
           AND ($3::text IS NULL OR status = $3)
         ORDER BY username
         LIMIT $4 OFFSET $5
@@ -579,7 +625,8 @@ pub async fn list_users(
         search,
         filter.status,
         limit,
-        offset
+        offset,
+        filter.kind.as_db(),
     )
     .fetch_all(pool)
     .await?;
@@ -604,16 +651,23 @@ pub async fn list_users(
     Ok(users)
 }
 
+/// One live person. A service account is not one of the tenant's users.
 pub async fn find_user(
     pool: &PgPool,
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<Option<User>, sqlx::Error> {
-    find_user_in(&mut *pool.acquire().await?, tenant_id, id).await
+    find_user_in(
+        &mut *pool.acquire().await?,
+        tenant_id,
+        id,
+        AccountKind::Person,
+    )
+    .await
 }
 
-/// [`find_user`] on the caller's connection, such as its transaction
-/// ([#787]): an update reads back the user it answers with before it commits,
+/// [`find_user`], of either kind, on the caller's connection, such as its
+/// transaction ([#787]): an update reads back the user it answers with before it commits,
 /// so a delete waiting on its lock cannot leave that read with nothing.
 ///
 /// [#787]: https://github.com/sujanto-gaws/kelir/issues/787
@@ -621,16 +675,18 @@ pub async fn find_user_in(
     connection: &mut PgConnection,
     tenant_id: Uuid,
     id: Uuid,
+    kind: AccountKind,
 ) -> Result<Option<User>, sqlx::Error> {
     let Some(row) = sqlx::query!(
         r#"
         SELECT id, username, email, display_name, status, department_id,
                must_change_password, last_login_at, locked_until, created_at
         FROM users
-        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = $3
         "#,
         tenant_id,
-        id
+        id,
+        kind.as_db()
     )
     .fetch_optional(&mut *connection)
     .await?
@@ -669,16 +725,18 @@ pub async fn lock_user_for_edit(
     executor: impl PgExecutor<'_>,
     tenant_id: Uuid,
     id: Uuid,
+    kind: AccountKind,
 ) -> Result<bool, sqlx::Error> {
     let locked = sqlx::query_scalar!(
         r#"
         SELECT id
         FROM users
-        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = $3
         FOR NO KEY UPDATE
         "#,
         tenant_id,
-        id
+        id,
+        kind.as_db()
     )
     .fetch_optional(executor)
     .await?;
@@ -1013,7 +1071,8 @@ pub async fn find_role_in(
 /// who has been deactivated keeps their `user_roles` rows, and would still be
 /// counted without the join. So the user must be not deleted and have one of
 /// `signing_in`, which the caller takes from
-/// [`UserStatus::signing_in_db_values`].
+/// [`UserStatus::signing_in_db_values`]. And it must be a person: a service
+/// account is offered no task (ADR-0054), so it does not staff a role.
 ///
 /// **The department is not read.** A grant scoped to a department holds the
 /// role there, and is a holder. Whether that holder can decide a particular
@@ -1038,6 +1097,7 @@ pub async fn count_live_holders<'e, E: PgExecutor<'e>>(
         JOIN users u ON u.id = ur.user_id AND u.tenant_id = ur.tenant_id
                     AND u.deleted_at IS NULL
                     AND u.status = ANY($3::text[])
+                    AND u.kind = 'PERSON'
         WHERE ur.tenant_id = $1 AND ur.role_id = ANY($2)
           AND ur.deleted_at IS NULL
           AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)
@@ -1259,6 +1319,9 @@ pub async fn replace_role_permissions(
     Ok(())
 }
 
+/// Writes a person's password, and nobody else's: a service account that could
+/// be given one could sign in (ADR-0054 §2). Every path here read a person
+/// first but `identity::service::set_password`, whose only guard this is.
 pub async fn set_password_hash(
     executor: impl PgExecutor<'_>,
     tenant_id: Uuid,
@@ -1270,7 +1333,7 @@ pub async fn set_password_hash(
         UPDATE users
         SET password_hash = $3, must_change_password = false, failed_login_count = 0,
             locked_until = NULL, updated_at = now()
-        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
+        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'
         "#,
         tenant_id,
         id,
@@ -1476,14 +1539,15 @@ pub async fn reset_token_issued_recently(
     .await
 }
 
-/// A user's email address, for addressing the link to it.
+/// A person's email address, for addressing the link to it.
 pub async fn find_user_email(
     executor: impl PgExecutor<'_>,
     tenant_id: Uuid,
     id: Uuid,
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar!(
-        "SELECT email FROM users WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+        "SELECT email FROM users
+         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'",
         tenant_id,
         id
     )

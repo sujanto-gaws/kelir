@@ -94,7 +94,8 @@ pub async fn find_live_status(
 ///
 /// `user_count` counts live users only. A soft-deleted account is not somebody
 /// whose session suspension would stop being renewed, and the number exists to
-/// answer exactly that question.
+/// answer exactly that question. Nor is a service account, which has no
+/// session (ADR-0054).
 ///
 /// `search` is a case-insensitive substring of the code or the name (#598),
 /// already trimmed, with blank as `None`. Changed together with [`count`].
@@ -113,6 +114,7 @@ pub async fn list(
                    SELECT count(*)
                    FROM users u
                    WHERE u.tenant_id = t.id AND u.deleted_at IS NULL
+                     AND u.kind = 'PERSON'
                ) AS "user_count!"
         FROM tenants t
         WHERE t.deleted_at IS NULL
@@ -225,6 +227,7 @@ pub async fn find(
                    SELECT count(*)
                    FROM users u
                    WHERE u.tenant_id = t.id AND u.deleted_at IS NULL
+                     AND u.kind = 'PERSON'
                ) AS "user_count!"
         FROM tenants t
         WHERE t.id = $1 AND t.deleted_at IS NULL
