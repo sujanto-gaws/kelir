@@ -258,16 +258,6 @@ where
     }
 }
 
-/// Turns a query-string deserialization failure into a 422 naming the parameter.
-///
-/// 422 rather than 400, and a [`ValidationDetail`] rather than a message,
-/// because `?page=abc` is the same class of mistake as `?statusId=NOPE`, which
-/// `RoleViewQuery::filters` has always answered that way. One struct answering
-/// two shapes for two of its own parameters is what #122 was filed about.
-///
-/// The path `serde_path_to_error` reports is the key as it appeared on the wire,
-/// so a caller who sent `pageSize` is told `pageSize` even though the field is
-/// `page_size`.
 /// A `multipart/form-data` body that fails inside the envelope.
 ///
 /// **The rejection happens before the handler**, which is what made this
@@ -401,6 +391,16 @@ fn nul_paths(body: &serde_json::Value) -> Vec<String> {
     found
 }
 
+/// Turns a query-string deserialization failure into a 422 naming the parameter.
+///
+/// 422 rather than 400, and a [`ValidationDetail`] rather than a message,
+/// because `?page=abc` is the same class of mistake as `?statusId=NOPE`, which
+/// `RoleViewQuery::filters` has always answered that way. One struct answering
+/// two shapes for two of its own parameters is what #122 was filed about.
+///
+/// The path `serde_path_to_error` reports is the key as it appeared on the wire,
+/// so a caller who sent `pageSize` is told `pageSize` even though the field is
+/// `page_size`.
 fn query_rejection(error: serde_path_to_error::Error<serde_urlencoded::de::Error>) -> AppError {
     let path = error.path().to_string();
     let parameter = if path.is_empty() || path == "." {
