@@ -53,11 +53,14 @@ pub struct BindableForm {
     pub status: String,
 }
 
-/// A type's form and list bindings as its row stores them, read by
-/// [`lock_type_binding`] under the row's `FOR UPDATE` (#739).
+/// A type's form and list bindings and its category as its row stores them,
+/// read by [`lock_type_binding`] under the row's `FOR UPDATE` (#739, #1153).
 pub struct HeldBindings {
     pub form_id: Option<Uuid>,
     pub list_id: Option<Uuid>,
+    /// What an update's `category` is compared with, since only a changed one
+    /// is held to the grammar (#1153).
+    pub category: Option<String>,
 }
 
 /// The type list's filters: a search term already trimmed (blank is `None`), a
@@ -304,7 +307,7 @@ pub async fn lock_type_binding(
 ) -> Result<Option<HeldBindings>, sqlx::Error> {
     let row = sqlx::query!(
         r#"
-        SELECT form_id, list_id FROM document_types
+        SELECT form_id, list_id, category FROM document_types
         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
         FOR UPDATE
         "#,
@@ -317,6 +320,7 @@ pub async fn lock_type_binding(
     Ok(row.map(|row| HeldBindings {
         form_id: row.form_id,
         list_id: row.list_id,
+        category: row.category,
     }))
 }
 

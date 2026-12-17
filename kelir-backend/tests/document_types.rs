@@ -507,9 +507,10 @@ async fn an_optional_text_of_the_d_121_code_points_is_stored_as_none() {
 }
 
 /// **[#797]: a visible optional text keeps its invisible edges.** Only a
-/// wholly blank value is absent; a `description` or `category` with one
-/// visible character is stored as `str::trim` leaves it, U+200B and U+FEFF at
-/// its edges kept, on a create and on an edit.
+/// wholly blank value is absent; a `description` with one visible character is
+/// stored as `str::trim` leaves it, U+200B and U+FEFF at its edges kept, on a
+/// create and on an edit. A `category` did the same until #1153 held it to a
+/// grammar that refuses them.
 ///
 /// [#797]: https://github.com/sujanto-gaws/kelir/issues/797
 #[tokio::test]
@@ -525,7 +526,7 @@ async fn a_visible_optional_text_keeps_its_invisible_edges() {
                 "typeCode": "PR_EDGE",
                 "name": "N",
                 "description": " \u{200B}Desks\u{FEFF} ",
-                "category": "\t\u{2060}PROC ",
+                "category": "\tPROC ",
             }),
         )
         .await;
@@ -545,7 +546,7 @@ async fn a_visible_optional_text_keeps_its_invisible_edges() {
         stored().await,
         (
             Some("\u{200B}Desks\u{FEFF}".to_owned()),
-            Some("\u{2060}PROC".to_owned())
+            Some("PROC".to_owned())
         )
     );
 
@@ -553,17 +554,125 @@ async fn a_visible_optional_text_keeps_its_invisible_edges() {
         &app,
         &token,
         id,
-        json!({ "description": "\u{FEFF}Chairs ", "category": " OPS\u{200B}" }),
+        json!({ "description": "\u{FEFF}Chairs ", "category": " OPS " }),
     )
     .await;
     assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
-    assert_eq!(
-        stored().await,
+    let expected = (Some("\u{FEFF}Chairs".to_owned()), Some("OPS".to_owned()));
+    assert_eq!(stored().await, expected);
+
+    put_type(&app, &token, id, json!({ "category": "OPS\u{200B}" }))
+        .await
+        .assert_refused_at("category", "INVALID_FORMAT");
+    assert_eq!(stored().await, expected);
+}
+
+/// **[#1153]: a create is held to DTDS's grammar for its code and category**,
+/// and a refused one stores nothing. The code is upper-cased before it is
+/// judged; the category is not.
+///
+/// [#1153]: https://github.com/sujanto-gaws/kelir/issues/1153
+#[tokio::test]
+async fn a_create_outside_the_dtds_grammar_is_refused() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let uri = "/api/v1/document-types";
+    let (longest, long) = ("g".repeat(60), "g".repeat(61));
+
+    for (field, body, code) in [
         (
-            Some("\u{FEFF}Chairs".to_owned()),
-            Some("OPS\u{200B}".to_owned())
+            "typeCode",
+            json!({ "typeCode": "gr-hyphen", "name": "Grammar" }),
+            "INVALID_FORMAT",
+        ),
+        (
+            "typeCode",
+            json!({ "typeCode": long, "name": "Grammar" }),
+            "TOO_LONG",
+        ),
+        (
+            "category",
+            json!({ "typeCode": "GR_CAT", "name": "Grammar", "category": "Procurement" }),
+            "INVALID_FORMAT",
+        ),
+    ] {
+        app.post(uri, Some(&token), body)
+            .await
+            .assert_refused_at(field, code);
+    }
+    let stored: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM document_types WHERE name = 'Grammar'")
+            .fetch_one(&app.pool)
+            .await
+            .expect("the count");
+    assert_eq!(stored, 0);
+
+    let created = app
+        .post(
+            uri,
+            Some(&token),
+            json!({ "typeCode": longest, "name": "Grammar" }),
         )
-    );
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.body["data"]["typeCode"], longest.to_uppercase());
+}
+
+/// **[#1153]: a type stored before the grammar stays editable.** Its code is
+/// never judged again, and its category only when the write changes it; a
+/// refused change writes none of the other fields.
+///
+/// [#1153]: https://github.com/sujanto-gaws/kelir/issues/1153
+#[tokio::test]
+async fn a_type_stored_before_the_grammar_stays_editable() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let created = app
+        .post(
+            "/api/v1/document-types",
+            Some(&token),
+            json!({ "typeCode": "LEGACY", "name": "Before" }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = id_of(&created.body["data"]);
+    sqlx::query(
+        "UPDATE document_types SET type_code = 'old-code', category = 'Human resources' \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&app.pool)
+    .await
+    .expect("the legacy row");
+
+    let renamed = put_type(
+        &app,
+        &token,
+        id,
+        json!({ "name": "Renamed", "category": "Human resources" }),
+    )
+    .await;
+    assert_eq!(renamed.status, StatusCode::OK, "{}", renamed.body);
+    assert_eq!(renamed.body["data"]["typeCode"], "old-code");
+    assert_eq!(renamed.body["data"]["category"], "Human resources");
+
+    put_type(
+        &app,
+        &token,
+        id,
+        json!({ "name": "Not written", "category": "Human Resources" }),
+    )
+    .await
+    .assert_refused_at("category", "INVALID_FORMAT");
+    assert_eq!(read_type(&app, &token, id).await["name"], "Renamed");
+
+    let moved = put_type(&app, &token, id, json!({ "category": "HR" })).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    // Changed away from, the old value is a change like any other.
+    put_type(&app, &token, id, json!({ "category": "Human resources" }))
+        .await
+        .assert_refused_at("category", "INVALID_FORMAT");
 }
 
 /// **[#797]: a blank optional text is absent at any length.** A `category`
@@ -5495,14 +5604,11 @@ async fn a_type_code_is_stored_upper_cased_and_audited_so() {
     }
 }
 
-/// **#873 c3: upper-casing is ASCII only, and the 64-character limit holds for
-/// the stored form.** A letter outside ASCII is left as sent: `straße` is
-/// stored `STRAßE`, not `STRASSE`, which would be another code. Sixty-four
-/// letters are accepted and stored upper-cased; sixty-five are `TOO_LONG`.
-///
-/// The API has never refused a letter outside ASCII, and this does not start
-/// to: no pattern is checked on `typeCode` (DTDS §2's pattern is the
-/// aggregate's lower-case key, not this field).
+/// **#873 c3: upper-casing is ASCII only, and the limit holds for the stored
+/// form.** A letter outside ASCII is never folded into another code: `straße`
+/// is not stored `STRASSE`. Until #1153 it was stored `STRAßE`; the grammar
+/// now refuses it. Sixty letters, DTDS's limit since #1153 (it was sixty-four),
+/// are accepted and stored upper-cased; sixty-one are `TOO_LONG`.
 ///
 /// **Seen red** before the fix: the codes came back lower-case.
 #[tokio::test]
@@ -5511,15 +5617,14 @@ async fn a_type_code_is_upper_cased_in_ascii_only_within_its_limit() {
     let token = app.administrator_token().await;
 
     let accented = create_coded(&app, &token, "straße").await;
-    assert_eq!(accented.status, StatusCode::CREATED, "{}", accented.body);
-    assert_eq!(accented.body["data"]["typeCode"], "STRAßE");
+    assert_refused_at(&accented, "typeCode", "INVALID_FORMAT", "straße");
 
-    let longest = create_coded(&app, &token, &"t".repeat(64)).await;
+    let longest = create_coded(&app, &token, &"t".repeat(60)).await;
     assert_eq!(longest.status, StatusCode::CREATED, "{}", longest.body);
-    assert_eq!(longest.body["data"]["typeCode"], "T".repeat(64));
+    assert_eq!(longest.body["data"]["typeCode"], "T".repeat(60));
 
-    let too_long = create_coded(&app, &token, &"u".repeat(65)).await;
-    assert_refused_at(&too_long, "typeCode", "TOO_LONG", "65 letters");
+    let too_long = create_coded(&app, &token, &"u".repeat(61)).await;
+    assert_refused_at(&too_long, "typeCode", "TOO_LONG", "61 letters");
 }
 
 /// **#873 c5: a create colliding in case with a live type of the tenant is a

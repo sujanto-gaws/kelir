@@ -141,7 +141,15 @@ const WORKFLOW_PATH = 'workflows.0.workflowDefinitionId'
  * listed above the form by `FormUnplacedErrors`, so a refused save always says
  * why. Each chooser is drawn in every mode, so the list does not change with it.
  */
-const PLACED = ['typeCode', 'name', 'targetEntityType', 'formId', 'listId', WORKFLOW_PATH]
+const PLACED = [
+  'typeCode',
+  'name',
+  'category',
+  'targetEntityType',
+  'formId',
+  'listId',
+  WORKFLOW_PATH,
+]
 
 /** The field-level message for one path, if the server named it. */
 function messageFor(path: string): string {
@@ -579,7 +587,17 @@ async function reload(): Promise<void> {
             v-model="category"
             data-testid="type-category"
             placeholder="PROCUREMENT"
+            :invalid="Boolean(messageFor('category'))"
+            :described-by="messageFor('category') ? 'type-category-message' : undefined"
           />
+          <p
+            v-if="messageFor('category')"
+            id="type-category-message"
+            class="text-xs text-destructive"
+            data-testid="type-category-message"
+          >
+            {{ messageFor('category') }}
+          </p>
         </div>
 
         <div class="space-y-2">

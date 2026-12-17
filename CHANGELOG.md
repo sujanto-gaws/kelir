@@ -61,6 +61,20 @@ a major version (release process §1).
   hold the creation refusal: after a rollback, a type bound to a deprecated
   revision takes new documents again until it is bound to a published one.
 
+- **A new document type's code, and a new or changed category, must be a
+  code** ([#1153](https://github.com/sujanto-gaws/kelir/issues/1153)). An
+  integration that creates types with a hyphen, a space or more than 60
+  characters in `typeCode`, or writes a `category` such as `Procurement`, now
+  gets a 422: see *Changed*. Types already stored need no change. To list the
+  ones holding a value that could not be written today:
+
+  ```sql
+  SELECT tenant_id, type_code, category FROM document_types
+  WHERE deleted_at IS NULL
+    AND (upper(type_code) !~ '^[A-Z][A-Z0-9_]*$' OR length(type_code) > 60
+         OR category !~ '^[A-Z][A-Z0-9_]*$');
+  ```
+
 ### Added
 
 - **A form or workflow definition write can be checked without storing it**
@@ -137,6 +151,20 @@ a major version (release process §1).
   would be accepted without storing it (K5, [#1140](https://github.com/sujanto-gaws/kelir/issues/1140)); and FR-API-010, a published stability policy for `/api/v1` (K6, [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
   NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. ~~Nothing is built yet.~~ FR-RAD-014 has since been built
   (K3, under *Added*), ~~the other three are not~~ and so has FR-API-009 (K5, under *Added*); the other two are not (restated 2026-12-16 and 2026-12-17, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
+
+- **The document-type API and DTDS agree on a type's code, category, name
+  and priorities** ([#1153](https://github.com/sujanto-gaws/kelir/issues/1153),
+  DTDS R-5). Creating a type refuses a `typeCode` that, trimmed and
+  upper-cased, is outside `^[A-Z][A-Z0-9_]*$` or over 60 characters, where
+  any text of up to 64 was stored. Creating one, or changing its category,
+  refuses a `category` outside the same pattern; a category is not
+  upper-cased first. Both answer 422, `INVALID_FORMAT` or `TOO_LONG`, and the
+  document type dialog shows the category's under its field. A type stored
+  before keeps its code and category, and an update that sends the stored
+  category back is accepted. DTDS gains the API's limits: 200 characters for
+  `name`, 64 for `category`, and unique workflow priorities (its rule S11).
+  Two differences stand, noted in DTDS: the default priority, and the record
+  types a type may govern. Nothing is migrated.
 
 ### Fixed
 

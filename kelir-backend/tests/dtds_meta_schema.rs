@@ -11,9 +11,10 @@
 //!
 //! **No DTDS validator exists** (ADR-0053 §2). The document type API takes a
 //! different shape, `CreateDocumentTypeRequest`, and validates it in
-//! `document_type::domain`. Where the two decide one fixture differently, a
-//! `gap_` test below names the difference and asserts it as it stands, so
-//! closing one fails the test that names it rather than passing unnoticed.
+//! `document_type::domain`. The product owner ruled on the five rules the two
+//! decided differently (#1153, DTDS R-5): an `agrees_` test below holds each
+//! rule that was brought together, and a `differs_` test each difference that
+//! stands, so moving either side fails the test that names it.
 //!
 //! **The meta-schema is not self-contained.** `hooks` items `$ref` the LHCS
 //! meta-schema's `hookRegistrationEntry` by URI, and LHCS's meta-schema is not
@@ -249,14 +250,13 @@ fn refuses_one_fixture_per_section() {
     }
 }
 
-// -- Where DTDS and `document_type::domain` disagree ------------------------
+// -- Where DTDS and `document_type::domain` meet ----------------------------
 //
-// The template pattern's own gap is above. The API's shape is not DTDS's: `typeCode`, `formId` and `workflows` bind by
-// id where DTDS binds by key, `conditionExpression` is a string where DTDS's
-// `condition` is JSON Logic, `targetEntityType` stands for `masterData`, and
-// numbering is a resource of its own (`document_type::numbering`). Each test
-// below takes one value both shapes carry and shows the two deciding it
-// differently.
+// The API's shape is not DTDS's: `formId` and `workflows` bind by id where DTDS
+// binds by key, `conditionExpression` is a string where DTDS's `condition` is
+// JSON Logic, `targetEntityType` stands for `masterData`, and numbering is a
+// resource of its own (`document_type::numbering`). Each test below takes one
+// value both shapes carry and shows what the two decide.
 
 /// Whether `validate_create` accepts the request `fields` describe.
 fn domain_accepts(fields: Value) -> bool {
@@ -276,69 +276,168 @@ fn domain_accepts(fields: Value) -> bool {
     }
 }
 
-/// **Gap: the key's grammar.** DTDS refuses `documentTypeKey` outside
-/// `^[a-z][a-z0-9_]*$` or past 60 characters; the API bounds `typeCode` at 64
-/// and checks no grammar.
+/// The key's grammar and length (#1153: the API moved). DTDS writes the key in
+/// lower case and Kelir stores it upper-cased, so each is sent as DTDS has it.
 #[test]
-fn gap_the_type_key_grammar_and_length() {
+fn agrees_on_the_type_key_grammar_and_length() {
     let validator = validator();
-    let long = "a".repeat(61);
+    let (longest, long) = ("a".repeat(60), "a".repeat(61));
 
-    for key in ["purchase-requisition", long.as_str()] {
-        assert!(!validator.is_valid(&with(|a| a["documentTypeKey"] = json!(key))));
-        assert!(
+    for (key, accepted) in [
+        ("purchase_requisition", true),
+        ("p2", true),
+        (longest.as_str(), true),
+        (long.as_str(), false),
+        ("purchase-requisition", false),
+        ("purchase requisition", false),
+        ("_purchase", false),
+        ("2p", false),
+        ("pö", false),
+        ("", false),
+    ] {
+        assert_eq!(
+            validator.is_valid(&with(|a| a["documentTypeKey"] = json!(key))),
+            accepted,
+            "DTDS, `{key}`"
+        );
+        assert_eq!(
             domain_accepts(json!({ "typeCode": key })),
-            "domain.rs now refuses `{key}`: the gap is closed, so this test goes"
+            accepted,
+            "the API, `{key}`"
         );
     }
 }
 
-/// **Gap: the category's grammar.** DTDS refuses a `category` outside
-/// `^[A-Z][A-Z0-9_]*$`; the API bounds it at 64 characters only.
+/// The category's grammar (#1153: the API moved) and length (DTDS moved).
 #[test]
-fn gap_the_category_grammar() {
-    assert!(!validator().is_valid(&with(|a| a["category"] = json!("Procurement"))));
-    assert!(domain_accepts(json!({ "category": "Procurement" })));
+fn agrees_on_the_category_grammar_and_length() {
+    let validator = validator();
+    let (longest, long) = ("A".repeat(64), "A".repeat(65));
+
+    for (category, accepted) in [
+        ("PROCUREMENT", true),
+        ("MASTER_DATA_2", true),
+        (longest.as_str(), true),
+        (long.as_str(), false),
+        ("Procurement", false),
+        ("HUMAN RESOURCES", false),
+        ("_HR", false),
+        ("2HR", false),
+    ] {
+        assert_eq!(
+            validator.is_valid(&with(|a| a["category"] = json!(category))),
+            accepted,
+            "DTDS, `{category}`"
+        );
+        assert_eq!(
+            domain_accepts(json!({ "category": category })),
+            accepted,
+            "the API, `{category}`"
+        );
+    }
 }
 
-/// **Gap: the name's length.** The API refuses a `name` past 200 characters
-/// (`document_types.name VARCHAR(200)`); DTDS sets no maximum.
+/// The name's length (#1153: DTDS moved), counted in characters by both.
 #[test]
-fn gap_the_name_length() {
-    let name = "n".repeat(201);
+fn agrees_on_the_name_length() {
+    let validator = validator();
 
-    assert!(validator().is_valid(&with(|a| a["name"] = json!(name))));
-    assert!(!domain_accepts(json!({ "name": name })));
+    for (length, accepted) in [(200, true), (201, false)] {
+        let name = "é".repeat(length);
+
+        assert_eq!(
+            validator.is_valid(&with(|a| a["name"] = json!(name))),
+            accepted,
+            "DTDS, {length}"
+        );
+        assert_eq!(
+            domain_accepts(json!({ "name": name })),
+            accepted,
+            "the API, {length}"
+        );
+    }
 }
 
-/// **Gap: which records a type may govern.** DTDS's `masterData.entityType`
-/// admits seven; the API's `targetEntityType` admits the two this build can
-/// route a change for, PARTY and FACILITY.
+/// Two selection rules at one priority (#1153: DTDS moved). **The meta-schema
+/// still accepts them**, because JSON Schema cannot compare one property across
+/// an array's items: DTDS refuses them by its rule S11, held here by its text
+/// until an activation validator exists to ask.
 #[test]
-fn gap_the_governed_entity_vocabulary() {
-    assert!(validator().is_valid(&with(|a| {
-        a["masterData"] = json!({ "entityType": "SUPPLIER", "allowedActions": ["UPDATE"] })
-    })));
-    assert!(!domain_accepts(json!({ "targetEntityType": "SUPPLIER" })));
-}
-
-/// **Gap: two selection rules at one priority.** DTDS allows it; the API
-/// refuses it, since the first match wins and row order would then decide.
-/// (Their defaults differ too: DTDS's is 100, the API's 1.)
-#[test]
-fn gap_a_shared_selection_priority() {
+fn agrees_on_a_shared_selection_priority_by_rule_s11() {
     assert!(validator().is_valid(&with(|a| {
         a["workflowSelectionRules"] = json!([
             { "workflowKey": "standard", "condition": { "==": [1, 1] }, "priority": 10 },
             { "workflowKey": "fallback", "priority": 10 }
         ])
     })));
+    let text = specification("Document Type Definition Schema.md");
+    let s11 = text
+        .lines()
+        .find(|line| line.starts_with("| **S11** | ERROR |"))
+        .expect("§8 carries S11 as an ERROR");
+    assert!(
+        s11.contains("workflowSelectionRules[].priority`") && s11.contains("unique"),
+        "{s11}"
+    );
 
-    let binding = |id: &str| json!({ "workflowDefinitionId": id, "priority": 10 });
-    assert!(!domain_accepts(json!({
-        "workflows": [
-            binding("01890000-0000-7000-8000-000000000001"),
-            binding("01890000-0000-7000-8000-000000000002")
-        ]
-    })));
+    let binding =
+        |id: &str, priority: i32| json!({ "workflowDefinitionId": id, "priority": priority });
+    let pair = |second: i32| {
+        domain_accepts(json!({ "workflows": [
+            binding("01890000-0000-7000-8000-000000000001", 10),
+            binding("01890000-0000-7000-8000-000000000002", second)
+        ] }))
+    };
+    assert!(!pair(10));
+    assert!(pair(20));
+}
+
+/// **Stands (#1153): an omitted priority.** DTDS's default is 100 and the
+/// API's is 1, so an exporter writes the stored number rather than omitting it.
+#[test]
+fn differs_on_the_default_priority() {
+    let schema = canonical();
+    assert_eq!(
+        schema["properties"]["workflowSelectionRules"]["items"]["properties"]["priority"]
+            ["default"],
+        json!(100)
+    );
+
+    let request: CreateDocumentTypeRequest = serde_json::from_value(json!({
+        "typeCode": "PR",
+        "name": "N",
+        "workflows": [{ "workflowDefinitionId": "01890000-0000-7000-8000-000000000001" }]
+    }))
+    .expect("the request deserializes");
+    assert_eq!(request.workflows[0].priority, 1);
+}
+
+/// **Stands (#1153): which records a type may govern.** DTDS's
+/// `masterData.entityType` admits seven; the API's `targetEntityType` admits
+/// the two this build can route a change for. Widening the API fails this test.
+#[test]
+fn differs_on_the_governed_entity_vocabulary() {
+    let validator = validator();
+
+    for (entity, governed) in [
+        ("PARTY", true),
+        ("FACILITY", true),
+        ("SUPPLIER", false),
+        ("CUSTOMER", false),
+        ("EMPLOYEE", false),
+        ("PRODUCT", false),
+        ("SERVICE", false),
+    ] {
+        assert!(
+            validator.is_valid(&with(|a| {
+                a["masterData"] = json!({ "entityType": entity, "allowedActions": ["UPDATE"] })
+            })),
+            "DTDS, {entity}"
+        );
+        assert_eq!(
+            domain_accepts(json!({ "targetEntityType": entity })),
+            governed,
+            "the API, {entity}"
+        );
+    }
 }
