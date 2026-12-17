@@ -222,7 +222,7 @@ const EXEMPT: [(&str, &str, &str); 4] = [
 
 /// **Every mutating operation that writes an audit row.** [`setup`] holds each
 /// one's cell, and a name here with no cell there fails the walk.
-const CELLS: [&str; 79] = [
+const CELLS: [&str; 84] = [
     // Authentication.
     "POST /api/v1/auth/login",
     "POST /api/v1/auth/logout",
@@ -258,6 +258,11 @@ const CELLS: [&str; 79] = [
     "DELETE /api/v1/identity/roles/{id}",
     "POST /api/v1/identity/delegations",
     "DELETE /api/v1/identity/delegations/{id}",
+    "POST /api/v1/identity/service-accounts",
+    "PUT /api/v1/identity/service-accounts/{id}",
+    "DELETE /api/v1/identity/service-accounts/{id}",
+    "POST /api/v1/identity/service-accounts/{id}/tokens",
+    "POST /api/v1/identity/service-accounts/{id}/tokens/{tokenId}/revoke",
     // Integration.
     "POST /api/v1/integration/external-systems",
     "PUT /api/v1/integration/external-systems/{id}",
@@ -858,6 +863,10 @@ async fn user_id(app: &TestApp, username: &str) -> Uuid {
         .expect("the user")
 }
 
+fn api_token_request() -> Value {
+    json!({ "name": "walk", "permissionCodes": ["identity:role:read"], "expiresInDays": 1 })
+}
+
 fn id_of(data: &Value) -> Uuid {
     data["id"]
         .as_str()
@@ -1070,6 +1079,19 @@ impl Walk {
     async fn role(&mut self) -> Uuid {
         let code = format!("ROLE-WALK-{}", self.next());
         fixtures::create_role_with_permissions(&self.app.pool, SYSTEM_TENANT_ID, &code, &[]).await
+    }
+
+    async fn service_account(&mut self) -> Uuid {
+        let username = format!("walk.account{}", self.next());
+        id_of(
+            &self
+                .post(
+                    "/api/v1/identity/service-accounts",
+                    json!({ "username": username, "displayName": "Made by the walk",
+                            "roleIds": [fixtures::ADMIN_ROLE_ID] }),
+                )
+                .await,
+        )
     }
 
     async fn delegation(&mut self) -> Uuid {
@@ -1806,6 +1828,66 @@ async fn setup(walk: &mut Walk, name: &str) -> Option<Cell> {
                 "Identity.DelegationEnded",
                 "DELEGATION",
                 Known(delegation),
+            )
+        }
+        "POST /api/v1/identity/service-accounts" => {
+            let username = format!("walk.account{}", walk.next());
+            cell(
+                walk.admin(),
+                "/api/v1/identity/service-accounts".into(),
+                Body::Json(json!({ "username": username, "displayName": "Made by the walk" })),
+                "ServiceAccount.Created",
+                "SERVICE_ACCOUNT",
+                Answered,
+            )
+        }
+        "PUT /api/v1/identity/service-accounts/{id}" => {
+            let account = walk.service_account().await;
+            cell(
+                walk.admin(),
+                format!("/api/v1/identity/service-accounts/{account}"),
+                Body::Json(json!({ "displayName": "Renamed by the walk" })),
+                "ServiceAccount.Updated",
+                "SERVICE_ACCOUNT",
+                Known(account),
+            )
+        }
+        "DELETE /api/v1/identity/service-accounts/{id}" => {
+            let account = walk.service_account().await;
+            cell(
+                walk.admin(),
+                format!("/api/v1/identity/service-accounts/{account}"),
+                Body::Empty,
+                "ServiceAccount.Deleted",
+                "SERVICE_ACCOUNT",
+                Known(account),
+            )
+        }
+        "POST /api/v1/identity/service-accounts/{id}/tokens" => {
+            let account = walk.service_account().await;
+            cell(
+                walk.admin(),
+                format!("/api/v1/identity/service-accounts/{account}/tokens"),
+                Body::Json(api_token_request()),
+                "ApiToken.Issued",
+                "API_TOKEN",
+                Answered,
+            )
+        }
+        "POST /api/v1/identity/service-accounts/{id}/tokens/{tokenId}/revoke" => {
+            let tokens = format!(
+                "/api/v1/identity/service-accounts/{}/tokens",
+                walk.service_account().await
+            );
+            let issued = walk.post(&tokens, api_token_request()).await;
+            let token = id_of(&issued);
+            cell(
+                walk.admin(),
+                format!("{tokens}/{token}/revoke"),
+                Body::Empty,
+                "ApiToken.Revoked",
+                "API_TOKEN",
+                Known(token),
             )
         }
 

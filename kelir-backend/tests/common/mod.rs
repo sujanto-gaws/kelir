@@ -1020,6 +1020,7 @@ fn test_config(serving_url: &str, owner_url: &str) -> AppConfig {
         // the whole truth and X-Forwarded-For must not be read. This is also the
         // production default (see `middleware::client_address`).
         trusted_proxy_hops: 0,
+        api_token_max_life_days: 90,
         // The production default: no private range is reachable, and loopback
         // is refused. A test that calls a mock server on 127.0.0.1 turns the
         // seam on through `TestApp::spawn_with` — see
