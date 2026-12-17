@@ -204,6 +204,60 @@ where
     }
 }
 
+/// `?dryRun=true` on a definition write: run the save, report, store nothing
+/// (FR-API-009, [#1140]).
+///
+/// Absent or `false` is the write as it always was. **Any other value is a 422
+/// naming `dryRun`**, `INVALID_TYPE`, the shape a bad value in any query
+/// parameter is given ([`query_rejection`], #122), so `?dryRun=yes` never stores what the caller
+/// meant only to check. Only `dryRun` is read: a query string these routes
+/// never took is still ignored, a NUL in another key included, so a write
+/// without the flag answers exactly as before. Not a [`QueryParams`] for that
+/// reason, and because `list_route_refusals.rs` counts those as list routes.
+///
+/// [#1140]: https://github.com/sujanto-gaws/kelir/issues/1140
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DryRun(pub bool);
+
+/// The flag [`DryRun`] reads, as the OpenAPI document states it. Read by hand
+/// rather than through serde, so a value repeated is refused too.
+#[derive(Debug, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+pub struct DryRunQuery {
+    /// `true`: check the write and store nothing. The answer is 200
+    /// `DryRunReport` when the save would succeed, or the refusal the write
+    /// itself would give. `true` and `false` are the only values; any other is
+    /// a 422 `INVALID_TYPE` at `dryRun`.
+    pub dry_run: Option<bool>,
+}
+
+impl<S> FromRequestParts<S> for DryRun
+where
+    S: Send + Sync,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let query = parts.uri.query().unwrap_or_default();
+        let values: Vec<_> = form_urlencoded::parse(query.as_bytes())
+            .filter(|(key, _)| key == "dryRun")
+            .map(|(_, value)| value)
+            .collect();
+
+        match values.as_slice() {
+            [] => Ok(Self(false)),
+            [only] if only == "true" => Ok(Self(true)),
+            [only] if only == "false" => Ok(Self(false)),
+            _ => Err(AppError::validation(vec![ValidationDetail::new(
+                "dryRun",
+                "type",
+                "INVALID_TYPE",
+                "`dryRun` takes one value, `true` or `false`",
+            )])),
+        }
+    }
+}
+
 /// Turns a query-string deserialization failure into a 422 naming the parameter.
 ///
 /// 422 rather than 400, and a [`ValidationDetail`] rather than a message,

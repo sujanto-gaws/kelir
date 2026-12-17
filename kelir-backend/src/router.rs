@@ -12,7 +12,7 @@ use crate::modules::{
     activity, attachment, audit, auth, comment, document, document_type, identity, integration,
     master_data, notification, organization, rad, reporting, task_inbox, workflow,
 };
-use crate::response::{ErrorBody, ErrorEnvelope, PageMeta};
+use crate::response::{DryRunReport, ErrorBody, ErrorEnvelope, PageMeta};
 use crate::state::AppState;
 
 /// The generated OpenAPI document (FR-API-004).
@@ -381,6 +381,7 @@ use crate::state::AppState;
         ErrorBody,
         ValidationDetail,
         PageMeta,
+        DryRunReport,
     )),
     tags(
         (name = "operations", description = "Health, readiness and build information"),

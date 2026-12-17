@@ -10,6 +10,7 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use uuid::Uuid;
@@ -26,9 +27,9 @@ use super::domain::{
 use super::service;
 use super::service::render::{ListRow, RowQuery};
 use crate::error::AppError;
-use crate::extract::{JsonBody, PathParam, QueryParams};
+use crate::extract::{DryRun, DryRunQuery, JsonBody, PathParam, QueryParams};
 use crate::middleware::auth::Authenticated;
-use crate::response::{ItemEnvelope, ListEnvelope};
+use crate::response::{DryRunReport, ItemEnvelope, ListEnvelope, Written};
 use crate::state::AppState;
 
 pub fn routes() -> Router<AppState> {
@@ -138,8 +139,10 @@ async fn get_form(
 
 #[utoipa::path(
     post, path = "/api/v1/rad/forms", tag = "rad",
+    params(DryRunQuery),
     request_body = CreateFormRequest,
     responses(
+        (status = 200, description = "dryRun=true, and the save would succeed: nothing is stored, and the answer says whether a publish of it would be refused, and why", body = DryRunReport),
         (status = 201, description = "Created as revision 1, in DRAFT", body = Form),
         (status = 409, description = "That formKey already has revisions"),
         (status = 422, description = "The definition is not JFSS, or uses an operator no registry approves. A blank formKey or title is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797)")
@@ -149,18 +152,20 @@ async fn get_form(
 async fn create_form(
     State(state): State<AppState>,
     caller: Authenticated,
+    dry_run: DryRun,
     JsonBody(request): JsonBody<CreateFormRequest>,
-) -> Result<(StatusCode, Json<ItemEnvelope<Form>>), AppError> {
-    let form = service::form::create_form(&state, &caller, request).await?;
+) -> Result<Response, AppError> {
+    let written = service::form::create_form(&state, &caller, request, dry_run).await?;
 
-    Ok((StatusCode::CREATED, Json(ItemEnvelope::new(form))))
+    Ok(written.respond(StatusCode::CREATED))
 }
 
 #[utoipa::path(
     put, path = "/api/v1/rad/forms/{id}", tag = "rad",
+    params(DryRunQuery),
     request_body = UpdateFormRequest,
     responses(
-        (status = 200, description = "Updated", body = Form),
+        (status = 200, description = "Updated; or, under dryRun=true, nothing is stored and the body is a DryRunReport saying whether a publish of it would be refused, and why", body = Written<Form>),
         (status = 404, description = "No such form definition"),
         (status = 422, description = "The revision is published, or the definition is invalid. A title sent blank is REQUIRED; blank is whitespace or a code point that shows nothing, such as U+200B or U+FEFF (#797)")
     ),
@@ -170,11 +175,12 @@ async fn update_form(
     State(state): State<AppState>,
     caller: Authenticated,
     PathParam(id): PathParam<Uuid>,
+    dry_run: DryRun,
     JsonBody(request): JsonBody<UpdateFormRequest>,
-) -> Result<Json<ItemEnvelope<Form>>, AppError> {
-    Ok(Json(ItemEnvelope::new(
-        service::form::update_form(&state, &caller, id, request).await?,
-    )))
+) -> Result<Response, AppError> {
+    let written = service::form::update_form(&state, &caller, id, request, dry_run).await?;
+
+    Ok(written.respond(StatusCode::OK))
 }
 
 #[utoipa::path(
@@ -223,8 +229,10 @@ async fn deprecate_form(
 
 #[utoipa::path(
     post, path = "/api/v1/rad/forms/{id}/revisions", tag = "rad",
+    params(DryRunQuery),
     request_body = UpdateFormRequest,
     responses(
+        (status = 200, description = "dryRun=true, and the save would succeed: nothing is stored, and the answer says whether a publish of it would be refused, and why", body = DryRunReport),
         (status = 201, description = "The next revision, in DRAFT", body = Form),
         (status = 404, description = "No such form definition"),
         (status = 422, description = "The definition is invalid")
@@ -235,11 +243,12 @@ async fn create_revision(
     State(state): State<AppState>,
     caller: Authenticated,
     PathParam(id): PathParam<Uuid>,
+    dry_run: DryRun,
     JsonBody(request): JsonBody<UpdateFormRequest>,
-) -> Result<(StatusCode, Json<ItemEnvelope<Form>>), AppError> {
-    let form = service::form::create_revision(&state, &caller, id, request).await?;
+) -> Result<Response, AppError> {
+    let written = service::form::create_revision(&state, &caller, id, request, dry_run).await?;
 
-    Ok((StatusCode::CREATED, Json(ItemEnvelope::new(form))))
+    Ok(written.respond(StatusCode::CREATED))
 }
 
 #[utoipa::path(

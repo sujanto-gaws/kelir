@@ -25,7 +25,16 @@
 //! It is not reversible. A deprecated revision stays listed and readable, and
 //! [`create_revision`] from it makes the next draft.
 //!
+//! # A dry run is the save, rolled back
+//!
+//! FR-API-009 ([#1140]). Under `?dryRun=true`, [`create_form`], [`update_form`]
+//! and [`create_revision`] run every check and statement they run for real,
+//! then [`checked`] rolls the transaction back before the commit and the audit
+//! record, and reports what [`publish_form`] would refuse the revision as saved
+//! for (`publish_refusals`, the one list both read). A refusal is the save's own.
+//!
 //! [#1139]: https://github.com/sujanto-gaws/kelir/issues/1139
+//! [#1140]: https://github.com/sujanto-gaws/kelir/issues/1140
 
 use serde_json::{json, Value};
 use sqlx::PgExecutor;
@@ -40,9 +49,10 @@ use super::super::{
     FORM_CREATE, FORM_DELETE, FORM_DEPRECATE, FORM_PUBLISH, FORM_READ, FORM_UPDATE,
 };
 use crate::error::{AppError, ValidationDetail};
+use crate::extract::DryRun;
 use crate::middleware::auth::Authenticated;
 use crate::modules::audit::{self, domain::ObjectType, AuditEntry, ChangeSet};
-use crate::response::PageMeta;
+use crate::response::{DryRunReport, PageMeta, Written};
 use crate::state::AppState;
 use crate::utils::search::search_term;
 
@@ -103,7 +113,8 @@ pub async fn create_form(
     state: &AppState,
     caller: &Authenticated,
     request: CreateFormRequest,
-) -> Result<Form, AppError> {
+    dry_run: DryRun,
+) -> Result<Written<Form>, AppError> {
     caller.require(FORM_CREATE)?;
     validate_create_form(&request)?;
 
@@ -152,6 +163,10 @@ pub async fn create_form(
     // commit, so a fault on the read stores nothing (#1061).
     let created = load(&mut *transaction, tenant_id, id).await?;
 
+    if dry_run.0 {
+        return checked(transaction, &created).await;
+    }
+
     transaction.commit().await?;
 
     audit::record_or_warn(
@@ -181,7 +196,7 @@ pub async fn create_form(
     )
     .await;
 
-    Ok(created)
+    Ok(Written::Stored(created))
 }
 
 pub async fn update_form(
@@ -189,7 +204,8 @@ pub async fn update_form(
     caller: &Authenticated,
     id: Uuid,
     request: UpdateFormRequest,
-) -> Result<Form, AppError> {
+    dry_run: DryRun,
+) -> Result<Written<Form>, AppError> {
     caller.require(FORM_UPDATE)?;
     validate_update_form(&request)?;
 
@@ -237,6 +253,10 @@ pub async fn update_form(
 
     let after = load(&mut *transaction, tenant_id, id).await?;
 
+    if dry_run.0 {
+        return checked(transaction, &after).await;
+    }
+
     transaction.commit().await?;
 
     // What changed, not what was requested (#135). The definition is compared
@@ -271,7 +291,7 @@ pub async fn update_form(
     )
     .await;
 
-    Ok(after)
+    Ok(Written::Stored(after))
 }
 
 /// Publishes a draft revision, fixing it for every document that pins it.
@@ -323,16 +343,7 @@ pub async fn publish_form(
     // live and is discovered by the first person to fill it in. **The stored
     // definition is what goes live, so the stored definition is what is
     // checked.**
-    let mut details = jfss::validate_definition(&before.definition);
-
-    // **A publish's own check, after the shared one and only when it is clean**
-    // (#822, D-135; #936, D-137 B). A draft may hold a path no one can name, or
-    // a `calculate` reading the whole record, until it goes live, so this cannot
-    // be in the validator a save runs, and a definition that is not valid has a
-    // worse fault to fix first.
-    if details.is_empty() {
-        details = engine::computed_path_errors(&before.definition);
-    }
+    let details = publish_refusals(&before.definition);
 
     if !details.is_empty() {
         return Err(AppError::validation(details));
@@ -473,7 +484,8 @@ pub async fn create_revision(
     caller: &Authenticated,
     id: Uuid,
     request: UpdateFormRequest,
-) -> Result<Form, AppError> {
+    dry_run: DryRun,
+) -> Result<Written<Form>, AppError> {
     // The permission to create a form, not to update one: this makes a new row.
     caller.require(FORM_CREATE)?;
     validate_update_form(&request)?;
@@ -525,6 +537,10 @@ pub async fn create_revision(
 
     let created = load(&mut *transaction, tenant_id, new_id).await?;
 
+    if dry_run.0 {
+        return checked(transaction, &created).await;
+    }
+
     transaction.commit().await?;
 
     audit::record_or_warn(
@@ -549,7 +565,7 @@ pub async fn create_revision(
     )
     .await;
 
-    Ok(created)
+    Ok(Written::Stored(created))
 }
 
 pub async fn delete_form(
@@ -592,6 +608,37 @@ pub async fn delete_form(
     .await;
 
     Ok(())
+}
+
+/// What [`publish_form`] would refuse `definition` for: the details of its 422,
+/// in order, or none. A dry run of a save reports the same list (#1140).
+fn publish_refusals(definition: &Value) -> Vec<ValidationDetail> {
+    let details = jfss::validate_definition(definition);
+
+    // **A publish's own check, after the shared one and only when it is clean**
+    // (#822, D-135; #936, D-137 B). A draft may hold a path no one can name, or
+    // a `calculate` reading the whole record, until it goes live, so this cannot
+    // be in the validator a save runs, and a definition that is not valid has a
+    // worse fault to fix first.
+    if details.is_empty() {
+        engine::computed_path_errors(definition)
+    } else {
+        details
+    }
+}
+
+/// Ends a dry run (FR-API-009, #1140): the save has run whole, every check and
+/// statement of it, and is rolled back; the revision as saved is then checked
+/// as a publish would check it. Nothing is audited, because nothing happened.
+async fn checked(
+    transaction: sqlx::PgTransaction<'_>,
+    saved: &Form,
+) -> Result<Written<Form>, AppError> {
+    transaction.rollback().await?;
+
+    Ok(Written::DryRun(DryRunReport::new(publish_refusals(
+        &saved.definition,
+    ))))
 }
 
 /// A stable stand-in for the definition in an audit record: `{bytes,
