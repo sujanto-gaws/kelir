@@ -131,14 +131,12 @@ a major version (release process §1).
 
 ### Changed
 
-- **The SRS names four Kelir Studio prerequisites** ([#1143](https://github.com/sujanto-gaws/kelir/issues/1143),
-  [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), [#1140](https://github.com/sujanto-gaws/kelir/issues/1140),
-  [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)). All `Should`: FR-AUTH-009, an expiring, revocable
-  API credential for a non-interactive client, limited to a subset of permissions (K2); FR-RAD-014, deprecating
-  a published form definition revision (K3); FR-API-009, asking whether a form or workflow definition write
-  would be accepted without storing it (K5); and FR-API-010, a published stability policy for `/api/v1` (K6).
+- **The SRS names four Kelir Studio prerequisites** (SRS v0.11, decision **D-164**). All `Should`: FR-AUTH-009, an expiring, revocable
+  API credential for a non-interactive client, limited to a subset of permissions (K2, [#1143](https://github.com/sujanto-gaws/kelir/issues/1143)); FR-RAD-014, deprecating
+  a published form definition revision (K3, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)); FR-API-009, asking whether a form or workflow definition write
+  would be accepted without storing it (K5, [#1140](https://github.com/sujanto-gaws/kelir/issues/1140)); and FR-API-010, a published stability policy for `/api/v1` (K6, [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
   NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. ~~Nothing is built yet.~~ FR-RAD-014 has since been built
-  (K3, under *Added*); the other three are not (restated 2026-12-16, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
+  (K3, under *Added*), ~~the other three are not~~ and so has FR-API-009 (K5, under *Added*); the other two are not (restated 2026-12-16 and 2026-12-17, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
 
 ### Fixed
 
