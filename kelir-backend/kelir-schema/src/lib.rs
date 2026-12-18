@@ -5,8 +5,9 @@
 //! nothing else: the JFSS validator ([`rad::domain::jfss`]) and the rule
 //! engine and registries it calls, the JWSS validator
 //! ([`workflow::domain::jwss`]) with its graph and task types, the hook
-//! registration check ([`hook::registration`]), and the JFSS, JWSS and DTDS
-//! meta-schemas. A rule that needs tenant state takes it as an argument, as
+//! registration check ([`hook::registration`]), and the JFSS, JWSS, LHCS and
+//! DTDS meta-schemas, DTDS's compiled by [`document_type::validator`]. A rule
+//! that needs tenant state takes it as an argument, as
 //! [`workflow::domain::jwss::dead_role_errors`] takes the live roles; the read
 //! is the server's.
 //!

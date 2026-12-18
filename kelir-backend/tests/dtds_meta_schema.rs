@@ -17,17 +17,15 @@
 //! stands, so moving either side fails the test that names it.
 //!
 //! **The meta-schema is not self-contained.** `hooks` items `$ref` the LHCS
-//! meta-schema's `hookRegistrationEntry` by URI, and LHCS's meta-schema is not
-//! extracted. The test registers LHCS's fenced block under that URI; a
-//! consumer compiling the crate's copy has to do the same.
+//! meta-schema's `hookRegistrationEntry` by URI. The crate compiles it with its
+//! own LHCS copy registered under that URI (`document_type::validator`, #1154),
+//! and the tests here use that validator, so they judge what a consumer gets.
 
 use std::path::{Path, PathBuf};
 
 use kelir_backend::error::AppError;
 use kelir_backend::modules::document_type::domain::{validate_create, CreateDocumentTypeRequest};
 use serde_json::{json, Value};
-
-const LHCS_ID: &str = "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json";
 
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -64,20 +62,8 @@ fn canonical() -> Value {
     read_json(&repository_root().join("docs/schema/dtds-meta-v1.0.0.json"))
 }
 
-fn validator() -> jsonschema::Validator {
-    let lhcs = last_block(&specification("Lifecycle Hook Contract.md"));
-    let registry = jsonschema::Registry::new()
-        .add(LHCS_ID, lhcs)
-        .expect("the LHCS URI parses")
-        .prepare()
-        .expect("the LHCS meta-schema registers");
-    let schema: Value =
-        serde_json::from_str(kelir_schema::document_type::META_SCHEMA).expect("the copy parses");
-
-    jsonschema::options()
-        .with_registry(&registry)
-        .build(&schema)
-        .expect("the crate's DTDS meta-schema compiles")
+fn validator() -> &'static jsonschema::Validator {
+    kelir_schema::document_type::validator()
 }
 
 /// §9's example: the one complete aggregate the specification carries.

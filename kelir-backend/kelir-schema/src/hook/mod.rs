@@ -12,6 +12,16 @@ pub mod registration;
 
 pub use domain::{HandlerKind, HandlerReference, Registration, Source};
 
+/// `docs/schema/lhcs-meta-v1.0.0.json`, copied here because the release image
+/// builds from `kelir-backend` alone and cannot read `docs/`.
+/// `kelir-backend/tests/lhcs_meta_schema.rs` compares the two. The DTDS
+/// meta-schema references its `hookRegistrationEntry`, so
+/// [`crate::document_type::validator`] registers it under [`META_SCHEMA_ID`].
+pub const META_SCHEMA: &str = include_str!("lhcs-meta-v1.0.0.json");
+
+/// The `$id` of [`META_SCHEMA`], the URI other meta-schemas `$ref` it by.
+pub const META_SCHEMA_ID: &str = "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json";
+
 /// The before-hook a JWSS `guards` entry registers (architectures/01 §12.3).
 pub const BEFORE_WORKFLOW_TRANSITION: &str = "before_workflow_transition";
 
