@@ -15,11 +15,10 @@ import {
   type FakeReply,
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
-import { jwssViolations } from '@/lib/testing/jwss-meta-schema'
-import { press, tabTo } from '@/lib/testing/keyboard'
+import { jwssViolations, press, tabTo } from '@kelir/builders/testing'
 import { useAuthStore } from '@/stores/auth'
 import type { CurrentUser } from '@/types/auth'
-import type { JwssDefinition } from '@/types/workflow'
+import type { JwssDefinition } from '@kelir/builders/types'
 import { useBreadcrumbStore } from '@/stores/breadcrumb'
 
 /**

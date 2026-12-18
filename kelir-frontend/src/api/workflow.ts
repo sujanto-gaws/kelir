@@ -1,5 +1,6 @@
 import { getItem, getPage, postItem, putItem, withoutBlanks } from './client'
-import type { Page, SearchPageQuery } from '@/types/api'
+import type { SearchPageQuery } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type {
   CreateWorkflowRequest,
   UpdateWorkflowRequest,

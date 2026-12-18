@@ -31,8 +31,8 @@
 //! above the evaluator.
 //!
 //! The frontend's half of the form corpus is
-//! `src/features/rad/renderer/formParity.spec.ts` rather than
-//! `src/lib/jsonlogic.parity.spec.ts` — that file deliberately contains no Vue,
+//! `packages/builders/src/form-builder/formParity.spec.ts` rather than
+//! `packages/builders/src/engine/jsonlogic.parity.spec.ts` — that file deliberately contains no Vue,
 //! and the client's answer to a whole form is a *rendered form*'s answer.
 //!
 //! [#164]: https://github.com/sujanto-gaws/kelir/issues/164

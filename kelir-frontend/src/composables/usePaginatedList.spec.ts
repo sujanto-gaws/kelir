@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { usePaginatedList } from './usePaginatedList'
 import { ApiError } from '@/api/error'
-import type { Page, PageQuery } from '@/types/api'
+import type { PageQuery } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 
 interface Row {
   id: string

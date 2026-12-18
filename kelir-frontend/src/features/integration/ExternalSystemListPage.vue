@@ -3,12 +3,12 @@ import { computed, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import { listExternalSystems } from '@/api/integration'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
+import { Select } from '@kelir/builders/ui/select'
 import {
   Table,
   TableBody,
@@ -16,7 +16,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { useListRoute } from '@/composables/useListRoute'
 import { useQueryBackedList } from '@/composables/useQueryBackedList'
 import { useAuthStore } from '@/stores/auth'

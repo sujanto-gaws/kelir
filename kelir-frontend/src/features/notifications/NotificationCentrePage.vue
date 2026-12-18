@@ -8,8 +8,8 @@ import {
   markNotificationRead,
 } from '@/api/notifications'
 import { ApiError } from '@/api/error'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
 import { useNotificationStore } from '@/stores/notifications'
 import { NOTIFICATION_TYPE_LABELS, type AppNotification } from '@/types/notification'
 

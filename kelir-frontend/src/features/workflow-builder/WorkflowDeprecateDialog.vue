@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { Alert } from '@/components/ui/alert'
-import ConfirmDialog from '@/features/admin/ConfirmDialog.vue'
+import { Alert } from '@kelir/builders/ui/alert'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 
 import type { WorkflowDeprecation } from './useWorkflowDeprecation'
 

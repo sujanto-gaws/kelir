@@ -1,5 +1,5 @@
 import { getItem, getPage, postItem, postVoid } from './client'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type { AppNotification, UnreadCount } from '@/types/notification'
 
 /**

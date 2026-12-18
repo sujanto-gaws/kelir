@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { queryFromRoute, useListRoute, type ListRoute, type ListRouteOptions } from './useListRoute'
 import { useQueryBackedList, type ListFetchQuery } from './useQueryBackedList'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 
 interface Row {
   id: string

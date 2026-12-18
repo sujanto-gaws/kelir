@@ -9,7 +9,7 @@ import {
   updateWorkflowDefinition,
 } from './workflow'
 import { installFakeBackend, type FakeBackendHandle } from '@/lib/testing/fake-backend'
-import type { JwssDefinition } from '@/types/workflow'
+import type { JwssDefinition } from '@kelir/builders/types'
 
 /**
  * The editor's calls land on the routes the backend already has

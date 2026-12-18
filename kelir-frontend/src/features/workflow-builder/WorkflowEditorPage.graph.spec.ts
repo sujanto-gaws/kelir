@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Router } from 'vue-router'
 
 import type { FakeBackendHandle, FakeReply, RecordedRequest } from '@/lib/testing/fake-backend'
-import type { JwssDefinition } from '@/types/workflow'
+import type { JwssDefinition } from '@kelir/builders/types'
 
-import { WORKFLOW_GRAPH_CEILING } from './workflowGraphMapping'
+import { WORKFLOW_GRAPH_CEILING } from '@kelir/builders/workflow-builder'
 
 /**
  * The editor's graph view (#687, **D-95** A): a tab beside the list, loaded
@@ -38,7 +38,7 @@ const graph = {
 }
 
 function mockGraph(): void {
-  vi.doMock('./WorkflowGraph.vue', async () => {
+  vi.doMock('@kelir/builders/workflow-graph', async () => {
     graph.imports += 1
 
     if (graph.hold) {
@@ -198,7 +198,7 @@ describe('WorkflowEditorPage, the graph view', () => {
   let refuse: FakeReply | null
   /** The refusal the refusal test scripts, built from the fresh registry. */
   let refusal: FakeReply
-  let keyboard: typeof import('@/lib/testing/keyboard')
+  let keyboard: typeof import('@kelir/builders/testing')
   let violations: (document: unknown) => string[]
 
   beforeEach(async () => {
@@ -217,8 +217,8 @@ describe('WorkflowEditorPage, the graph view', () => {
     const { installFakeBackend, validationReply } = await import('@/lib/testing/fake-backend')
     const { useAuthStore } = await import('@/stores/auth')
 
-    keyboard = await import('@/lib/testing/keyboard')
-    violations = (await import('@/lib/testing/jwss-meta-schema')).jwssViolations
+    keyboard = await import('@kelir/builders/testing')
+    violations = (await import('@kelir/builders/testing')).jwssViolations
 
     setActivePinia(createPinia())
     useAuthStore().$patch({

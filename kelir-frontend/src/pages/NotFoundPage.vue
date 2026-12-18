@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { RouterLink } from 'vue-router'
 
-import { Button } from '@/components/ui/button'
+import { Button } from '@kelir/builders/ui/button'
 </script>
 
 <template>

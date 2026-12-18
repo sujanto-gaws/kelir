@@ -15,17 +15,18 @@ import {
   transitionDocument,
   updateDocument,
 } from '@/api/documents'
+import { kelirBuildersHost } from '@/api/buildersHost'
 import { getForm } from '@/api/rad'
 import { ApiError } from '@/api/error'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import JfssForm from '@/features/rad/JfssForm.vue'
-import type { ValidationDetail } from '@/types/api'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
+import { provideBuildersHost } from '@kelir/builders'
+import { JfssForm } from '@kelir/builders/renderer'
+import type { DocumentStatus, ValidationDetail } from '@kelir/builders/types'
 import {
   ALLOWED_TRANSITIONS,
   DOCUMENT_STATUS_LABELS,
   type Document,
-  type DocumentStatus,
   type StatusHistoryEntry,
 } from '@/types/document'
 import type { Form } from '@/types/rad'
@@ -64,6 +65,9 @@ import type { Form } from '@/types/rad'
  * "something went wrong", which is the shape that sends a person to support
  * instead of to the field they left blank.
  */
+// The form's lookup fields ask Kelir's API for their options (ADR-0056 §2).
+provideBuildersHost(kelirBuildersHost)
+
 const route = useRoute()
 const router = useRouter()
 

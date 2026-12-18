@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import {
   Table,
   TableBody,
@@ -11,13 +11,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { deactivateUser, listUsers } from '@/api/identity'
 import { toApiError } from '@/api/client'
 import { usePaginatedList } from '@/composables/usePaginatedList'
 import { useAuthStore } from '@/stores/auth'
 import { USER_STATUS_LABELS, type User } from '@/types/identity'
-import ConfirmDialog from './ConfirmDialog.vue'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 import UserFormDialog from './UserFormDialog.vue'
 
 /**

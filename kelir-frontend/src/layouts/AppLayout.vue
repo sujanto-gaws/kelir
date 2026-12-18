@@ -23,7 +23,7 @@ import {
 } from '@lucide/vue'
 
 import { listMenus } from '@/api/rad'
-import { Button } from '@/components/ui/button'
+import { Button } from '@kelir/builders/ui/button'
 import { LOGIN_ROUTE_NAME } from '@/router/guards'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'

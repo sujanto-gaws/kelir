@@ -78,7 +78,7 @@ function versionAsset(version: string, commit: string): Plugin {
  * # Why the manifest is not enough
  *
  * The manifest names a chunk by the module it was split at. That names the
- * JSON Logic evaluator, which `lib/jsonlogic.ts` reaches with an `import()` of
+ * JSON Logic evaluator, which `@kelir/builders`'s `engine/jsonlogic.ts` reaches with an `import()` of
  * the package itself. **It does not name Unovis**, which is reached through
  * `DocumentStatusChart.vue`: the library and its d3 land inside that
  * component's chunk, under that component's key, and no key mentions them. A
@@ -286,6 +286,9 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.spec.ts'],
+    // `@kelir/builders`'s specs sit beside its code and run here, from this
+    // working directory, so the paths they resolve to `docs/schema/` and
+    // `parity/` hold (ADR-0056 §2).
+    include: ['src/**/*.spec.ts', 'packages/*/src/**/*.spec.ts'],
   },
 })

@@ -1,5 +1,6 @@
 import { deleteItem, getItem, getPage, postItem, postVoid, putItem, withoutBlanks } from './client'
-import type { Page, PageQuery, SearchPageQuery } from '@/types/api'
+import type { PageQuery, SearchPageQuery } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type {
   CreateDelegationRequest,
   CreateRoleRequest,

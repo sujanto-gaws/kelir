@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { pageFromQuery, useQueryBackedList, DEFAULT_PAGE_SIZE } from './useQueryBackedList'
 import { ApiError, CLIENT_ERROR_CODES } from '@/api/error'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 
 interface Row {
   id: string

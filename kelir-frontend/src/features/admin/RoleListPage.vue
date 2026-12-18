@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
 
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
 import {
   Table,
   TableBody,
@@ -13,7 +13,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { deleteRole, listPermissions, listRoles } from '@/api/identity'
 import { toApiError } from '@/api/client'
 import { useListRoute } from '@/composables/useListRoute'
@@ -25,7 +25,7 @@ import {
   type Permission,
   type Role,
 } from '@/types/identity'
-import ConfirmDialog from './ConfirmDialog.vue'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 import ReassignTaskDialog from './ReassignTaskDialog.vue'
 import RoleFormDialog from './RoleFormDialog.vue'
 import RoleOpenTasksDialog from './RoleOpenTasksDialog.vue'

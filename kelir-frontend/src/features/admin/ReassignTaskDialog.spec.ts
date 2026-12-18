@@ -12,7 +12,7 @@ import {
   type FakeHandler,
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
-import type { PageMeta } from '@/types/api'
+import type { PageMeta } from '@kelir/builders/types'
 import type { OpenTaskNeedingRole, Role, User } from '@/types/identity'
 
 const clerkRole: Role = {

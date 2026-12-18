@@ -1,6 +1,6 @@
 import { getItem, getPage, postItem } from './client'
 import type { ListFetchQuery } from '@/composables/useQueryBackedList'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type {
   DecisionAction,
   DecisionResult,

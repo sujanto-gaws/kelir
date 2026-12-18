@@ -3,12 +3,12 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { listDocuments } from '@/api/documents'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
+import { Select } from '@kelir/builders/ui/select'
 import {
   Table,
   TableBody,
@@ -16,16 +16,16 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { useListRoute } from '@/composables/useListRoute'
 import { useQueryBackedList } from '@/composables/useQueryBackedList'
 import { useAuthStore } from '@/stores/auth'
 import {
   DOCUMENT_PRIORITY_LABELS,
   DOCUMENT_STATUS_LABELS,
-  type DocumentStatus,
   type DocumentSummary,
 } from '@/types/document'
+import { type DocumentStatus } from '@kelir/builders/types'
 
 /**
  * Documents, found (FR-DOC-013, FR-SRH-001; #171).

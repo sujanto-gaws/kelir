@@ -3,11 +3,11 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { listTasks } from '@/api/tasks'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Label } from '@kelir/builders/ui/label'
+import { Select } from '@kelir/builders/ui/select'
 import {
   Table,
   TableBody,
@@ -15,7 +15,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { useListRoute } from '@/composables/useListRoute'
 import { useQueryBackedList } from '@/composables/useQueryBackedList'
 import { TASK_STATUS_LABELS, type InboxScope, type InboxTask } from '@/types/workflow'

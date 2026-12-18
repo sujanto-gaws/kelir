@@ -4,9 +4,9 @@ import { useRouter } from 'vue-router'
 
 import { toApiError } from '@/api/client'
 import { createFormRevision, deleteForm, listForms } from '@/api/rad'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import {
   Table,
   TableBody,
@@ -14,12 +14,12 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { usePaginatedList } from '@/composables/usePaginatedList'
 import { useAuthStore } from '@/stores/auth'
 import type { FormSummary } from '@/types/rad'
 
-import ConfirmDialog from './ConfirmDialog.vue'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 import FormCreateDialog from './FormCreateDialog.vue'
 
 /**

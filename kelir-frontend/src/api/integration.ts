@@ -1,6 +1,7 @@
 import { deleteItem, getItem, getPage, postItem, putItem, withoutBlanks } from './client'
 import type { ListFetchQuery } from '@/composables/useQueryBackedList'
-import type { Page, PageQuery } from '@/types/api'
+import type { PageQuery } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type {
   CreateIntegrationCredentialRequest,
   CreateIntegrationEndpointRequest,

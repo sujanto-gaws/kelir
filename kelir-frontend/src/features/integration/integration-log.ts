@@ -1,4 +1,4 @@
-import type { BadgeVariant } from '@/components/ui/badge'
+import type { BadgeVariant } from '@kelir/builders/ui/badge'
 import type { IntegrationLogStatus } from '@/types/integration'
 
 /**

@@ -5,7 +5,7 @@
 //! than a second opinion.** JFSS §6.1 scopes a rule `client`, `server` or
 //! `both`, and `both` means *"real-time UX + strict security re-evaluation"* —
 //! the same rule decided twice, by two runtimes, which S1.2.2 calls Polyglot
-//! Parity. The frontend's copy is `features/rad/renderer/validation.ts`, and
+//! Parity. The frontend's copy is `@kelir/builders`' `renderer/validation.ts`, and
 //! every function below is written against it keyword for keyword and message
 //! for message. Where the two could not be made identical the divergence is
 //! named in a comment on the spot rather than left for whoever meets it.
@@ -2083,7 +2083,7 @@ mod tests {
     /// **The verdicts the renderer's specs claim for this side, run here**
     /// (#735's server half, from the renderer half's gate, #876).
     ///
-    /// Each row is one in `kelir-frontend/src/features/rad/renderer/validation.spec.ts`:
+    /// Each row is one in `kelir-frontend/packages/builders/src/renderer/validation.spec.ts`:
     /// the *a rule parameter reads as the server reads it (#737)* block, and
     /// the rule rows of the block beside it. Those verdicts were read from this
     /// file, not run, so a change to `registry_rule`, `param_values` or

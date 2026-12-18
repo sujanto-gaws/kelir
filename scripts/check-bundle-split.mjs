@@ -4,7 +4,7 @@
  * AC4; #687; #688 G3, ADR-0046; #749).
  *
  * **D-10 bought a 588 KB gzipped evaluator on one condition: it stays off the
- * first-load path.** `lib/jsonlogic.ts` reaches for it through a dynamic
+ * first-load path.** `@kelir/builders`' `engine/jsonlogic.ts` reaches for it through a dynamic
  * `import()` so that Vite emits it as its own chunk, and a single static import
  * anywhere on that path — a store, the router, a shared helper — folds it back
  * into the entry with nothing failing and nothing said.
@@ -161,8 +161,9 @@ const SUBJECTS = [
     howToFix:
       "  D-10 accepted 588 KB gzipped of WebAssembly against json-logic-js's 4.1 KB on\n" +
       '  the basis that only a page rendering a form pays it. Reach the evaluator through\n' +
-      '  `loadEvaluator()` in src/lib/jsonlogic.ts, which is the one dynamic `import()`\n' +
-      '  that keeps the chunk separate — never by importing the package directly.',
+      '  `loadEvaluator()` in packages/builders/src/engine/jsonlogic.ts, which is the one\n' +
+      '  dynamic `import()` that keeps the chunk separate — never by importing the package\n' +
+      '  directly.',
   },
   {
     name: 'the Unovis chart library',
@@ -189,11 +190,17 @@ const SUBJECTS = [
     // 1.1.3, 2026-11-05). Kelir's own rules naming them are scoped to
     // WorkflowGraph.vue, so they ship in the graph's lazy CSS too.
     stylesheetMarker: '.vue-flow__',
+    // ADR-0056 §2, §5: the graph is reached through `@kelir/builders/workflow-graph`
+    // alone. Re-exported from a subpath a lazy page imports statically, it stays
+    // off first load and lands in that page's chunk, which checks 1 and 2 cannot
+    // see; this sees it.
+    splitAt: 'packages/builders/src/workflow-builder/graph.ts',
     howToFix:
       '  ADR-0046 took Vue Flow, dagre and the @vueuse/core Vue Flow brings on the basis\n' +
       '  that only the workflow graph pays for them. Reach them through\n' +
-      '  src/features/workflow-builder/WorkflowGraph.vue, which WorkflowEditorPage.vue loads\n' +
-      "  with `defineAsyncComponent`, and import Vue Flow's stylesheets there — never\n" +
+      '  @kelir/builders/workflow-graph (packages/builders/src/workflow-builder/WorkflowGraph.vue),\n' +
+      '  which WorkflowEditorPage.vue loads with `defineAsyncComponent`, re-exported by no\n' +
+      "  other subpath, and import Vue Flow's stylesheets there — never\n" +
       '  `@vue-flow/*`, `@dagrejs/*`, `@vueuse/core` or their CSS on a page, layout or main.ts.',
   },
   {
@@ -204,8 +211,9 @@ const SUBJECTS = [
     packages: ['vue-draggable-plus', 'sortablejs'],
     howToFix:
       '  ADR-0046 took vue-draggable-plus on the basis that only the form builder pays for\n' +
-      '  it. Import it from src/features/admin/form-builder/FormCanvasList.vue and\n' +
-      '  FormBuilderPalette.vue alone, which only FormBuilderPage.vue reaches, on a\n' +
+      '  it. Import it from packages/builders/src/form-builder/FormCanvasList.vue and\n' +
+      '  FormBuilderPalette.vue alone, which only FormBuilderPage.vue reaches, through\n' +
+      '  @kelir/builders/form-builder, on a\n' +
       '  router-lazy route — never from a store, the layout, or anything they share.',
   },
 ]
@@ -474,6 +482,31 @@ for (const subject of SUBJECTS) {
         '\n\n' +
         subject.howToFix,
     )
+  }
+
+  // --- 2b. And, where the subject names one, only the chunk split at its entry ---
+  if (subject.splitAt !== undefined) {
+    const own = manifest[subject.splitAt]
+
+    if (own === undefined) {
+      die(
+        `${subject.name} is split at ${subject.splitAt}, which the manifest does not hold, so\n` +
+          '  the check that nothing else carries it would pass by not finding it.\n\n' +
+          subject.howToFix,
+      )
+    }
+
+    const elsewhere = carriers.filter((file) => file !== own.file)
+
+    if (elsewhere.length > 0) {
+      die(
+        `${subject.name} is carried by a chunk besides the one split at ${subject.splitAt},\n` +
+          '  which means something imports it statically, as a re-export from another subpath:\n\n' +
+          elsewhere.map((file) => `    ${file}`).join('\n') +
+          '\n\n' +
+          subject.howToFix,
+      )
+    }
   }
 
   // --- 3. Nor does a first-load chunk carry its payload: an asset, or CSS ---

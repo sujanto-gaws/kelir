@@ -1,4 +1,4 @@
-import type { ValidationDetail } from '@/types/api'
+import type { ValidationDetail } from '@kelir/builders/types'
 
 /**
  * The single error type the API layer throws.

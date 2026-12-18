@@ -4,20 +4,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nextTick, toRaw } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
-import JsonLogicBuilder from '@/components/logic-builder/JsonLogicBuilder.vue'
-import type { LogicVariable } from '@/components/logic-builder/logicTree'
+import { JsonLogicBuilder, type LogicVariable } from '@kelir/builders/logic-builder'
 import {
   errorBody,
   installFakeBackend,
   type FakeBackendHandle,
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
-import { jfssViolations } from '@/lib/testing/jfss-meta-schema'
+import { jfssViolations, type } from '@kelir/builders/testing'
 import purchaseRequisition from '@/features/rad/__fixtures__/purchase-requisition.json'
-import { type } from '@/lib/testing/keyboard'
 import { useAuthStore } from '@/stores/auth'
 import type { CurrentUser } from '@/types/auth'
-import type { JfssDefinition } from '@/types/jfss'
+import type { JfssDefinition } from '@kelir/builders/types'
 
 import FormBuilderPage from './FormBuilderPage.vue'
 

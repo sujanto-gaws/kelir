@@ -3,9 +3,9 @@ import { computed, ref, watch } from 'vue'
 
 import { getDocumentWorkflow, listWorkflowHistory } from '@/api/tasks'
 import { ApiError } from '@/api/error'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import { useAuthStore } from '@/stores/auth'
 import {
   INSTANCE_STATUS_LABELS,

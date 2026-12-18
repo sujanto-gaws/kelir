@@ -2,7 +2,7 @@
 **Version:** 2.0.1  
 **Status:** Final Standard  
 **Target Stack:** Vue.js (Frontend), Rust (Backend)  
-**Last updated:** 2026-12-11 (errata E-1 to E-9; see Section 13)
+**Last updated:** 2026-12-18 (errata E-1 to E-9; see Section 13; §9.1's two implementation paths moved by ADR-0056)
 
 ---
 
@@ -305,8 +305,8 @@ JSON Logic uses **dot-notation** for array access (zero-indexed). Array aggregat
 - **Rendering:** Recursive component switching on the `role` property.
 - **State Management:** Bind `data` components to a centralized reactive store using the `key`. Use `id` for Vue's `:key`.
 - **Value Resolution on Mount:** Follow the decision procedure in S4.2.3, branching on `calculate` and `calculateMode`.
-- **Conditional & Calculation:** Use `@goplasmatic/datalogic-wasm` — the WebAssembly build of the engine the backend runs, adopted with `datalogic-rs` as decision **D-10** (2026-08-25) in place of `json-logic-js`, so the two sides agree by construction rather than by test. Load it on demand (`kelir-frontend/src/lib/jsonlogic.ts`): the payload is 588 KB gzipped and D-10 accepted that only because it stays off the first-load path. Wrap evaluations in Vue `computed` or `watch`. Build the dependency graph once from every `{"var": ...}` reference - it is already required for cycle detection (S12.2) - and recompute only the fields downstream of a change. Re-evaluating every `calculate` on every keystroke is O(fields x rows) on a form containing a datagrid.
-- **Validation:** Filter the `rules` array by `scope`. ~~Build dynamic Zod/Yup schemas.~~ Decide each rule the client may decide in the renderer's rule catalogue, `kelir-frontend/src/features/rad/renderer/validation.ts`, and leave the rest to the server, which validates every submission (erratum E-3).
+- **Conditional & Calculation:** Use `@goplasmatic/datalogic-wasm` — the WebAssembly build of the engine the backend runs, adopted with `datalogic-rs` as decision **D-10** (2026-08-25) in place of `json-logic-js`, so the two sides agree by construction rather than by test. Load it on demand (~~`kelir-frontend/src/lib/jsonlogic.ts`~~ `kelir-frontend/packages/builders/src/engine/jsonlogic.ts`, moved 2026-12-18 by [ADR-0056](../architectures/adr/0056.%20The%20Builders%20and%20the%20Form%20Renderer%20Are%20an%20npm%20Workspace%20Package%20Inside%20kelir-frontend,%20Shipped%20as%20Source%20with%20the%20UI%20Primitives.md)): the payload is 588 KB gzipped and D-10 accepted that only because it stays off the first-load path. Wrap evaluations in Vue `computed` or `watch`. Build the dependency graph once from every `{"var": ...}` reference - it is already required for cycle detection (S12.2) - and recompute only the fields downstream of a change. Re-evaluating every `calculate` on every keystroke is O(fields x rows) on a form containing a datagrid.
+- **Validation:** Filter the `rules` array by `scope`. ~~Build dynamic Zod/Yup schemas.~~ Decide each rule the client may decide in the renderer's rule catalogue, ~~`kelir-frontend/src/features/rad/renderer/validation.ts`~~ `kelir-frontend/packages/builders/src/renderer/validation.ts` (moved 2026-12-18 by ADR-0056), and leave the rest to the server, which validates every submission (erratum E-3).
 - **Array Sequencing & Uniqueness:** Intercept array mutations to enforce `sequenceKey` and real-time `uniqueBy` checks.
 
 ### 9.2 Backend (Rust)

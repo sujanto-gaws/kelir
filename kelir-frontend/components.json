@@ -5,7 +5,7 @@
   "tsConfigPath": "./tsconfig.json",
   "tailwind": {
     "config": "",
-    "css": "src/styles/main.css",
+    "css": "packages/builders/src/theme.css",
     "baseColor": "zinc",
     "cssVariables": true
   },
@@ -13,8 +13,8 @@
     "components": "@/components",
     "composables": "@/composables",
     "lib": "@/lib",
-    "utils": "@/lib/utils",
-    "ui": "@/components/ui"
+    "utils": "@kelir/builders/ui/utils",
+    "ui": "@kelir/builders/ui"
   },
   "iconLibrary": "lucide"
 }

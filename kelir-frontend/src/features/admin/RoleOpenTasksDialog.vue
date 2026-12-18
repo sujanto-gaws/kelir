@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, useSlots, watch } from 'vue'
 
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Dialog } from '@/components/ui/dialog'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
+import { Dialog } from '@kelir/builders/ui/dialog'
 import {
   Table,
   TableBody,
@@ -11,7 +11,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { listOpenTasksOfRole } from '@/api/identity'
 import { usePaginatedList } from '@/composables/usePaginatedList'
 import type { OpenTaskNeedingRole, Role } from '@/types/identity'

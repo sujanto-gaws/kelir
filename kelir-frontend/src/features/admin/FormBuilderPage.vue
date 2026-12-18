@@ -4,31 +4,33 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { useBreadcrumbName } from '@/composables/useBreadcrumbName'
 import { toApiError } from '@/api/client'
+import { kelirBuildersHost } from '@/api/buildersHost'
 import { createFormRevision, getForm, publishForm, updateForm } from '@/api/rad'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import JfssForm from '@/features/rad/JfssForm.vue'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
+import { provideBuildersHost } from '@kelir/builders'
+import { JfssForm } from '@kelir/builders/renderer'
 import { useAuthStore } from '@/stores/auth'
-import type { ValidationDetail } from '@/types/api'
-import type { JfssComponent, JfssDefinition } from '@/types/jfss'
+import type { JfssComponent, JfssDefinition, ValidationDetail } from '@kelir/builders/types'
 import type { Form } from '@/types/rad'
 
-import { scopeVariables } from './form-builder/expressionScope'
-import FormBuilderCanvas from './form-builder/FormBuilderCanvas.vue'
-import FormBuilderPalette from './form-builder/FormBuilderPalette.vue'
-import FormPropertiesPanel from './form-builder/FormPropertiesPanel.vue'
 import {
+  createFormBuilder,
   duplicateKeys,
+  FormBuilderCanvas,
+  FormBuilderPalette,
+  FormPropertiesPanel,
   locate,
   pathOf,
+  provideFormBuilder,
   replaceNode,
+  scopeVariables,
   setLookup,
   textlessDisplays,
-} from './form-builder/formTree'
-import { createFormBuilder, provideFormBuilder } from './form-builder/useFormBuilder'
+} from '@kelir/builders/form-builder'
 
 /**
  * The form builder (FR-RAD-004, #373; nested since FR-RAD-013, #688).
@@ -93,6 +95,8 @@ const isReadOnly = computed(() => isPublished.value || !canUpdate.value)
 const builder = createFormBuilder({ definition, readOnly: isReadOnly, details })
 
 provideFormBuilder(builder)
+// The preview's lookup fields ask Kelir's API for their options.
+provideBuildersHost(kelirBuildersHost)
 
 /** `settings.lookups`, which is where a lookup's source lives (**D-23**). */
 const lookups = computed<Record<string, string>>(

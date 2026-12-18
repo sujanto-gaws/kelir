@@ -9,10 +9,10 @@ import {
   deactivateExternalSystem,
   getExternalSystem,
 } from '@/api/integration'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import ConfirmDialog from '@/features/admin/ConfirmDialog.vue'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 import { useAuthStore } from '@/stores/auth'
 import {
   AUTH_TYPE_LABELS,

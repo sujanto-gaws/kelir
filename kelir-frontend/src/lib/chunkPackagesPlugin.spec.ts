@@ -88,7 +88,7 @@ describe('the kelir-chunk-packages plugin', () => {
           [`${NM}/@vue-flow/core/dist/style.css`]: 0,
           [`${NM}/@vue-flow/controls/dist/style.css`]: 0,
           [`${NM}/@dagrejs/dagre/dist/dagre.esm.js`]: 40000,
-          '/src/features/workflow-builder/WorkflowGraph.vue': 5000,
+          '/packages/builders/src/workflow-builder/WorkflowGraph.vue': 5000,
         },
         ['assets/WorkflowGraph-H.css'],
       ),

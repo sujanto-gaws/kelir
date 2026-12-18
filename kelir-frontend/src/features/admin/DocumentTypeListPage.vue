@@ -3,11 +3,11 @@ import { computed, ref } from 'vue'
 
 import { deleteDocumentType, getDocumentType, listDocumentTypes } from '@/api/document-types'
 import { toApiError } from '@/api/client'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
 import {
   Table,
   TableBody,
@@ -15,13 +15,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { useListRoute } from '@/composables/useListRoute'
 import { useQueryBackedList } from '@/composables/useQueryBackedList'
 import { useAuthStore } from '@/stores/auth'
 import type { DocumentType, DocumentTypeSummary } from '@/types/document-type'
 
-import ConfirmDialog from './ConfirmDialog.vue'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 import DocumentTypeFormDialog from './DocumentTypeFormDialog.vue'
 import NumberingRuleDialog from './NumberingRuleDialog.vue'
 

@@ -3,9 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 
 import { toApiError } from '@/api/client'
 import { listIntegrationEndpoints, updateIntegrationEndpoint } from '@/api/integration'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import {
   Table,
   TableBody,
@@ -13,9 +13,9 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { usePaginatedList } from '@/composables/usePaginatedList'
-import ConfirmDialog from '@/features/admin/ConfirmDialog.vue'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 import { ENDPOINT_STATUS_LABELS, type IntegrationEndpoint } from '@/types/integration'
 
 import IntegrationEndpointFormDialog from './IntegrationEndpointFormDialog.vue'

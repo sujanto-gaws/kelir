@@ -3,8 +3,8 @@ import { computed, ref, watch } from 'vue'
 
 import { listActivity } from '@/api/activity'
 import { ApiError } from '@/api/error'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
 import { EVENT_CATEGORY_LABELS, type ActivityEvent } from '@/types/activity'
 
 const props = defineProps<{ documentId: string }>()

@@ -24,7 +24,10 @@ FROM node:24.21.0-alpine AS builder
 
 WORKDIR /build
 
+# `@kelir/builders` is a workspace of this package (ADR-0056), and `npm ci`
+# refuses a lock naming a workspace whose manifest is not there.
 COPY package.json package-lock.json ./
+COPY packages/builders/package.json packages/builders/
 RUN npm ci
 
 COPY . .
