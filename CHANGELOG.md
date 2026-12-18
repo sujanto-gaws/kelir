@@ -12,6 +12,23 @@ a major version (release process §1).
 
 ### Upgrade notes
 
+- **A workflow whose guard or action has a priority outside 0–32767 is
+  refused at its next save or publish**
+  ([#1167](https://github.com/sujanto-gaws/kelir/issues/1167), JWSS R-30). A
+  published definition keeps running as it is. Before upgrading, find any
+  with, against the database:
+
+  ```sql
+  SELECT DISTINCT d.tenant_id, d.workflow_key, d.version, d.status
+    FROM workflow_definitions d,
+         jsonb_array_elements(coalesce(d.definition_json -> 'transitions', '[]')) t,
+         jsonb_array_elements(coalesce(t -> 'guards', '[]') || coalesce(t -> 'actions', '[]')) h
+   WHERE d.deleted_at IS NULL
+     AND jsonb_typeof(h -> 'priority') = 'number'
+     AND ((h ->> 'priority')::numeric < 0 OR (h ->> 'priority')::numeric > 32767);
+  ```
+
+  Change each priority into the range before its next edit.
 - **Copy the shipped `Caddyfile`, and recreate Caddy**
   ([#883](https://github.com/sujanto-gaws/kelir/issues/883)). The compose
   file mounts it from the app directory, and the image does not carry it.
@@ -140,7 +157,8 @@ a major version (release process §1).
   `kelir_schema::document_type::validator()` compiles DTDS's with it
   registered, so Kelir Studio no longer has to supply LHCS's for DTDS's
   `hooks`. Kelir's server never runs either, so nothing it accepts or
-  refuses changes. JWSS keeps its own, looser hook registration entry.
+  refuses changes. JWSS kept its own, looser hook registration entry until
+  [#1167](https://github.com/sujanto-gaws/kelir/issues/1167), above.
 - **A pipeline can call the API without a password: service accounts and API
   tokens** (FR-AUTH-009, Kelir Studio's K2,
   [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), ADR-0054). An
@@ -231,6 +249,15 @@ a major version (release process §1).
 
 ### Changed
 
+- **JWSS's `guards` and `actions` entries are judged by LHCS's Hook
+  Registration Entry** ([#1167](https://github.com/sujanto-gaws/kelir/issues/1167),
+  JWSS R-30). JWSS's meta-schema references LHCS's `hookRegistrationEntry`
+  instead of its own looser copy, so a priority outside 0–32767, a hook name
+  outside `before_*`/`after_*` or a malformed handler is an
+  `INVALID_DEFINITION` at save. Until now nothing refused an out-of-range
+  priority, and the engine wrapped one past 32 bits. `kelir-schema` gains
+  `hook::compile_with_lhcs`, which compiles JWSS's and DTDS's meta-schemas with
+  LHCS's registered.
 - **CI builds `kelir-schema` as Kelir Studio resolves it**
   ([#1157](https://github.com/sujanto-gaws/kelir/issues/1157)). The
   `kelir-schema (Rust 1.89.0)` job also runs

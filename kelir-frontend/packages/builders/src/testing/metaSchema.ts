@@ -15,6 +15,26 @@ export interface MetaSchemaOptions {
 
 type Validate = ReturnType<InstanceType<typeof Ajv>['compile']>
 
+const LHCS_FILE = 'lhcs-meta-v1.0.0.json'
+const LHCS_ID = 'https://kelir.dev/schemas/lhcs-meta-v1.0.0.json'
+
+/** A meta-schema file, parsed, without the `$schema` line Ajv 6 does not know. */
+function readSchema(path: string): Record<string, unknown> {
+  if (!existsSync(path)) {
+    throw new Error(
+      `Cannot read the meta-schema at ${path}: no such file. ` +
+        'Pass { schemaDir } naming the directory that holds it.',
+    )
+  }
+
+  const schema = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+
+  // Ajv 6 does not know the 2020-12 dialect's URI, and nothing depends on it.
+  delete schema.$schema
+
+  return schema
+}
+
 const compiled = new Map<string, Validate>()
 
 /**
@@ -32,19 +52,17 @@ export function metaSchemaValidator(file: string, options: MetaSchemaOptions = {
     return cached
   }
 
-  if (!existsSync(path)) {
-    throw new Error(
-      `Cannot read the meta-schema at ${path}: no such file. ` +
-        'Pass { schemaDir } naming the directory that holds it.',
-    )
+  const schema = readSchema(path)
+  const ajv = new Ajv({ allErrors: true })
+
+  // JWSS's hook entries `$ref` LHCS's `hookRegistrationEntry` by URI (#1167),
+  // so LHCS's meta-schema, beside it in the same directory, is registered
+  // under its `$id` first.
+  if (JSON.stringify(schema).includes(LHCS_ID)) {
+    ajv.addSchema(readSchema(resolve(path, '..', LHCS_FILE)))
   }
 
-  const schema = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
-
-  // Ajv 6 does not know the 2020-12 dialect's URI, and nothing depends on it.
-  delete schema.$schema
-
-  const validate = new Ajv({ allErrors: true }).compile(schema)
+  const validate = ajv.compile(schema)
 
   compiled.set(path, validate)
 

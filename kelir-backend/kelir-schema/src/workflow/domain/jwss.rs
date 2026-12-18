@@ -216,7 +216,9 @@ fn validator() -> &'static jsonschema::Validator {
         let schema: Value =
             serde_json::from_str(META_SCHEMA).expect("the vendored JWSS meta-schema is valid JSON");
 
-        jsonschema::validator_for(&schema).expect("the vendored JWSS meta-schema compiles")
+        // Its `guards` and `actions` entries are LHCS's `hookRegistrationEntry`
+        // (#1167), so LHCS's meta-schema is registered alongside.
+        crate::hook::compile_with_lhcs(&schema)
     })
 }
 

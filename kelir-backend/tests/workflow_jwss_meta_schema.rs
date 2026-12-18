@@ -74,7 +74,8 @@ fn the_vendored_meta_schema_compiles() {
     let schema: serde_json::Value =
         serde_json::from_str(&vendored).expect("the vendored meta-schema parses");
 
-    jsonschema::validator_for(&schema).expect("the vendored meta-schema compiles");
+    // Its hook entries `$ref` LHCS's, which the crate registers (#1167).
+    kelir_schema::hook::compile_with_lhcs(&schema);
 }
 
 /// The specification's fenced block and the extracted file are one document.

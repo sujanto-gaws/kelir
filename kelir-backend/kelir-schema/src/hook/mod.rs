@@ -22,6 +22,30 @@ pub const META_SCHEMA: &str = include_str!("lhcs-meta-v1.0.0.json");
 /// The `$id` of [`META_SCHEMA`], the URI other meta-schemas `$ref` it by.
 pub const META_SCHEMA_ID: &str = "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json";
 
+/// Compiles a meta-schema that `$ref`s this one, with [`META_SCHEMA`]
+/// registered under [`META_SCHEMA_ID`]: DTDS's `hooks` items and JWSS's
+/// `guards` and `actions` entries both take LHCS's `hookRegistrationEntry`
+/// (#1154, #1167).
+///
+/// # Panics
+///
+/// If `schema` does not compile. The crate calls it only on the copies it
+/// ships, which `kelir-schema/tests/meta_schemas.rs` compiles.
+pub fn compile_with_lhcs(schema: &serde_json::Value) -> jsonschema::Validator {
+    let lhcs: serde_json::Value =
+        serde_json::from_str(META_SCHEMA).expect("the vendored LHCS meta-schema is valid JSON");
+    let registry = jsonschema::Registry::new()
+        .add(META_SCHEMA_ID, lhcs)
+        .expect("the LHCS meta-schema's URI parses")
+        .prepare()
+        .expect("the vendored LHCS meta-schema registers");
+
+    jsonschema::options()
+        .with_registry(&registry)
+        .build(schema)
+        .expect("the meta-schema compiles with LHCS's registered")
+}
+
 /// The before-hook a JWSS `guards` entry registers (architectures/01 §12.3).
 pub const BEFORE_WORKFLOW_TRANSITION: &str = "before_workflow_transition";
 

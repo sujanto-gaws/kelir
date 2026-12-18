@@ -31,19 +31,9 @@ pub fn validator() -> &'static jsonschema::Validator {
     static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
 
     VALIDATOR.get_or_init(|| {
-        let lhcs: Value = serde_json::from_str(hook::META_SCHEMA)
-            .expect("the vendored LHCS meta-schema is valid JSON");
         let dtds: Value =
             serde_json::from_str(META_SCHEMA).expect("the vendored DTDS meta-schema is valid JSON");
-        let registry = jsonschema::Registry::new()
-            .add(hook::META_SCHEMA_ID, lhcs)
-            .expect("the LHCS meta-schema's URI parses")
-            .prepare()
-            .expect("the vendored LHCS meta-schema registers");
 
-        jsonschema::options()
-            .with_registry(&registry)
-            .build(&dtds)
-            .expect("the vendored DTDS meta-schema compiles")
+        hook::compile_with_lhcs(&dtds)
     })
 }
