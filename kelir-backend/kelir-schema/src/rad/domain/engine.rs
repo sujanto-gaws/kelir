@@ -9,15 +9,15 @@
 //!
 //! # The three questions, and where each is answered
 //!
-//! **Which rules run** is [`ScopeCatalogue`]. Every `data` component in a scope
+//! **Which rules run** is `ScopeCatalogue`. Every `data` component in a scope
 //! is resolved against both companion registries: its `rules[].rule` names
 //! against the [Validation Rule
 //! Registry](../../../../../docs/schema/JFSS%20Validation%20Rule%20Registry.md)
-//! (through [`super::validation::is_registered`], so there is one catalogue and
+//! (through `super::validation::is_registered`, so there is one catalogue and
 //! not two), and its `calculate` and `conditional.logic` operators against the
 //! [Calculation Rule
 //! Registry](../../../../../docs/schema/JFSS%20Calculation%20Rule%20Registry.md)
-//! (through [`super::jfss::check_operators`], for the same reason). A display's,
+//! (through `super::jfss::check_operators`, for the same reason). A display's,
 //! a layout's and an action's expressions meet the same two registries in a
 //! walk of their own beside it, so the catalogue stays `data` only (#948).
 //! **A name
@@ -39,7 +39,7 @@
 //! [`ValidationDetail`] against the definition and the form does not go live
 //! (JFSS S12.2: *"a schema whose `calculate` or `conditional` expressions form a
 //! dependency cycle is **invalid**"*). At **submit**,
-//! [`super::super::service::evaluation`] asks for the same order and maps the
+//! `kelir_backend::modules::rad::service::evaluation` asks for the same order and maps the
 //! same cycle onto an S10.3 error, because a definition published before this
 //! check existed is still out there and a 500 is the wrong answer to it.
 //!
@@ -778,7 +778,7 @@ fn references(expression: &Value) -> References {
 /// The order one scope's components must be evaluated in (JFSS §9.2).
 ///
 /// The runtime half of this module, and the one
-/// [`super::super::service::evaluation`] calls on every write. It asks the same
+/// `kelir_backend::modules::rad::service::evaluation` calls on every write. It asks the same
 /// question the publish gate asks, of the same graph, so a definition that was
 /// refused at publish cannot be evaluated in some other order at submit.
 pub fn evaluation_order<'a>(components: &[&'a Value]) -> Result<Vec<&'a Value>, Cycle> {
@@ -933,12 +933,12 @@ const WHOLE_RECORD_MESSAGE: &str = "A `var` in this `calculate` names no field, 
      as a path of its own (JFSS S12.2).";
 
 /// Every `calculate` and `conditional.logic` that reads a path no reader of the
-/// definition can name ([#822], **D-135**): [`reads_computed_path`] over every
+/// definition can name ([#822], **D-135**): `reads_computed_path` over every
 /// component of every role, one detail per expression, in document order: a
 /// component's `calculate`, its `conditional.logic`, then what it holds.
 ///
 /// **And every `calculate` that reads the whole record** ([#936], **D-137 B**):
-/// [`reads_whole_record`], with the same code and its own message, on every
+/// `reads_whole_record`, with the same code and its own message, on every
 /// role ([#941], **D-147** A: `""` too, which on a data field a save has
 /// already refused as a cycle). That read names no field, so nothing orders
 /// the component against what it reads. A
@@ -946,18 +946,18 @@ const WHOLE_RECORD_MESSAGE: &str = "A `var` in this `calculate` names no field, 
 /// the computed shape is checked first, so one holding both gets one detail.
 ///
 /// **A publish's check and no one else's**, which is why it is not in
-/// [`definition_errors`]: that one runs at each save too, and a draft may hold
-/// this shape until it goes live. Nor is it in [`visit_paths`], which
+/// `definition_errors`: that one runs at each save too, and a draft may hold
+/// this shape until it goes live. Nor is it in `visit_paths`, which
 /// [`evaluation_order`] walks at each write of a form already published. A form
 /// that went live with the shape keeps working, and its next revision meets
 /// this. It reads the definition the publish locked, so a save cannot land
 /// between this check and the write that makes it live.
 ///
-/// **Not over [`ScopeCatalogue`], which holds data components.** A layout's or a
+/// **Not over `ScopeCatalogue`, which holds data components.** A layout's or a
 /// display's `conditional` has no edge in any graph, but it is evaluated at each
 /// write, and a hidden layout discards what is under it. So this walks the
 /// components themselves, with the one definition of *child* the catalogue
-/// uses, [`container_children_at`] and [`row_template`].
+/// uses, `container_children_at` and [`row_template`].
 ///
 /// **Pure**: it reads the definition and nothing else.
 ///

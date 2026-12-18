@@ -25,7 +25,7 @@
 //! same as governance: two runtimes agreeing on an operator nobody approved is
 //! two runtimes agreeing on something the registry says is FORBIDDEN. The
 //! registry is the allow-list; [`super::engine`] is where it is enforced, and
-//! [`check_operators`] below is the expression walker it enforces it with.
+//! `check_operators` below is the expression walker it enforces it with.
 //!
 //! **Lookup bindings**, against the source allow-list of
 //! [`super::lookup::LookupSource`] (FR-RAD-007, [#161]). A lookup field is the

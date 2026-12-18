@@ -45,7 +45,7 @@ pub enum TransitionAction {
     Cancel,
     Complete,
     /// Fires without a caller. Nothing in Sprint 10 fires one — see
-    /// [`super::super::service::engine`], which says so where it would.
+    /// `kelir_backend::modules::workflow::service::engine`, which says so where it would.
     Auto,
 }
 

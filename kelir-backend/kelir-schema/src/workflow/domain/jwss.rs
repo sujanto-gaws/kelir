@@ -29,7 +29,7 @@
 //! meta-schema alone.** Both are conditions on one transition object —
 //! `AUTO` must not declare `allowedBy`, and must not demand a comment nobody
 //! is there to give — and the meta-schema's `if`/`then`/`else` on that object
-//! expresses each directly. Restating them in [`structural_errors`] would be a
+//! expresses each directly. Restating them in `structural_errors` would be a
 //! second answer to a question the normative artifact already answers.
 //!
 //! # Which operator set a condition is bounded by, and why it is not `calculate`'s
@@ -44,7 +44,7 @@
 //! imports that answer rather than writing a second one: a condition returns a
 //! boolean, §2.3 forbids comparisons in `calculate` because they return
 //! booleans rather than numbers, and that makes them exactly what a condition
-//! wants. So the bound here is [`CONDITIONAL_OPERATORS`], the same constant,
+//! wants. So the bound here is `CONDITIONAL_OPERATORS`, the same constant,
 //! and it holds every `condition`, assignment `expression` and variable
 //! `source` to §2.5. A change to that tier moves both consumers at once.
 //!
@@ -76,7 +76,7 @@
 //! and the hook chain of architectures/01 §12.4.2 is unbuilt. So handler entries
 //! are **stored and not executed** — accepted rather than refused, so that a
 //! definition authored today does not have to be rewritten when the chain lands.
-//! [`super::super::service::engine`] states in one place that it does not invoke
+//! `kelir_backend::modules::workflow::service::engine` states in one place that it does not invoke
 //! them, because a stored handler must not read as evidence that it runs.
 //!
 //! [#174]: https://github.com/sujanto-gaws/kelir/issues/174
@@ -139,7 +139,7 @@ const DOCUMENT_STATUSES: &[&str] = &[
 /// ([JWSS §5.3](../../../../../docs/schema/JSON%20Workflow%20Schema.md)).
 ///
 /// JWSS declares six. `MANAGER_OF_OWNER` and `EXPRESSION` are absent and are
-/// refused **at save** by [`assignment_errors`], naming what would have to exist
+/// refused **at save** by `assignment_errors`, naming what would have to exist
 /// first — see that function. This is a registry-level narrowing of an open
 /// vocabulary, the same relationship `domain::lookup::LookupSource` has to
 /// JFSS's open component `type`.
@@ -599,11 +599,11 @@ pub fn role_scope_errors(definition: &Value) -> Vec<ValidationDetail> {
 /// declared key is built only into a value that may have keys** ([#823]): a
 /// `STRING`, `NUMBER`, `BOOLEAN` or `DATE` value has none, so
 /// `variables.amount.deeper` over a `NUMBER` always reads null and is refused
-/// ([`KEYLESS_DATA_TYPES`]). A path past a `JSON` variable's keys, and a
+/// (`KEYLESS_DATA_TYPES`). A path past a `JSON` variable's keys, and a
 /// declared key no `source` fills, are not refused: whether they hold a value
 /// is the document's to say, not the definition's (JWSS §6.4).
 ///
-/// **What is read is [`visit_paths`]'s**, the walk the form engine's
+/// **What is read is `visit_paths`'s**, the walk the form engine's
 /// dependency graph uses: each `var`, `missing` and `missing_some` path, a
 /// `var`'s default, an iterator's source and a `reduce`'s initial value, but
 /// not an iterator's body, which addresses the element. One detail per
@@ -615,15 +615,15 @@ pub fn role_scope_errors(definition: &Value) -> Vec<ValidationDetail> {
 /// refused** ([#789], JWSS R-18, [`CONDITION_PATH_COMPUTED`]): a `var` whose
 /// operand is an object or an array opening with an object or an array, the
 /// scope jump `[[1], "document.amount"]` among them, and a `missing` or
-/// `missing_some` name that is an expression. [`reads_computed_path`] finds
+/// `missing_some` name that is an expression. `reads_computed_path` finds
 /// them, in iterator bodies too, and the expression is told once, after its
 /// unbuilt paths. At publish and not at save, as every path refusal is.
 ///
 /// **A body reads its element, so the element must not be the context**
-/// ([`hands_an_iterator_the_context`]): the same refusal, told once with the
-/// computed path's. **Nor may a `JSON` variable store it**: [`is_built`] checks
+/// (`hands_an_iterator_the_context`): the same refusal, told once with the
+/// computed path's. **Nor may a `JSON` variable store it**: `is_built` checks
 /// only a variable's declared key, so its whole `source` is held to
-/// [`reads_the_context`], and `{"var": "variables.doc.amount"}` over a stored
+/// `reads_the_context`, and `{"var": "variables.doc.amount"}` over a stored
 /// `document` cannot pass. Another `dataType` cannot store an object.
 ///
 /// **Pure**: it reads the definition and nothing else, and takes no lock.

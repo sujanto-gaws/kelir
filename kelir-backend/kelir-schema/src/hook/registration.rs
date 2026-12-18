@@ -195,7 +195,7 @@ fn check_entry(entry: &Value, path: &str, implied: &str, details: &mut Vec<Valid
 /// `guards` one.
 ///
 /// A function of its own because **no handler is after-only today**, so no
-/// definition reaches the second sentence: [`check_entry`] cannot be made to
+/// definition reaches the second sentence: `check_entry` cannot be made to
 /// produce it, and a sentence nothing can produce is a sentence nothing reads
 /// until an author does (#558).
 pub fn kind_mismatch_message(handler: &HandlerReference, after: bool) -> String {
