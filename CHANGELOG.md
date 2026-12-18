@@ -99,8 +99,8 @@ a major version (release process §1).
   [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), ADR-0054). An
   administrator creates a service account under
   `/api/v1/identity/service-accounts`, gives it roles, and issues it tokens.
-  The account cannot sign in, is not listed among users and is offered no
-  tasks, and what it does is recorded under its name.
+  The account cannot sign in, is not listed among users, is offered no
+  tasks and sent no notifications, and what it does is recorded under its name.
   - **A token is shown once, always expires and can be revoked.** It lives at
     most 90 days, or what `KELIR_API_TOKEN_MAX_LIFE_DAYS` says, from 1 to 365.
   - **It does what its scope and its account's roles both grant**, read at
