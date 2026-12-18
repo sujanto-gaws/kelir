@@ -2,10 +2,10 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
 import { ApiError } from '@/api/error'
 import { resetPassword } from '@/api/auth'
 

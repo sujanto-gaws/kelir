@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import purchaseRequisition from '../__fixtures__/purchase-requisition.json'
 import steppedForm from '../__fixtures__/stepped-form.json'
-import JfssForm from '../JfssForm.vue'
-import type { JfssDefinition } from '@/types/jfss'
+import { BUILDERS_HOST, type BuildersHost } from '@kelir/builders'
+import { JfssForm } from '@kelir/builders/renderer'
+import type { JfssDefinition } from '@kelir/builders/types'
 
 /**
  * The renderer, against real definitions (#162).
@@ -21,21 +22,24 @@ import type { JfssDefinition } from '@/types/jfss'
  * fixture.
  */
 
-// The lookup field asks the server for its options on mount. The endpoint has
-// its own integration tests (`rad_lookups.rs`); what matters here is that the
-// field renders and asks, not what the database happens to hold.
-vi.mock('@/api/rad', () => ({
-  getForm: vi.fn(),
+// The lookup field asks the host for its options on mount (ADR-0056 §2). The
+// endpoint Kelir's host calls has its own integration tests (`rad_lookups.rs`);
+// what matters here is that the field renders and asks, not what the database
+// happens to hold.
+const host: BuildersHost = {
   listLookupOptions: vi.fn().mockResolvedValue({
     items: [{ value: 'supplier-1', label: 'Acme Supplies', description: 'SUP-0001' }],
     meta: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
   }),
-}))
+}
 
 const definition = purchaseRequisition as unknown as JfssDefinition
 
 function render(schema: JfssDefinition = definition) {
-  return mount(JfssForm, { props: { definition: schema } })
+  return mount(JfssForm, {
+    props: { definition: schema },
+    global: { provide: { [BUILDERS_HOST]: host } },
+  })
 }
 
 describe('rendering a published definition', () => {

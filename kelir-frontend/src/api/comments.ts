@@ -1,5 +1,5 @@
 import { deleteItem, getPage, postItem, putItem } from './client'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type { Comment } from '@/types/comment'
 
 /**

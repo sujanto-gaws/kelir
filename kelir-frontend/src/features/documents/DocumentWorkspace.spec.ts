@@ -13,7 +13,8 @@ import {
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
 import { useAuthStore } from '@/stores/auth'
-import { ALLOWED_TRANSITIONS, type DocumentStatus } from '@/types/document'
+import { ALLOWED_TRANSITIONS } from '@/types/document'
+import { type DocumentStatus } from '@kelir/builders/types'
 
 /**
  * The document workspace (#172).

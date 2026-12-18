@@ -1,6 +1,6 @@
 import { listParties, listRoleView } from '@/api/master-data'
 import type { ListFetchQuery } from '@/composables/useQueryBackedList'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type { MasterDataRow } from '@/types/master-data'
 
 /**

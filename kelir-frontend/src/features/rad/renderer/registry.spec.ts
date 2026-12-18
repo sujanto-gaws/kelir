@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { NOT_YET_RENDERED, SUPPORTED, declaredGap, declaredTypes, resolve } from './registry'
-import type { JfssComponent, JfssDefinition, JfssRole } from '@/types/jfss'
+import {
+  NOT_YET_RENDERED,
+  SUPPORTED,
+  declaredGap,
+  declaredTypes,
+  resolve,
+} from '@kelir/builders/renderer'
+import type { JfssComponent, JfssDefinition, JfssRole } from '@kelir/builders/types'
 
 /**
  * #162 AC1: every component type is rendered or is explicitly declared as not

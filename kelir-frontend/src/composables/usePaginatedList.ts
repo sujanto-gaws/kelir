@@ -1,7 +1,8 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 
 import { toApiError } from '@/api/client'
-import type { Page, PageQuery } from '@/types/api'
+import type { PageQuery } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 
 /**
  * Drives a paginated list endpoint: current page, rows, and the loading and

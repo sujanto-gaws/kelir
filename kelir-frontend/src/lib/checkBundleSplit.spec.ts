@@ -67,8 +67,8 @@ const ENTRY = 'assets/index-CQaDf5LZ.js'
 const ENTRY_CSS = 'assets/index-Q-iWR29A.css'
 const LAYOUT = 'assets/AppLayout-CXiqFNvo.js'
 const DASHBOARD = 'assets/DashboardPage-Cuw3tNRG.js'
-const GRAPH = 'assets/WorkflowGraph-Jmrvbe9i.js'
-const GRAPH_CSS = 'assets/WorkflowGraph-C2GtfgTO.css'
+const GRAPH = 'assets/graph-Jmrvbe9i.js'
+const GRAPH_CSS = 'assets/graph-C2GtfgTO.css'
 const VUE_FLOW_CSS = ['@vue-flow/controls', '@vue-flow/core']
 
 /** Minified rules of the shape each built stylesheet holds, 2026-11-05. */
@@ -144,9 +144,9 @@ function clean(): Build {
       '_WorkflowEditorPage-Bc_YsB1j.js': {
         file: 'assets/WorkflowEditorPage-Bc_YsB1j.js',
         imports: ['index.html'],
-        dynamicImports: ['src/features/workflow-builder/WorkflowGraph.vue'],
+        dynamicImports: ['packages/builders/src/workflow-builder/graph.ts'],
       },
-      'src/features/workflow-builder/WorkflowGraph.vue': {
+      'packages/builders/src/workflow-builder/graph.ts': {
         file: GRAPH,
         imports: ['index.html'],
         css: [GRAPH_CSS],
@@ -235,7 +235,7 @@ describe('check-bundle-split.mjs, the workflow graph’s subject', () => {
     it('fails a build that folded Vue Flow and dagre into the entry', () => {
       const build = clean()
 
-      delete build.manifest['src/features/workflow-builder/WorkflowGraph.vue']
+      delete build.manifest['packages/builders/src/workflow-builder/graph.ts']
       delete build.carried[GRAPH]
       build.carried[ENTRY].push('@dagrejs/dagre', '@vue-flow/controls', '@vue-flow/core')
       build.styled = { [ENTRY_CSS]: VUE_FLOW_CSS }
@@ -287,10 +287,43 @@ describe('check-bundle-split.mjs, the workflow graph’s subject', () => {
       const build = clean()
 
       build.manifest['src/layouts/AppLayout.vue'].dynamicImports = [
-        'src/features/workflow-builder/WorkflowGraph.vue',
+        'packages/builders/src/workflow-builder/graph.ts',
       ]
 
       expect(check(build).status).toBe(0)
+    })
+  })
+
+  // ADR-0056 §5: `WorkflowGraph.vue` re-exported from `@kelir/builders/workflow-builder`
+  // folds Vue Flow into the lazy editor page's chunk, off first load, so checks
+  // 1 and 2 pass it. Seen red against a real build, 2026-12-18.
+  describe('check 2b: only the chunk split at the graph’s subpath carries it', () => {
+    const SPLIT_AT = 'packages/builders/src/workflow-builder/graph.ts'
+
+    it('fails a build whose editor page chunk carries Vue Flow beside the split chunk', () => {
+      const build = clean()
+
+      build.carried['assets/WorkflowEditorPage-Bc_YsB1j.js'] = ['@vue-flow/core']
+
+      const run = check(build)
+
+      expect(run.output).toContain(`is carried by a chunk besides the one split at ${SPLIT_AT}`)
+      expect(run.output).toContain('    assets/WorkflowEditorPage-Bc_YsB1j.js')
+      expect(run.output).not.toContain(CHECK_2)
+      expect(run.status).toBe(1)
+    })
+
+    it('fails a build whose manifest has no chunk split at the subpath, rather than passing it', () => {
+      const build = clean()
+
+      build.manifest['_graph-Elsewhere.js'] = build.manifest[SPLIT_AT]
+      delete build.manifest[SPLIT_AT]
+      build.manifest['_WorkflowEditorPage-Bc_YsB1j.js'].dynamicImports = ['_graph-Elsewhere.js']
+
+      const run = check(build)
+
+      expect(run.output).toContain(`is split at ${SPLIT_AT}, which the manifest does not hold`)
+      expect(run.status).toBe(1)
     })
   })
 
@@ -328,7 +361,7 @@ describe('check-bundle-split.mjs, the workflow graph’s subject', () => {
       const build = clean()
       const renamed = 'assets/vue-flow-9f8e7d6c.css'
 
-      build.manifest['src/features/workflow-builder/WorkflowGraph.vue'].css = [renamed]
+      build.manifest['packages/builders/src/workflow-builder/graph.ts'].css = [renamed]
       build.styled = { [ENTRY_CSS]: [], [renamed]: VUE_FLOW_CSS }
       build.stylesheetText = { [ENTRY_CSS]: TAILWIND_RULES, [renamed]: VUE_FLOW_RULES }
 

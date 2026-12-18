@@ -15,30 +15,39 @@ import {
   updateWorkflowDefinition,
 } from '@/api/workflow'
 import FormUnplacedErrors from '@/components/FormUnplacedErrors.vue'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select } from '@/components/ui/select'
-import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
+import { Select } from '@kelir/builders/ui/select'
+import { Table, TableBody, TableHead, TableHeader, TableRow } from '@kelir/builders/ui/table'
+import { Textarea } from '@kelir/builders/ui/textarea'
 import { useFormErrors } from '@/composables/useFormErrors'
-import { cn } from '@/lib/utils'
+import { cn } from '@kelir/builders/ui/utils'
 import { useAuthStore } from '@/stores/auth'
-import type { JwssDefinition, WorkflowDefinition } from '@/types/workflow'
+import type { WorkflowDefinition } from '@/types/workflow'
+import type { JwssDefinition } from '@kelir/builders/types'
 
-import { WORKFLOW_EDITOR } from './editorContext'
-import { conditionVariables, STATE_KINDS, starterDefinition, type StateKind } from './jwssRegistry'
+import {
+  addressOf,
+  conditionVariables,
+  createWorkflowPointerFocus,
+  isAboveGraphCeiling,
+  isAboveListThreshold,
+  starterDefinition,
+  STATE_KINDS,
+  type StateKind,
+  useWorkflowDraft,
+  WORKFLOW_EDITOR,
+  workflowGraphCountOf,
+  WorkflowGraphDeclined,
+  WorkflowStateCard,
+  WorkflowTransitionRow,
+} from '@kelir/builders/workflow-builder'
+import { placeVerdict } from './placeVerdict'
 import { useWorkflowDeprecation } from './useWorkflowDeprecation'
-import { useWorkflowDraft } from './useWorkflowDraft'
 import WorkflowDeprecateDialog from './WorkflowDeprecateDialog.vue'
-import WorkflowGraphDeclined from './WorkflowGraphDeclined.vue'
-import { isAboveGraphCeiling, workflowGraphCountOf } from './workflowGraphMapping'
-import WorkflowStateCard from './WorkflowStateCard.vue'
-import WorkflowTransitionRow from './WorkflowTransitionRow.vue'
-import { isAboveListThreshold } from './workflowListCollapse'
-import { addressOf, placeVerdict } from './workflowVerdict'
 
 /**
  * The workflow editor (FR-WF-018; #426 AC1–AC5, **D-95** A).
@@ -149,7 +158,7 @@ const view = ref<'list' | 'graph'>('list')
  * [ADR-0046]: ../../../../docs/architectures/adr/0046.%20The%20Builders%20Drag%20with%20Vue%20Draggable%20Plus%20and%20Draw%20with%20Vue%20Flow%20and%20Dagre,%20Off%20the%20First-Load%20Path.md
  */
 const WorkflowGraph = defineAsyncComponent({
-  loader: () => import('./WorkflowGraph.vue'),
+  loader: () => import('@kelir/builders/workflow-graph'),
   loadingComponent: () =>
     h(
       'p',
@@ -241,6 +250,9 @@ function loadStored(stored: JwssDefinition): void {
   })
 }
 
+/** Focus by pointer into the definition, for every card and row below (ADR-0056 §2). */
+const pointers = createWorkflowPointerFocus(() => definition.value)
+
 provide(WORKFLOW_EDITOR, {
   draft,
   fieldErrors,
@@ -255,6 +267,7 @@ provide(WORKFLOW_EDITOR, {
   isOpen,
   isDrawn: (key) => !collapsible.value || drawnBodies.has(key),
   setOpen,
+  pointers,
 })
 
 /** The states that draw a transition: each declared state whose code it leaves. */

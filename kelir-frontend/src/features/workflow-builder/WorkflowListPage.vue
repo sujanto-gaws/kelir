@@ -8,9 +8,9 @@ import {
   deprecateWorkflowDefinition,
   listWorkflowDefinitions,
 } from '@/api/workflow'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import {
   Table,
   TableBody,
@@ -18,7 +18,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { usePaginatedList } from '@/composables/usePaginatedList'
 import { useAuthStore } from '@/stores/auth'
 import type { WorkflowDefinitionSummary } from '@/types/workflow'

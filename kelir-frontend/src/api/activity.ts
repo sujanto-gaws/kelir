@@ -1,6 +1,6 @@
 import { getPage } from './client'
 import type { ActivityEvent } from '@/types/activity'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 
 /**
  * A document's activity timeline (`/api/v1/documents/{id}/activity`).

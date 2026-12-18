@@ -11,7 +11,7 @@ import {
   type FakeHandler,
 } from '@/lib/testing/fake-backend'
 import { useAuthStore } from '@/stores/auth'
-import type { PageMeta } from '@/types/api'
+import type { PageMeta } from '@kelir/builders/types'
 import type { CurrentUser } from '@/types/auth'
 import type { Delegation } from '@/types/identity'
 

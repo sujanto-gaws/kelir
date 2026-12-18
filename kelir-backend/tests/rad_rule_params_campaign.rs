@@ -679,7 +679,7 @@ struct BuilderEntry {
 
 /// `REQUIRED_PARAMS` as `propertyEdits.ts` declares it.
 fn builders_table() -> BTreeMap<String, BuilderEntry> {
-    let source = read("kelir-frontend/src/features/admin/form-builder/propertyEdits.ts");
+    let source = read("kelir-frontend/packages/builders/src/form-builder/propertyEdits.ts");
     let start = source
         .find("const REQUIRED_PARAMS")
         .expect("propertyEdits.ts declares REQUIRED_PARAMS");

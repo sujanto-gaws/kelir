@@ -2,12 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-import JfssForm from './JfssForm.vue'
+import { provideBuildersHost } from '@kelir/builders'
+import { JfssForm } from '@kelir/builders/renderer'
 import { useBreadcrumbName } from '@/composables/useBreadcrumbName'
+import { kelirBuildersHost } from '@/api/buildersHost'
 import { getForm, submitForm } from '@/api/rad'
-import { Alert } from '@/components/ui/alert'
+import { Alert } from '@kelir/builders/ui/alert'
 import { ApiError } from '@/api/error'
-import type { ValidationDetail } from '@/types/api'
+import type { ValidationDetail } from '@kelir/builders/types'
 import type { Form, FormSubmission } from '@/types/rad'
 
 /**
@@ -30,6 +32,9 @@ import type { Form, FormSubmission } from '@/types/rad'
  * its own defect* — so where the two differ, this page says which fields moved
  * and what to.
  */
+// The form's lookup fields ask Kelir's API for their options (ADR-0056 §2).
+provideBuildersHost(kelirBuildersHost)
+
 const route = useRoute()
 
 const form = ref<Form | null>(null)

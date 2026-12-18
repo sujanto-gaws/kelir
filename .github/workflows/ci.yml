@@ -660,6 +660,14 @@ jobs:
         # cannot run without it.
         run: npm run check:bundle
 
+      - name: The builders package installs and builds by name
+        # ADR-0056 §5, #1142: `@kelir/builders` is packed with `npm pack`, as
+        # Kelir Studio packs it, installed from the tarball, and a consumer
+        # importing every public subpath by package name -- no alias, no
+        # `paths` -- is type-checked and built. The workspace link the steps
+        # above use cannot show that the `exports`, `files` and peers suffice.
+        run: npm run smoke:builders
+
   e2e:
     name: End-to-end (browser)
     runs-on: ubuntu-latest

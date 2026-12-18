@@ -1,5 +1,5 @@
 import { apiClient, deleteItem, getPage, postItem, toApiError } from './client'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type { Attachment, AttachmentCategory, ExternalReference } from '@/types/attachment'
 
 /**

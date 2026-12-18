@@ -1,5 +1,5 @@
 import { deleteItem, getItem, getPage, postItem, putItem, withoutBlanks } from './client'
-import type { Page } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 import type {
   CreateDocumentTypeRequest,
   DocumentType,

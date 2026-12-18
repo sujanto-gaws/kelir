@@ -9,7 +9,8 @@
  * and that matters because it is the screen every session loads.
  */
 
-import type { DocumentStatus, DocumentSummary } from './document'
+import type { DocumentSummary } from './document'
+import type { DocumentStatus } from '@kelir/builders/types'
 import type { InboxTask } from './workflow'
 
 /** What is waiting for the caller: the counts, and the top of the queue. */

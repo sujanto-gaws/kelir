@@ -22,7 +22,7 @@ import type { DocumentStatusCount } from '@/types/reporting'
  *
  * **In the dashboard feature rather than `src/components/`**, because it is
  * shaped around `DocumentStatusCount` and nothing else draws a chart.
- * `components/ui` holds shadcn-vue's generated primitives; a second chart is
+ * `@kelir/builders/ui` holds shadcn-vue's generated primitives; a second chart is
  * the point at which a shared one earns its place, and not before.
  */
 const props = defineProps<{

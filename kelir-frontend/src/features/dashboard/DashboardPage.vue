@@ -2,13 +2,14 @@
 import { computed, defineAsyncComponent, h, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
 import { getDashboardSummary } from '@/api/reporting'
 import { ApiError } from '@/api/error'
 import { useAuthStore } from '@/stores/auth'
-import { DOCUMENT_STATUS_LABELS, type DocumentStatus } from '@/types/document'
+import { DOCUMENT_STATUS_LABELS } from '@/types/document'
+import { type DocumentStatus } from '@kelir/builders/types'
 import type { DashboardSummary } from '@/types/reporting'
 
 import { durationLabel } from './duration'

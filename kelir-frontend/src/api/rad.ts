@@ -1,5 +1,6 @@
 import { deleteItem, getItem, getPage, postItem, putItem, withoutBlanks } from './client'
-import type { Page, SearchPageQuery } from '@/types/api'
+import type { SearchPageQuery } from '@/types/api'
+import type { LookupOption, LookupQuery, Page } from '@kelir/builders/types'
 import type {
   CreateFormRequest,
   CreateListRequest,
@@ -13,8 +14,6 @@ import type {
   ListDefinition,
   ListStatus,
   ListSummary,
-  LookupOption,
-  LookupQuery,
   RadAction,
   RenderableList,
   UpdateFormRequest,

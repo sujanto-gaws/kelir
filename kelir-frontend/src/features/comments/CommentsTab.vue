@@ -3,8 +3,8 @@ import { computed, ref, watch } from 'vue'
 
 import { addComment, deleteComment, editComment, listComments } from '@/api/comments'
 import { ApiError } from '@/api/error'
-import { Alert } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Button } from '@kelir/builders/ui/button'
 import { useAuthStore } from '@/stores/auth'
 import { MAX_COMMENT_BODY, type Comment } from '@/types/comment'
 

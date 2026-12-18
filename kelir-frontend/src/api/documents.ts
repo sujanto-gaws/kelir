@@ -1,10 +1,9 @@
 import { deleteItem, getItem, getPage, postItem, putItem } from './client'
 import type { ListFetchQuery } from '@/composables/useQueryBackedList'
-import type { Page } from '@/types/api'
+import type { DocumentStatus, Page } from '@kelir/builders/types'
 import type {
   CreateDocumentRequest,
   Document,
-  DocumentStatus,
   DocumentSummary,
   ResolvedEntity,
   StatusHistoryEntry,

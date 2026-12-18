@@ -2,9 +2,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import purchaseRequisition from '../__fixtures__/purchase-requisition.json'
-import JfssForm from '../JfssForm.vue'
-import { loadEvaluator } from '@/lib/jsonlogic'
-import type { JfssDefinition } from '@/types/jfss'
+import { BUILDERS_HOST, type BuildersHost } from '@kelir/builders'
+import { JfssForm } from '@kelir/builders/renderer'
+import { loadEvaluator } from '../../../../packages/builders/src/engine/jsonlogic'
+import type { JfssDefinition } from '@kelir/builders/types'
 
 /**
  * A rendered form evaluating its own rules (#163).
@@ -20,7 +21,7 @@ import type { JfssDefinition } from '@/types/jfss'
  *
  * **The engine is the real one.** `loadEvaluator` resolves the same
  * `@goplasmatic/datalogic-wasm` build the browser gets, so `sum` here is the
- * custom operator `lib/jsonlogic.ts` registers and not a stand-in — which is
+ * custom operator `@kelir/builders`'s `engine/jsonlogic.ts` registers and not a stand-in — which is
  * what AC2 asks for and what a mock would have quietly replaced.
  */
 
@@ -46,8 +47,9 @@ const evaluatorLoads = vi.hoisted(() => vi.fn())
  */
 const evaluator = vi.hoisted(() => ({ mode: 'real' as 'real' | 'rejects' | 'never' }))
 
-vi.mock('@/lib/jsonlogic', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/jsonlogic')>()
+vi.mock('../../../../packages/builders/src/engine/jsonlogic', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../../../packages/builders/src/engine/jsonlogic')>()
 
   return {
     ...actual,
@@ -67,13 +69,14 @@ vi.mock('@/lib/jsonlogic', async (importOriginal) => {
   }
 })
 
-vi.mock('@/api/rad', () => ({
-  getForm: vi.fn(),
+const host: BuildersHost = {
   listLookupOptions: vi.fn().mockResolvedValue({
     items: [{ value: 'supplier-1', label: 'Acme Supplies', description: 'SUP-0001' }],
     meta: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
   }),
-}))
+}
+
+const withHost = { provide: { [BUILDERS_HOST]: host } }
 
 /**
  * The engine, before any test mounts ([#266]).
@@ -111,7 +114,7 @@ async function render(
   definition: JfssDefinition = requisition,
   initialValues?: Record<string, unknown>,
 ) {
-  const wrapper = mount(JfssForm, { props: { definition, initialValues } })
+  const wrapper = mount(JfssForm, { props: { definition, initialValues }, global: withHost })
 
   // Twice: the first settles the composable's `.then` on the already-resolved
   // engine promise, the second the calculation pass it wakes
@@ -865,7 +868,7 @@ describe('an engine that does not arrive (#273)', () => {
    * resolved; here the point is what the form does while it is not.
    */
   async function mountForm(definition: JfssDefinition = requisition) {
-    const wrapper = mount(JfssForm, { props: { definition } })
+    const wrapper = mount(JfssForm, { props: { definition }, global: withHost })
 
     await flushPromises()
     await flushPromises()

@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 
 import { getLinkedEntity } from '@/api/documents'
 import { ApiError } from '@/api/error'
-import { Badge } from '@/components/ui/badge'
+import { Badge } from '@kelir/builders/ui/badge'
 import {
   DOCUMENT_PRIORITY_LABELS,
   DOCUMENT_STATUS_LABELS,

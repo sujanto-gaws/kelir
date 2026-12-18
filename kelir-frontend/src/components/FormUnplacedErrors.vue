@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { Alert } from '@/components/ui/alert'
+import { Alert } from '@kelir/builders/ui/alert'
 import { unplacedErrors } from '@/composables/useFormErrors'
 
 /**

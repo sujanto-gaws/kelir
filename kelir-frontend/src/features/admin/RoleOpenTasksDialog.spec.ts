@@ -11,7 +11,7 @@ import {
   type FakeBackendHandle,
   type FakeHandler,
 } from '@/lib/testing/fake-backend'
-import type { PageMeta } from '@/types/api'
+import type { PageMeta } from '@kelir/builders/types'
 import type { OpenTaskNeedingRole, Role } from '@/types/identity'
 
 const REFUSAL =

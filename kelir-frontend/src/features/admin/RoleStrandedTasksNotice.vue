@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { TriangleAlert } from '@lucide/vue'
 
-import { Button } from '@/components/ui/button'
+import { Button } from '@kelir/builders/ui/button'
 import type { Role } from '@/types/identity'
 
 /**

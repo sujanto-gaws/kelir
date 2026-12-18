@@ -5,18 +5,17 @@ import { nextTick, ref } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import FormBuilderPage from './FormBuilderPage.vue'
-import FormPropertiesPanel from './form-builder/FormPropertiesPanel.vue'
-import { createFormBuilder } from './form-builder/useFormBuilder'
+import { createFormBuilder, FormPropertiesPanel } from '@kelir/builders/form-builder'
 import {
   errorBody,
   installFakeBackend,
   type FakeBackendHandle,
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
-import { jfssViolations } from '@/lib/testing/jfss-meta-schema'
+import { jfssViolations } from '@kelir/builders/testing'
 import { useAuthStore } from '@/stores/auth'
 import type { CurrentUser } from '@/types/auth'
-import type { JfssDefinition } from '@/types/jfss'
+import type { JfssDefinition } from '@kelir/builders/types'
 
 /**
  * The form builder's nesting canvas, through the page (#688 A–E).

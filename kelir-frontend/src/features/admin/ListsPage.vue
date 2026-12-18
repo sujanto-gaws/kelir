@@ -5,11 +5,11 @@ import { useRouter } from 'vue-router'
 import { toApiError } from '@/api/client'
 import { createList, deleteList, listLists } from '@/api/rad'
 import FormUnplacedErrors from '@/components/FormUnplacedErrors.vue'
-import { Alert } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Alert } from '@kelir/builders/ui/alert'
+import { Badge } from '@kelir/builders/ui/badge'
+import { Button } from '@kelir/builders/ui/button'
+import { Input } from '@kelir/builders/ui/input'
+import { Label } from '@kelir/builders/ui/label'
 import {
   Table,
   TableBody,
@@ -17,13 +17,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from '@/components/ui/table'
+} from '@kelir/builders/ui/table'
 import { useFormErrors } from '@/composables/useFormErrors'
 import { usePaginatedList } from '@/composables/usePaginatedList'
 import { useAuthStore } from '@/stores/auth'
 import type { ListSummary } from '@/types/rad'
 
-import ConfirmDialog from './ConfirmDialog.vue'
+import { ConfirmDialog } from '@kelir/builders/ui/confirm-dialog'
 
 /**
  * List definition administration (FR-RAD-003, FR-RAD-004; #374).

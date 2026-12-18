@@ -12,9 +12,9 @@ import {
   type FakeReply,
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
-import { press, tabStops, tabTo } from '@/lib/testing/keyboard'
+import { press, tabStops, tabTo } from '@kelir/builders/testing'
 import { useAuthStore } from '@/stores/auth'
-import type { JwssDefinition } from '@/types/workflow'
+import type { JwssDefinition } from '@kelir/builders/types'
 
 /**
  * The editor's list above its threshold, at its seams (#800, row 38's

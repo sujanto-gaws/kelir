@@ -6,20 +6,7 @@
  * never see them — the API client unwraps to `data` before returning.
  */
 
-/** A single field-level validation failure (JSON Form Schema S10.3). */
-export interface ValidationDetail {
-  path: string
-  rule: string
-  code: string
-  message: string
-}
-
-/** Pagination metadata returned with every list response. */
-export interface PageMeta {
-  page: number
-  pageSize: number
-  total: number
-}
+import type { PageMeta, ValidationDetail } from '@kelir/builders/types'
 
 export interface ItemEnvelope<T> {
   success: true
@@ -39,12 +26,6 @@ export interface ErrorEnvelope {
     message: string
     details: ValidationDetail[]
   }
-}
-
-/** A list result after unwrapping: rows plus their pagination metadata. */
-export interface Page<T> {
-  items: T[]
-  meta: PageMeta
 }
 
 /** Query parameters accepted by every list endpoint. */

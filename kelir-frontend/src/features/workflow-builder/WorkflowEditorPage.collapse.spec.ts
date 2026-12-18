@@ -11,9 +11,9 @@ import {
   type FakeReply,
   type RecordedRequest,
 } from '@/lib/testing/fake-backend'
-import { press } from '@/lib/testing/keyboard'
+import { press } from '@kelir/builders/testing'
 import { useAuthStore } from '@/stores/auth'
-import type { JwssDefinition } from '@/types/workflow'
+import type { JwssDefinition } from '@kelir/builders/types'
 
 /**
  * The editor's list above its threshold (#800, AC-38-3 to AC-38-5).

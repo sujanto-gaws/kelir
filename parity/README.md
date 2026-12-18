@@ -21,8 +21,8 @@ sides. This directory is what makes a drift between them loud.
 | Side | Package | Version | Held by |
 |---|---|---|---|
 | Backend | `datalogic-rs` (Apache-2.0) | `=5.2.0` | `kelir-backend/tests/jsonlogic_parity.rs` |
-| Frontend | `@goplasmatic/datalogic-wasm` (Apache-2.0) | `5.2.0` | `kelir-frontend/src/lib/jsonlogic.parity.spec.ts` |
-| Frontend, whole forms | — | — | `kelir-frontend/src/features/rad/renderer/formParity.spec.ts` |
+| Frontend | `@goplasmatic/datalogic-wasm` (Apache-2.0) | `5.2.0` | `kelir-frontend/packages/builders/src/engine/jsonlogic.parity.spec.ts` |
+| Frontend, whole forms | — | — | `kelir-frontend/packages/builders/src/form-builder/formParity.spec.ts` |
 
 Both replaced `json-logic-js` (MIT) on the client and the never-published
 `json-logic-rs` on the server; the licence is Apache-2.0 on both sides now.
@@ -88,7 +88,7 @@ which is not a gate. Editing it is editing what the product promises.
 ## The configuration both sides build
 
 Listed here because it is the one thing that is written twice — once in
-`modules/rad/evaluator.rs` and once in `lib/jsonlogic.ts` — so a change to one
+`modules/rad/evaluator.rs` and once in `@kelir/builders`' `engine/jsonlogic.ts` — so a change to one
 is visibly a change to both. It expresses the registry's mandated
 normalizations as engine configuration rather than as a wrapper each
 environment hand-writes, which is how two environments end up subtly different.

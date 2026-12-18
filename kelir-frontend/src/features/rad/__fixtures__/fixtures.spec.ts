@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import type { JfssComponent, JfssDefinition } from '@/types/jfss'
+import type { JfssComponent, JfssDefinition } from '@kelir/builders/types'
 
 /**
  * The fixtures are JFSS v2.0.1 documents, checked against the meta-schema's own

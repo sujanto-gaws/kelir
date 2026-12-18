@@ -85,6 +85,14 @@ export default tseslint.config(
   },
 
   {
+    // The smoke consumer's runner packs and builds from Node (ADR-0056 §5).
+    files: ['smoke/**/*.mjs'],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+
+  {
     files: ['**/*.spec.ts'],
     languageOptions: {
       globals: globals.node,
@@ -96,7 +104,7 @@ export default tseslint.config(
     // are added by its generator. Renaming them to satisfy the rule would break
     // `shadcn-vue add` and diverge from every upstream example, so the rule is
     // scoped off here rather than fought file by file.
-    files: ['src/components/ui/**/*.vue'],
+    files: ['packages/builders/src/ui/**/*.vue'],
     rules: {
       'vue/multi-word-component-names': 'off',
     },

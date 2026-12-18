@@ -7,7 +7,8 @@ import axios, {
 
 import { ApiError, CLIENT_ERROR_CODES } from './error'
 import { currentSessionBridge } from './session'
-import type { ErrorEnvelope, ItemEnvelope, ListEnvelope, Page, PageQuery } from '@/types/api'
+import type { ErrorEnvelope, ItemEnvelope, ListEnvelope, PageQuery } from '@/types/api'
+import type { Page } from '@kelir/builders/types'
 
 /**
  * The single HTTP entry point (coding standard §3.3): components and stores

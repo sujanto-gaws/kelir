@@ -1129,7 +1129,7 @@ struct RequiredParam {
 /// **Only the five rules whose parameter decides the verdict.** `regex`'s
 /// `flags` is optional, and the §3.2 and §3.3 rules take nothing this backend
 /// reads. **The builder carries a mirror**: `REQUIRED_PARAMS` in
-/// `kelir-frontend/src/features/admin/form-builder/propertyEdits.ts` seeds
+/// `kelir-frontend/packages/builders/src/form-builder/propertyEdits.ts` seeds
 /// these shapes empty and flags them until they are filled, so a rule added
 /// here is a rule added there.
 const REQUIRED_PARAMS: &[RequiredParam] = &[

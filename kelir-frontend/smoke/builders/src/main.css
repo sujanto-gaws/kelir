@@ -1,0 +1,8 @@
+/*
+ * What a host outside Kelir sets up (ADR-0056 §4): Tailwind, the package's
+ * tokens, and `@source` at the package, since Tailwind skips `node_modules`.
+ */
+@import 'tailwindcss';
+@import '@kelir/builders/theme.css';
+
+@source '../node_modules/@kelir/builders/src';
