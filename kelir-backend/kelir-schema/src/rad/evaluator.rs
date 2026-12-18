@@ -21,7 +21,7 @@
 //! returns an unrecognised operator's expression *unevaluated and wrapped in
 //! `Ok`*, which the S7.3 wrapper then launders into a plausible `0`. A
 //! mistyped `sum` therefore turned a 42-rupiah invoice line into 0 with nothing
-//! logged and nothing returned. [`tests`] reproduces that pattern and asserts
+//! logged and nothing returned. `tests` reproduces that pattern and asserts
 //! this evaluator refuses it.
 //!
 //! What is **not** here is the engine around the evaluator — the rule

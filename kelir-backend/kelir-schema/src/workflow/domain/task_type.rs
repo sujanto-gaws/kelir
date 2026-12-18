@@ -12,10 +12,10 @@
 //!
 //! # Two of six are implemented, and four are refused
 //!
-//! **[`Self::Approval`] and [`Self::Service`].** An approval task is a row a
+//! **[`TaskType::Approval`] and [`TaskType::Service`].** An approval task is a row a
 //! person decides; a service task is a step the engine performs and advances
 //! past, running the guards of its `AUTO` transition
-//! ([`super::super::service::engine`]).
+//! (`kelir_backend::modules::workflow::service::engine`).
 //!
 //! **The other four are refused at publish, naming themselves** ([#339] AC5).
 //! `USER_TASK`, `REVIEW_TASK` and `DATA_ENTRY_TASK` are *plausible* as human
