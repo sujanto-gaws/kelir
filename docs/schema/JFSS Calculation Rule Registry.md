@@ -1,7 +1,7 @@
 # JFSS Calculation Rule Registry
 **Version:** 1.7.3
 **Status:** Active Standard
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-18
 **Pairs with:** JFSS v2.0.1
 **Maintainers:** Full-Stack Engineering Team
 
@@ -452,8 +452,10 @@ The Vue side needs the same operator and, critically, the **same edge-case behav
 
 The registration API is the engine's, not `json-logic-js`'s: `@goplasmatic/datalogic-wasm` hands the evaluated arguments in as a JSON-array string and requires a JSON string back, and treats a throw or a non-string return as an evaluation error.
 
+The shipped version is in `kelir-frontend/packages/builders/src/engine/jsonlogic.ts`, moved from `kelir-frontend/src/lib/jsonlogic.ts` on 2026-12-18 by [ADR-0056](../architectures/adr/0056.%20The%20Builders%20and%20the%20Form%20Renderer%20Are%20an%20npm%20Workspace%20Package%20Inside%20kelir-frontend,%20Shipped%20as%20Source%20with%20the%20UI%20Primitives.md).
+
 ```typescript
-// kelir-frontend/src/lib/jsonlogic.ts
+// kelir-frontend/packages/builders/src/engine/jsonlogic.ts
 export function sumOperator(argsJson: string): string {
   const args: unknown = JSON.parse(argsJson)
   const first = Array.isArray(args) ? args[0] : undefined
@@ -610,7 +612,7 @@ This "result is 0" rule is a **JFSS-mandated normalization, not native library b
 
 **Implementation (Vue):**
 ```typescript
-// kelir-frontend/src/lib/jsonlogic.ts — normalizeNumeric, applied by evaluateNumeric
+// kelir-frontend/packages/builders/src/engine/jsonlogic.ts — normalizeNumeric, applied by evaluateNumeric
 const evaluator = await loadEvaluator()
 formData.value[component.key] = evaluator.evaluateNumeric(component.calculate, newData)
 ```

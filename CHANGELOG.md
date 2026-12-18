@@ -94,6 +94,45 @@ a major version (release process §1).
 
 ### Added
 
+- **`@kelir/builders`, the builders and the form renderer as a package of
+  their own** ([#1142](https://github.com/sujanto-gaws/kelir/issues/1142), K4,
+  [ADR-0056](docs/architectures/adr/0056.%20The%20Builders%20and%20the%20Form%20Renderer%20Are%20an%20npm%20Workspace%20Package%20Inside%20kelir-frontend,%20Shipped%20as%20Source%20with%20the%20UI%20Primitives.md)).
+  `kelir-frontend/package.json` now roots an npm workspace, and its member
+  `kelir-frontend/packages/builders/` holds the form, logic and workflow
+  builders, the JFSS renderer, the shadcn-vue primitives with `cn`,
+  `ConfirmDialog` and the colour tokens (`theme.css`), and the types they
+  share: JFSS, the JWSS definition, `ValidationDetail`, `Page` and
+  `DocumentStatus`. It ships as TypeScript and Vue source through its
+  `exports` map, with no build step, and the application imports it by name.
+  The page shells, `SearchSelect` and `placeVerdict` stay in the application.
+  - **The host.** The package imports no API client, store or router. A lookup
+    field's options come from a host object the page provides;
+    `src/api/buildersHost.ts` builds Kelir's, and `FormRenderPage`,
+    `FormBuilderPage` and `DocumentWorkspace` provide it.
+  - **Focus by JSON Pointer.** Every rendered field, form canvas node,
+    workflow state card and transition row registers its RFC 6901 pointer, and
+    `JfssForm`, the form builder and the workflow builder each offer
+    `focusPointer`, which opens a tab or a closed state and focuses the element
+    or its nearest registered ancestor. Kelir's API keeps its dotted paths.
+  - **The boundary.** `packages/builders/src/boundary.spec.ts` refuses any
+    file in the package, specs included, that imports `@/` or reaches into
+    `kelir-frontend/src`, and the package's `tsconfig.json` has no `paths`.
+  - **`check:bundle`'s check 2b**: only the chunk split at
+    `@kelir/builders/workflow-graph` may carry Vue Flow or dagre, which
+    catches a re-export of the graph from another subpath that the earlier
+    checks passed.
+  - **The smoke consumer**, `kelir-frontend/smoke/builders/`, run by
+    `npm run smoke:builders` in CI's frontend job, packs the package, installs
+    the tarball, and type-checks and builds a page that imports every subpath
+    by name with no alias; `./testing` is type-checked and not built.
+  **Kelir Studio packs it from a Kelir checkout.** It is `private`, never
+  published, carries the platform version, bumped with the other two (release
+  process §1), and declares its ten runtime libraries as peer dependencies at
+  exactly `kelir-frontend`'s ranges, with `ajv` an optional one for
+  `./testing`. Kelir makes no stability promise for its
+  API. The image context, the one lock and CI's cache path are unchanged; the
+  Dockerfile copies the package's manifest before `npm ci`.
+
 - **The schema crate compiles DTDS's meta-schema on its own**
   ([#1154](https://github.com/sujanto-gaws/kelir/issues/1154)). The LHCS
   meta-schema is extracted to `docs/schema/lhcs-meta-v1.0.0.json`, unchanged
