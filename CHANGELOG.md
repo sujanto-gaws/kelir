@@ -94,6 +94,14 @@ a major version (release process §1).
 
 ### Added
 
+- **The schema crate compiles DTDS's meta-schema on its own**
+  ([#1154](https://github.com/sujanto-gaws/kelir/issues/1154)). The LHCS
+  meta-schema is extracted to `docs/schema/lhcs-meta-v1.0.0.json`, unchanged
+  (LHCS R-6), with a copy in `kelir-schema`, and
+  `kelir_schema::document_type::validator()` compiles DTDS's with it
+  registered, so Kelir Studio no longer has to supply LHCS's for DTDS's
+  `hooks`. Kelir's server never runs either, so nothing it accepts or
+  refuses changes. JWSS keeps its own, looser hook registration entry.
 - **A pipeline can call the API without a password: service accounts and API
   tokens** (FR-AUTH-009, Kelir Studio's K2,
   [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), ADR-0054). An

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json",
+  "title": "LHCS Lifecycle Hook Contract",
+  "$defs": {
+    "handlerReference": {
+      "type": "string",
+      "pattern": "^(core:[a-z][a-z0-9_]*|plugin:[a-z][a-z0-9-]*:[a-z][a-z0-9_]*)$"
+    },
+    "hookName": {
+      "type": "string",
+      "pattern": "^(before|after)_[a-z][a-z0-9_]*$"
+    },
+    "hookRegistrationEntry": {
+      "type": "object",
+      "required": ["handler"],
+      "additionalProperties": false,
+      "properties": {
+        "hook": { "$ref": "#/$defs/hookName" },
+        "handler": { "$ref": "#/$defs/handlerReference" },
+        "priority": { "type": "integer", "minimum": 0, "maximum": 32767 },
+        "config": { "type": "object", "default": {} },
+        "isEnabled": { "type": "boolean", "default": true }
+      }
+    },
+    "invocationPayload": {
+      "type": "object",
+      "required": ["hookName", "stage", "source", "tenantId", "documentId", "documentTypeKey",
+                   "currentStatus", "targetStatus", "actorUserId", "formData", "metadata",
+                   "workflowContext", "subject", "config", "correlationId", "invokedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "hookName": { "$ref": "#/$defs/hookName" },
+        "stage": { "enum": ["CREATE", "UPDATE", "VALIDATE", "ATTACHMENT", "COMMENT", "VERSION",
+                            "SUBMIT", "NUMBERING", "WORKFLOW_SELECT", "TRANSITION", "TASK_ASSIGN",
+                            "DECIDE", "TASK_COMPLETE", "DELEGATE", "ESCALATE", "POST", "COMPLETE",
+                            "CANCEL", "ARCHIVE", "PURGE"] },
+        "source": { "enum": ["CORE", "DOCUMENT_TYPE", "WORKFLOW", "PLUGIN"] },
+        "tenantId": { "type": "string" },
+        "documentId": { "type": "string" },
+        "documentTypeKey": { "type": "string" },
+        "currentStatus": { "type": ["string", "null"] },
+        "targetStatus": { "type": ["string", "null"] },
+        "actorUserId": { "type": ["string", "null"] },
+        "formData": { "type": "object" },
+        "metadata": { "type": "object" },
+        "workflowContext": {
+          "type": ["object", "null"],
+          "required": ["workflowKey", "workflowRevision", "instanceId", "state", "transition", "taskId"],
+          "additionalProperties": false,
+          "properties": {
+            "workflowKey": { "type": "string" },
+            "workflowRevision": { "type": "integer" },
+            "instanceId": { "type": "string" },
+            "state": { "type": "string" },
+            "transition": {
+              "type": ["object", "null"],
+              "required": ["from", "to", "action"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "type": "string" },
+                "to": { "type": "string" },
+                "action": { "type": "string" }
+              }
+            },
+            "taskId": { "type": ["string", "null"] }
+          }
+        },
+        "subject": { "type": ["object", "null"] },
+        "config": { "type": "object" },
+        "correlationId": { "type": "string" },
+        "invokedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "beforeHookResult": {
+      "type": "object",
+      "required": ["result"],
+      "additionalProperties": false,
+      "properties": {
+        "result": { "enum": ["CONTINUE", "MODIFY", "REJECT"] },
+        "formData": { "type": "object" },
+        "metadata": { "type": "object" },
+        "rejectCode": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "rejectMessage": { "type": "string", "minLength": 1 },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["field", "message"],
+            "additionalProperties": false,
+            "properties": {
+              "field": { "type": "string" },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      },
+      "allOf": [
+        { "if": { "properties": { "result": { "const": "REJECT" } } },
+          "then": { "required": ["result", "rejectCode", "rejectMessage"] } },
+        { "if": { "properties": { "result": { "const": "CONTINUE" } } },
+          "then": { "not": { "anyOf": [ { "required": ["formData"] }, { "required": ["metadata"] } ] } } }
+      ]
+    }
+  }
+}

@@ -2,7 +2,7 @@
 **Version:** 1.0.0
 **Status:** Draft Standard
 **Target Stack:** Rust (Workflow Engine), Vue.js (Workflow Designer)
-**Last updated:** 2026-12-16
+**Last updated:** 2026-12-18
 
 ---
 
@@ -651,6 +651,6 @@ This specification is a **`Draft Standard`** ([naming convention](../standards/0
 
 **Extracted to [`jwss-meta-v1.0.0.json`](jwss-meta-v1.0.0.json) on 2026-08-28**, when the validator was implemented ([#174](https://github.com/sujanto-gaws/kelir/issues/174)). That file and this block are the same document, and `tests/workflow_jwss_meta_schema.rs` compares them — a duplicate nothing checks would drift silently, with the validator enforcing one version while the specification described another.
 
-**The Hook Registration Entry is defined locally rather than referenced across documents.** The block above used to `$ref` `lhcs-meta-v1.0.0.json`, and there is no such file — the [Lifecycle Hook Contract](Lifecycle%20Hook%20Contract.md) §3 defines the shape in prose and has never been extracted. A `$ref` to a schema that does not exist is not resolvable by any validator, so extracting this one had to resolve it: `$defs/hookRegistrationEntry` is §3's table, transcribed, with `hook` optional because §3 makes it optional in this position. When an LHCS meta-schema is extracted, this definition is what it must agree with.
+**The Hook Registration Entry is defined locally rather than referenced across documents.** The block above used to `$ref` `lhcs-meta-v1.0.0.json`, and ~~there is no such file — the [Lifecycle Hook Contract](Lifecycle%20Hook%20Contract.md) §3 defines the shape in prose and has never been extracted~~ there was no such file then: the [Lifecycle Hook Contract](Lifecycle%20Hook%20Contract.md) §3 defined the shape in prose and its meta-schema was not extracted until 2026-12-18 (struck and restated 2026-12-18, [#1154](https://github.com/sujanto-gaws/kelir/issues/1154)). A `$ref` to a schema that does not exist is not resolvable by any validator, so extracting this one had to resolve it: `$defs/hookRegistrationEntry` is §3's table, transcribed, with `hook` optional because §3 makes it optional in this position. When an LHCS meta-schema is extracted, this definition is what it must agree with. **It is extracted, and the two do not yet agree** (2026-12-18, [#1154](https://github.com/sujanto-gaws/kelir/issues/1154)): [`lhcs-meta-v1.0.0.json`](lhcs-meta-v1.0.0.json) gives `hook` and `handler` the §2 grammar's patterns and bounds `priority` to 0–32767, where this definition gives `hook` no pattern, requires only a non-empty `handler`, and bounds `priority` only to an integer. This definition is unchanged: bringing it to LHCS's narrows what the meta-schema accepts and is a JWSS change of its own.
 
 Reachability (S6), fallback ordering (S7), and handler resolution (S11) are beyond JSON Schema expressiveness and MUST be enforced by the publish validator in code. **S11 is not enforced by Kelir as of `v0.5.0`**, and §5.3 says what that means.
