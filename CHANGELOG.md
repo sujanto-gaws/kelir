@@ -192,6 +192,14 @@ a major version (release process §1).
 
 ### Changed
 
+- **CI builds `kelir-schema` as Kelir Studio resolves it**
+  ([#1157](https://github.com/sujanto-gaws/kelir/issues/1157)). The
+  `kelir-schema (Rust 1.89.0)` job also runs
+  `scripts/check-schema-fresh-resolution.sh`, which builds the crate from a
+  scratch consumer with no lock and every dependency at its newest release, so
+  a release that needs a compiler newer than 1.89 fails Kelir's CI before it
+  breaks the studio's build. It reads crates.io when it runs and is not a
+  required check.
 - **`kelir-schema`'s documentation builds without warnings**
   ([#1155](https://github.com/sujanto-gaws/kelir/issues/1155)).
   `cargo doc -p kelir-schema` reported 29 broken or private intra-doc links;

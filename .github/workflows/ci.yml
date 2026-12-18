@@ -603,6 +603,14 @@ jobs:
       - name: Build and test kelir-schema
         run: cargo +1.89.0 test --locked -p kelir-schema
 
+      - name: Build kelir-schema as a fresh consumer resolves it
+        # #1157: Kelir Studio resolves the crate's dependencies through its own
+        # lock, so this builds it at 1.89.0 with no lock and every dependency at
+        # its newest release. It reads crates.io, so a new release can turn it
+        # red on a commit that changed nothing; that is what it is for.
+        working-directory: .
+        run: scripts/check-schema-fresh-resolution.sh 1.89.0
+
       - name: Document kelir-schema without warnings
         # #1155: Kelir Studio's developers read this crate's documentation, so
         # a broken or private intra-doc link fails here rather than piling up.
