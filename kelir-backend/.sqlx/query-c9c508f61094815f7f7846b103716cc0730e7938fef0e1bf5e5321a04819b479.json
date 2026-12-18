@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT email FROM users\n         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Varchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c9c508f61094815f7f7846b103716cc0730e7938fef0e1bf5e5321a04819b479"
+}

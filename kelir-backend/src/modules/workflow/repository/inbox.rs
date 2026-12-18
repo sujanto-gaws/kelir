@@ -548,9 +548,10 @@ macro_rules! with_claimed_clause {
                             -- no `userId` while `->>` would give a number's
                             -- digits; then the `uuid` crate's spellings, and
                             -- only those; then a live user of the tenant,
-                            -- whatever their `status`. The CASE keeps the cast
-                            -- from anything refused before it, so no `userId`
-                            -- makes this raise.
+                            -- a person (ADR-0054), whatever their
+                            -- `status`. The CASE keeps the cast from anything
+                            -- refused before it, so no `userId` makes this
+                            -- raise.
                             AND ((tr.allowed_by_json->>'assigneeType' = 'USER'
                                   AND CASE
                                         WHEN jsonb_typeof(tr.allowed_by_json->'userId') = 'string'
@@ -561,7 +562,8 @@ macro_rules! with_claimed_clause {
                                                  WHERE u.tenant_id = t.tenant_id
                                                    AND u.id = replace(tr.allowed_by_json->>'userId',
                                                                       'urn:uuid:', '')::uuid
-                                                   AND u.deleted_at IS NULL)
+                                                   AND u.deleted_at IS NULL
+                                                   AND u.kind = 'PERSON')
                                         ELSE false
                                       END)
                                  -- The owner is the creator, read as a user is.
@@ -571,7 +573,8 @@ macro_rules! with_claimed_clause {
                                      AND EXISTS (SELECT 1 FROM users u
                                                  WHERE u.tenant_id = t.tenant_id
                                                    AND u.id = d.created_by
-                                                   AND u.deleted_at IS NULL))
+                                                   AND u.deleted_at IS NULL
+                                                   AND u.kind = 'PERSON'))
                                  OR (tr.allowed_by_json->>'assigneeType'
                                          IN ('ROLE', 'DEPARTMENT_ROLE')
                                      AND EXISTS (SELECT 1 FROM roles live
@@ -692,6 +695,8 @@ pub async fn list_for_caller(
                     -- A grant of a deleted role is not a grant (#487).
                     JOIN roles ro ON ro.id = ur.role_id AND ro.tenant_id = ur.tenant_id
                                  AND ro.deleted_at IS NULL
+                    -- Nor is a service account offered one (ADR-0054).
+                    JOIN users holder ON holder.id = ur.user_id AND holder.kind = 'PERSON'
                     WHERE ur.tenant_id = $1 AND ur.user_id = $2 AND ur.deleted_at IS NULL
                       AND ur.role_id = t.candidate_role_id
                       AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)
@@ -843,6 +848,8 @@ pub async fn count_for_caller(
                     -- A grant of a deleted role is not a grant (#487).
                     JOIN roles ro ON ro.id = ur.role_id AND ro.tenant_id = ur.tenant_id
                                  AND ro.deleted_at IS NULL
+                    -- Nor is a service account offered one (ADR-0054).
+                    JOIN users holder ON holder.id = ur.user_id AND holder.kind = 'PERSON'
                     WHERE ur.tenant_id = $1 AND ur.user_id = $2 AND ur.deleted_at IS NULL
                       AND ur.role_id = t.candidate_role_id
                       AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)
@@ -918,6 +925,8 @@ pub async fn is_visible_to(
                     -- A grant of a deleted role is not a grant (#487).
                     JOIN roles ro ON ro.id = ur.role_id AND ro.tenant_id = ur.tenant_id
                                  AND ro.deleted_at IS NULL
+                    -- Nor is a service account offered one (ADR-0054).
+                    JOIN users holder ON holder.id = ur.user_id AND holder.kind = 'PERSON'
                     WHERE ur.tenant_id = $1 AND ur.user_id = $2 AND ur.deleted_at IS NULL
                       AND ur.role_id = t.candidate_role_id
                       AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)

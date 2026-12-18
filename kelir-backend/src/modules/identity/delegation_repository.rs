@@ -267,6 +267,7 @@ pub async fn active_delegate_of<'e, E: PgExecutor<'e>>(
                     AND u.tenant_id = d.tenant_id
                     AND u.deleted_at IS NULL
                     AND u.status = 'ACTIVE'
+                    AND u.kind = 'PERSON'
         WHERE d.tenant_id = $1
           AND d.delegator_user_id = $2
           AND d.deleted_at IS NULL
@@ -295,6 +296,8 @@ pub async fn active_delegate_of<'e, E: PgExecutor<'e>>(
 /// a window or a hand-off pointing at one produces a task that looks assigned
 /// and that nobody can reach.
 ///
+/// **And a person**: a service account is handed no work (ADR-0054 §2).
+///
 /// The same predicate is inside [`active_delegate_of`]'s join, deliberately: one
 /// is the check that refuses a window at the moment somebody opens it, and the
 /// other is what stops an already-open window routing to an account that has
@@ -313,6 +316,7 @@ pub async fn user_is_available<'e, E: PgExecutor<'e>>(
         SELECT 1 AS "found!"
         FROM users
         WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'ACTIVE'
+          AND kind = 'PERSON'
         "#,
         tenant_id,
         user_id

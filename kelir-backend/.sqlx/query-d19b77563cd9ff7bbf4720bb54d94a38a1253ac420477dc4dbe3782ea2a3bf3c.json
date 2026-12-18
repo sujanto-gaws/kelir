@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE users\n        SET password_hash = $3, must_change_password = false, failed_login_count = 0,\n            locked_until = NULL, updated_at = now()\n        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d19b77563cd9ff7bbf4720bb54d94a38a1253ac420477dc4dbe3782ea2a3bf3c"
+}

@@ -19,6 +19,10 @@ pub struct AppState {
     /// Shared so every request sees the same counters; in-memory, so per
     /// instance (see `middleware::rate_limit`).
     pub rate_limiter: Arc<RateLimiter>,
+    /// Refused API tokens, by client address, with the same limits and apart
+    /// from the sign-in's counters: a pipeline with a stale token must not
+    /// stop the people at its address from signing in (ADR-0054 §2).
+    pub api_token_limiter: Arc<RateLimiter>,
     /// Where an attachment's bytes go (FR-ATT-001, #244).
     ///
     /// On the state for the mailer's reason one field down: built once at
@@ -69,6 +73,7 @@ impl AppState {
             pool,
             config: Arc::new(config),
             rate_limiter: Arc::new(RateLimiter::new()),
+            api_token_limiter: Arc::new(RateLimiter::new()),
             mailer,
             storage,
             detached: DetachedTasks::new(),

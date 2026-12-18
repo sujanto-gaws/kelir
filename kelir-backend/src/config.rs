@@ -140,6 +140,10 @@ pub struct AppConfig {
     /// Credentials for the first administrator, used only when the instance has
     /// no users at all. Absent means "do not create one".
     pub bootstrap_admin: Option<BootstrapAdmin>,
+    /// The longest life a service account's API token may be issued with
+    /// (`KELIR_API_TOKEN_MAX_LIFE_DAYS`; FR-AUTH-009, ADR-0054). Lowering it
+    /// does not shorten a token already issued.
+    pub api_token_max_life_days: u32,
     /// How many reverse-proxy hops sit in front of this instance
     /// (`KELIR_TRUSTED_PROXY_HOPS`). See [`trusted_proxy_hops`].
     pub trusted_proxy_hops: usize,
@@ -243,6 +247,26 @@ where
     }
 
     Ok(hops)
+}
+
+/// The ceiling on `KELIR_API_TOKEN_MAX_LIFE_DAYS` (the product owner,
+/// 2026-12-17). A deployment may allow less, never more.
+const API_TOKEN_MAX_LIFE_CEILING_DAYS: u32 = 365;
+
+/// `KELIR_API_TOKEN_MAX_LIFE_DAYS`, 90 unless set. Outside 1 to 365 the
+/// backend does not start, rather than run on a life nobody configured.
+fn api_token_max_life_days(raw: &str) -> Result<u32, ConfigError> {
+    raw.trim()
+        .parse()
+        .ok()
+        .filter(|days| (1..=API_TOKEN_MAX_LIFE_CEILING_DAYS).contains(days))
+        .ok_or_else(|| ConfigError::Invalid {
+            key: "KELIR_API_TOKEN_MAX_LIFE_DAYS",
+            reason: format!(
+                "expected a whole number of days from 1 to \
+                 {API_TOKEN_MAX_LIFE_CEILING_DAYS}; found '{raw}'"
+            ),
+        })
 }
 
 /// Upper bound on `KELIR_TRUSTED_PROXY_HOPS`. No real Kelir topology stacks more
@@ -448,6 +472,7 @@ impl fmt::Debug for AppConfig {
                 "bootstrap_admin",
                 &self.bootstrap_admin.as_ref().map(|admin| &admin.username),
             )
+            .field("api_token_max_life_days", &self.api_token_max_life_days)
             .field("trusted_proxy_hops", &self.trusted_proxy_hops)
             .field("integration_allowed_cidrs", &self.integration_allowed_cidrs)
             .field(
@@ -670,6 +695,10 @@ impl AppConfig {
                 .trim()
                 .to_ascii_uppercase(),
             bootstrap_admin: bootstrap_admin(&get, app_env)?,
+            api_token_max_life_days: api_token_max_life_days(&optional(
+                "KELIR_API_TOKEN_MAX_LIFE_DAYS",
+                "90",
+            ))?,
             trusted_proxy_hops: trusted_proxy_hops(&get)?,
             integration_allowed_cidrs: {
                 let raw = optional("KELIR_INTEGRATION_ALLOWED_CIDRS", "");
@@ -740,6 +769,7 @@ impl AppConfig {
             multi_tenant: false,
             default_tenant_code: "SYSTEM".to_owned(),
             bootstrap_admin: None,
+            api_token_max_life_days: 90,
             trusted_proxy_hops: 0,
             integration_allowed_cidrs: Vec::new(),
             integration_allow_loopback: false,
@@ -770,6 +800,27 @@ mod tests {
         assert_eq!(config.app_name, "Kelir");
         assert_eq!(config.app_env, AppEnv::Development);
         assert_eq!(config.bind_address, "0.0.0.0:8080");
+    }
+
+    /// Seen red, 2026-12-17: the range widened to `1..=366` reddened this at
+    /// 366, and to `0..=365` at 0.
+    #[test]
+    fn a_token_life_outside_one_to_365_days_refuses_to_start() {
+        let load = |value: &str| {
+            AppConfig::from_source(source(&[
+                ("KELIR_JWT_SECRET", "s3cret"),
+                ("KELIR_API_TOKEN_MAX_LIFE_DAYS", value),
+            ]))
+        };
+
+        assert_eq!(load("").expect("loads").api_token_max_life_days, 90);
+        assert_eq!(load("1").expect("loads").api_token_max_life_days, 1);
+        assert_eq!(load("365").expect("loads").api_token_max_life_days, 365);
+
+        for refused in ["0", "366", "-1", "90.5", "never", "4294967297"] {
+            let error = load(refused).expect_err(refused);
+            assert!(error.to_string().contains("KELIR_API_TOKEN_MAX_LIFE_DAYS"));
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@ use super::password::hash_password;
 use crate::config::AppConfig;
 use crate::error::AppError;
 use crate::modules::audit::{self, domain::ObjectType, AuditEntry};
-use crate::modules::identity::domain::validate_password_value;
+use crate::modules::identity::domain::{validate_password_value, AccountKind};
 use crate::modules::identity::repository as identity_repo;
 use crate::modules::organization::service as organization;
 
@@ -235,7 +235,7 @@ pub async fn ensure_administrator(
 
     // What was stored, read in the transaction as `create_user` reads it
     // (#1006): the fields an edit audits, and the username. Never the hash.
-    let user = identity_repo::find_user_in(&mut transaction, tenant_id, id)
+    let user = identity_repo::find_user_in(&mut transaction, tenant_id, id, AccountKind::Person)
         .await?
         .ok_or_else(|| AppError::Internal {
             source: anyhow::anyhow!("the first administrator vanished after it was written"),

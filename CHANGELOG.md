@@ -48,6 +48,23 @@ a major version (release process §1).
   The provisioner's `systemctl daemon-reload` is enough: the running timer
   adopts the new delay with no `systemctl restart kelir-backup.timer`,
   measured on 2026-12-11 under systemd 255, the version Ubuntu 24.04 ships.
+- **Only the system tenant's administrator may manage service accounts**
+  ([#1143](https://github.com/sujanto-gaws/kelir/issues/1143)).
+  `0058_service_account_permissions.sql` grants the six
+  `identity:service-account:*` permissions to the system tenant's
+  `ROLE-ADMIN`. No other tenant gets them, whether it was created before the
+  upgrade or after it: grant them to a role there by hand if it should have
+  API tokens.
+- **Before a rollback to `1.0.0`, disable the service accounts**
+  ([#1143](https://github.com/sujanto-gaws/kelir/issues/1143)). The migrations
+  only add, so `1.0.0` runs on the new schema. It refuses every API token with
+  401, so pipelines stop, and refuses a service account's sign-in. But it
+  knows nothing of the kind: it lists a service account as an ordinary user,
+  may offer it tasks and notify it, and lets an administrator give it an
+  address and reset its password. An account set `INACTIVE` first is kept out
+  of most of that. A tenant created while rolled back has the six permissions
+  on its `ROLE-ADMIN`, since `1.0.0` does not withhold them; revoke them after
+  upgrading again.
 - **A tenant created before the upgrade, other than the system tenant, does
   not hold `rad:form:deprecate`**
   ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
@@ -77,6 +94,28 @@ a major version (release process §1).
 
 ### Added
 
+- **A pipeline can call the API without a password: service accounts and API
+  tokens** (FR-AUTH-009, Kelir Studio's K2,
+  [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), ADR-0054). An
+  administrator creates a service account under
+  `/api/v1/identity/service-accounts`, gives it roles, and issues it tokens.
+  The account cannot sign in, is not listed among users, is offered no
+  tasks and sent no notifications, and what it does is recorded under its name.
+  - **A token is shown once, always expires and can be revoked.** It lives at
+    most 90 days, or what `KELIR_API_TOKEN_MAX_LIFE_DAYS` says, from 1 to 365.
+  - **It does what its scope and its account's roles both grant**, read at
+    every request. Revoking it, disabling or deleting the account, suspending
+    the tenant or removing a role takes effect at the next one.
+  - **A scope holds only what the account and the issuer both hold**, and
+    never `identity:service-account:*`.
+  - **Ten refused tokens in a minute** block API tokens from that address for
+    15 minutes, 429, and nobody's sign-in.
+  - Every route that takes an access token takes an API token, except
+    `POST /auth/change-password` and `POST /identity/delegations`, which
+    answer a service account 403. A document it submits into a step assigned
+    to the document's *owner* is refused, since it can be given no task.
+  - There is no screen for it yet. See the User Manual §11.7, and the upgrade
+    notes on who may use it and on rollback.
 - **A form or workflow definition write can be checked without storing it**
   ([#1140](https://github.com/sujanto-gaws/kelir/issues/1140), K5,
   FR-API-009). `?dryRun=true` on `POST /api/v1/rad/forms`,
@@ -150,7 +189,7 @@ a major version (release process §1).
   a published form definition revision (K3, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)); FR-API-009, asking whether a form or workflow definition write
   would be accepted without storing it (K5, [#1140](https://github.com/sujanto-gaws/kelir/issues/1140)); and FR-API-010, a published stability policy for `/api/v1` (K6, [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
   NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. ~~Nothing is built yet.~~ FR-RAD-014 has since been built
-  (K3, under *Added*), ~~the other three are not~~ and so has FR-API-009 (K5, under *Added*); the other two are not (restated 2026-12-16 and 2026-12-17, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)).
+  (K3, under *Added*), ~~the other three are not~~ and so have FR-API-009 (K5) and FR-AUTH-009 (K2), under *Added*; ~~the other two are~~ FR-API-010 is not (restated 2026-12-16 and 2026-12-17, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), [#1143](https://github.com/sujanto-gaws/kelir/issues/1143)).
 
 - **The document-type API and DTDS agree on a type's code, category, name
   and priorities** ([#1153](https://github.com/sujanto-gaws/kelir/issues/1153),

@@ -6,9 +6,9 @@ use uuid::Uuid;
 use super::domain::{
     check_user_references, open_tasks_refusal, published_definitions_refusal, validate_create_role,
     validate_create_user, validate_password_value, validate_update_role, validate_update_user,
-    with_staffing, CreateRoleRequest, CreateUserRequest, Permission, RevokeReason, Role, RoleQuery,
-    TokenSubject, UpdateRoleRequest, UpdateUserRequest, User, UserQuery, UserStatus,
-    ROLE_HAS_OPEN_TASKS, ROLE_NAMED_BY_PUBLISHED_DEFINITION,
+    with_staffing, AccountKind, CreateRoleRequest, CreateUserRequest, Permission, RevokeReason,
+    Role, RoleQuery, TokenSubject, UpdateRoleRequest, UpdateUserRequest, User, UserQuery,
+    UserStatus, ROLE_HAS_OPEN_TASKS, ROLE_NAMED_BY_PUBLISHED_DEFINITION,
 };
 use super::repository as repo;
 use crate::error::{AppError, ValidationDetail};
@@ -54,6 +54,7 @@ pub async fn list_users(
     let tenant_id = caller.tenant_id();
     let pagination = query.pagination();
     let filter = repo::UserFilter {
+        kind: AccountKind::Person,
         search: search_term(query.search.as_deref())?,
         status: query.status.map(UserStatus::as_db),
     };
@@ -138,7 +139,7 @@ pub async fn create_user(
     // What was stored, not what was asked for (#795): the address and name
     // trimmed, and the department and roles the user now holds. Read in the
     // transaction, as `update_user` reads back (#787).
-    let user = repo::find_user_in(&mut transaction, tenant_id, id)
+    let user = repo::find_user_in(&mut transaction, tenant_id, id, AccountKind::Person)
         .await?
         .ok_or_else(|| AppError::not_found("User"))?;
     let mut created = user.audit_value();
@@ -184,10 +185,10 @@ pub async fn update_user(
     // The row is locked before it is read, so the "before" this edit audits
     // is the row its `UPDATE` changes: a second edit of the user waits here
     // until this one commits, and then reads what this one stored (#795).
-    if !repo::lock_user_for_edit(&mut *transaction, tenant_id, id).await? {
+    if !repo::lock_user_for_edit(&mut *transaction, tenant_id, id, AccountKind::Person).await? {
         return Err(AppError::not_found("User"));
     }
-    let before = repo::find_user_in(&mut transaction, tenant_id, id)
+    let before = repo::find_user_in(&mut transaction, tenant_id, id, AccountKind::Person)
         .await?
         .ok_or_else(|| AppError::not_found("User"))?;
 
@@ -229,7 +230,7 @@ pub async fn update_user(
     // a delete waiting on that lock would otherwise commit first and leave a
     // read after the commit with nothing, answering 404 for a change that
     // committed and was audited (#787).
-    let user = repo::find_user_in(&mut transaction, tenant_id, id)
+    let user = repo::find_user_in(&mut transaction, tenant_id, id, AccountKind::Person)
         .await?
         .ok_or_else(|| AppError::not_found("User"))?;
 
@@ -302,10 +303,10 @@ pub async fn deactivate_user(
 
     // Locked before it is read, as `update_user` does, so the "before" is the
     // row this delete changes and not one an edit committed since (#795).
-    if !repo::lock_user_for_edit(&mut *transaction, tenant_id, id).await? {
+    if !repo::lock_user_for_edit(&mut *transaction, tenant_id, id, AccountKind::Person).await? {
         return Err(AppError::not_found("User"));
     }
-    let before = repo::find_user_in(&mut transaction, tenant_id, id)
+    let before = repo::find_user_in(&mut transaction, tenant_id, id, AccountKind::Person)
         .await?
         .ok_or_else(|| AppError::not_found("User"))?;
     // What `User.Created` names it by, beside the fields an edit audits.
@@ -788,7 +789,7 @@ async fn audit_role(
 
 /// A unique-violation on users is a duplicate username or email, which is the
 /// caller's problem to fix — not an internal error.
-fn duplicate_user_to_conflict(error: sqlx::Error) -> AppError {
+pub(super) fn duplicate_user_to_conflict(error: sqlx::Error) -> AppError {
     if is_unique_violation(&error) {
         AppError::conflict("That username or email address is already in use")
     } else {
@@ -863,7 +864,7 @@ fn duplicate_role_to_conflict(error: sqlx::Error) -> AppError {
 /// [#902]: https://github.com/sujanto-gaws/kelir/issues/902
 /// [#911]: https://github.com/sujanto-gaws/kelir/issues/911
 /// [#996]: https://github.com/sujanto-gaws/kelir/issues/996
-async fn check_references(
+pub(super) async fn check_references(
     transaction: &mut sqlx::PgConnection,
     tenant_id: Uuid,
     department_id: Option<Uuid>,

@@ -12,6 +12,11 @@ use super::domain::{
     UpdateUserRequest, User, UserQuery,
 };
 use super::service;
+use super::service_account::{
+    ApiToken, CreateServiceAccountRequest, IssueApiTokenRequest, IssuedApiToken, ServiceAccount,
+    ServiceAccountQuery, UpdateServiceAccountRequest,
+};
+use super::service_account_service;
 use crate::error::AppError;
 use crate::extract::{JsonBody, PathParam, QueryParams};
 use crate::middleware::auth::Authenticated;
@@ -43,6 +48,24 @@ pub fn routes() -> Router<AppState> {
             get(list_delegations).post(create_delegation),
         )
         .route("/delegations/{id}", delete(end_delegation))
+        .route(
+            "/service-accounts",
+            get(list_service_accounts).post(create_service_account),
+        )
+        .route(
+            "/service-accounts/{id}",
+            get(get_service_account)
+                .put(update_service_account)
+                .delete(delete_service_account),
+        )
+        .route(
+            "/service-accounts/{id}/tokens",
+            get(list_api_tokens).post(issue_api_token),
+        )
+        .route(
+            "/service-accounts/{id}/tokens/{tokenId}/revoke",
+            post(revoke_api_token),
+        )
 }
 
 #[utoipa::path(
@@ -385,4 +408,181 @@ async fn end_delegation(
     delegation_service::end_delegation(&state, &caller, id).await?;
 
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Service accounts and their API tokens (FR-AUTH-009, #1143; ADR-0054)
+// ---------------------------------------------------------------------------
+
+#[utoipa::path(
+    get, path = "/api/v1/identity/service-accounts", tag = "identity",
+    params(ServiceAccountQuery),
+    responses(
+        (status = 200, description = "The tenant's service accounts, by username. A deleted one is never listed", body = [ServiceAccount]),
+        (status = 403, description = "Missing identity:service-account:read"),
+        (status = 422, description = "A query parameter that does not parse, such as a status outside ACTIVE and INACTIVE")
+    ),
+    security(("bearer" = []))
+)]
+async fn list_service_accounts(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    QueryParams(query): QueryParams<ServiceAccountQuery>,
+) -> Result<Json<ListEnvelope<ServiceAccount>>, AppError> {
+    let (accounts, meta) =
+        service_account_service::list_service_accounts(&state, &caller, &query).await?;
+
+    Ok(Json(ListEnvelope::new(accounts, meta)))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/identity/service-accounts/{id}", tag = "identity",
+    responses(
+        (status = 200, description = "The service account", body = ServiceAccount),
+        (status = 403, description = "Missing identity:service-account:read"),
+        (status = 404, description = "No such service account in this tenant; a user's id is not one")
+    ),
+    security(("bearer" = []))
+)]
+async fn get_service_account(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam(id): PathParam<Uuid>,
+) -> Result<Json<ItemEnvelope<ServiceAccount>>, AppError> {
+    Ok(Json(ItemEnvelope::new(
+        service_account_service::get_service_account(&state, &caller, id).await?,
+    )))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/identity/service-accounts", tag = "identity",
+    request_body = CreateServiceAccountRequest,
+    responses(
+        (status = 201, description = "Created. The account cannot sign in and has no token until one is issued", body = ServiceAccount),
+        (status = 403, description = "Missing identity:service-account:create"),
+        (status = 409, description = "The username is already a user's or a service account's"),
+        (status = 422, description = "VALIDATION_ERROR, one detail per field: username and displayName as on a user; a role id listed twice in roleIds (DUPLICATE_IN_ARRAY); then a departmentId or a roleIds.N that names nothing live in this tenant (NOT_FOUND)")
+    ),
+    security(("bearer" = []))
+)]
+async fn create_service_account(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    JsonBody(request): JsonBody<CreateServiceAccountRequest>,
+) -> Result<(axum::http::StatusCode, Json<ItemEnvelope<ServiceAccount>>), AppError> {
+    let account = service_account_service::create_service_account(&state, &caller, request).await?;
+
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(ItemEnvelope::new(account)),
+    ))
+}
+
+#[utoipa::path(
+    put, path = "/api/v1/identity/service-accounts/{id}", tag = "identity",
+    request_body = UpdateServiceAccountRequest,
+    responses(
+        (status = 200, description = "Updated. A role taken away, or status INACTIVE, narrows or refuses every token of the account from the next request; a role added widens none", body = ServiceAccount),
+        (status = 403, description = "Missing identity:service-account:update"),
+        (status = 404, description = "No such service account in this tenant"),
+        (status = 422, description = "VALIDATION_ERROR, one detail per field, as on create. An absent field is left as it is")
+    ),
+    security(("bearer" = []))
+)]
+async fn update_service_account(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam(id): PathParam<Uuid>,
+    JsonBody(request): JsonBody<UpdateServiceAccountRequest>,
+) -> Result<Json<ItemEnvelope<ServiceAccount>>, AppError> {
+    Ok(Json(ItemEnvelope::new(
+        service_account_service::update_service_account(&state, &caller, id, request).await?,
+    )))
+}
+
+#[utoipa::path(
+    delete, path = "/api/v1/identity/service-accounts/{id}", tag = "identity",
+    responses(
+        (status = 204, description = "Deleted; every token of it is refused from the next request"),
+        (status = 403, description = "Missing identity:service-account:delete"),
+        (status = 404, description = "No such service account in this tenant")
+    ),
+    security(("bearer" = []))
+)]
+async fn delete_service_account(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam(id): PathParam<Uuid>,
+) -> Result<axum::http::StatusCode, AppError> {
+    service_account_service::delete_service_account(&state, &caller, id).await?;
+
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/identity/service-accounts/{id}/tokens", tag = "identity",
+    params(Pagination),
+    responses(
+        (status = 200, description = "The account's API tokens, newest first, revoked and expired ones among them, without the token itself", body = [ApiToken]),
+        (status = 403, description = "Missing identity:service-account:read"),
+        (status = 404, description = "No such service account in this tenant"),
+        (status = 422, description = "A page or pageSize that does not parse")
+    ),
+    security(("bearer" = []))
+)]
+async fn list_api_tokens(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam(id): PathParam<Uuid>,
+    QueryParams(pagination): QueryParams<Pagination>,
+) -> Result<Json<ListEnvelope<ApiToken>>, AppError> {
+    let (tokens, meta) =
+        service_account_service::list_tokens(&state, &caller, id, &pagination).await?;
+
+    Ok(Json(ListEnvelope::new(tokens, meta)))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/identity/service-accounts/{id}/tokens", tag = "identity",
+    request_body = IssueApiTokenRequest,
+    responses(
+        (status = 201, description = "Issued. `secret` is shown in this answer and never again", body = IssuedApiToken),
+        (status = 403, description = "Missing identity:service-account:issue-token, read from the database at this request and not only from the access token"),
+        (status = 404, description = "No such service account in this tenant"),
+        (status = 422, description = "VALIDATION_ERROR: name blank (REQUIRED) or over 200 characters once trimmed (TOO_LONG); expiresInDays absent (REQUIRED), below 1 (TOO_SMALL) or over the deployment's maximum (TOO_LARGE); permissionCodes empty (REQUIRED), and at permissionCodes.N a code listed twice (DUPLICATE_IN_ARRAY) or of the identity:service-account family (NOT_GRANTABLE). Then, at permissionCodes.N, a code no role of the account grants (NOT_HELD_BY_ACCOUNT) or the caller does not hold (NOT_HELD_BY_ISSUER)")
+    ),
+    security(("bearer" = []))
+)]
+async fn issue_api_token(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam(id): PathParam<Uuid>,
+    JsonBody(request): JsonBody<IssueApiTokenRequest>,
+) -> Result<(axum::http::StatusCode, Json<ItemEnvelope<IssuedApiToken>>), AppError> {
+    let issued = service_account_service::issue_token(&state, &caller, id, request).await?;
+
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(ItemEnvelope::new(issued)),
+    ))
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/identity/service-accounts/{id}/tokens/{tokenId}/revoke", tag = "identity",
+    params(("id" = Uuid, Path), ("tokenId" = Uuid, Path)),
+    responses(
+        (status = 200, description = "Revoked, and refused from the next request. One already revoked is answered as it stands", body = ApiToken),
+        (status = 403, description = "Missing identity:service-account:revoke-token"),
+        (status = 404, description = "No such service account in this tenant, or no such token of it")
+    ),
+    security(("bearer" = []))
+)]
+async fn revoke_api_token(
+    State(state): State<AppState>,
+    caller: Authenticated,
+    PathParam((id, token_id)): PathParam<(Uuid, Uuid)>,
+) -> Result<Json<ItemEnvelope<ApiToken>>, AppError> {
+    Ok(Json(ItemEnvelope::new(
+        service_account_service::revoke_token(&state, &caller, id, token_id).await?,
+    )))
 }

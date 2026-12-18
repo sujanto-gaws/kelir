@@ -47,6 +47,8 @@
 //! | `tracing::debug!(access = %signed_in.access_token)` in `handlers::sign_in` | 5 of 18: the access tokens, and a signature |
 //! | `tracing::debug!(reset = %token.token)` where the reset token is issued | 1 of 18: the reset token |
 //! | `"password changed; sessions revoked"` reworded | the control, not a leak: *the capture did not see* that path |
+//! | 2026-12-17: the secret as a field of the unknown API token's log line | the API token's search |
+//! | 2026-12-17: `tracing::debug!(secret)` where an API token is issued | the API token's search |
 //! | The subscriber installed at `Level::ERROR` | the control: 0 bytes captured |
 
 mod common;
@@ -303,8 +305,48 @@ async fn no_password_or_token_is_logged_on_sign_in_change_reset_or_refresh() {
         .fetch_one(&app.pool)
         .await
         .expect("read the stored hash");
-    secret("the administrator's token", administrator);
     secret("the stored hash", hash);
+
+    // --- An API token: issued, served, refused, and one nobody issued (#1143) --
+    const ACCOUNTS: &str = "/api/v1/identity/service-accounts";
+    const READ_ROLES: &str = "identity:role:read";
+    const ROLES: &str = "/api/v1/identity/roles";
+    let created = app
+        .post(
+            ACCOUNTS,
+            Some(&administrator),
+            json!({ "username": "log.pipeline", "displayName": "P",
+                    "roleIds": [fixtures::ADMIN_ROLE_ID] }),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let account = format!("{ACCOUNTS}/{}", data_string(&created, "id"));
+    let issued = app
+        .post(
+            &format!("{account}/tokens"),
+            Some(&administrator),
+            json!({ "name": "n", "permissionCodes": [READ_ROLES], "expiresInDays": 1 }),
+        )
+        .await;
+    assert_eq!(issued.status, StatusCode::CREATED, "{}", issued.body);
+    let api_token = data_string(&issued, "secret");
+    assert_eq!(
+        app.get(ROLES, Some(&api_token)).await.status,
+        StatusCode::OK
+    );
+    let deleted = app.delete(&account, Some(&administrator)).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{}", deleted.body);
+    let unknown = format!("kelir_sat_{}", "5ec2e7".repeat(10));
+    for refused in [&api_token, &unknown] {
+        let refused = app.get(ROLES, Some(refused)).await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
+    }
+    secret("the API token", api_token["kelir_sat_".len()..].to_owned());
+    secret(
+        "the API token nobody issued",
+        unknown["kelir_sat_".len()..].to_owned(),
+    );
+    secret("the administrator's token", administrator);
 
     // --- The controls -----------------------------------------------------------
     tokio::task::spawn_blocking(|| tracing::trace!("{ON_THE_BLOCKING_POOL}"))
@@ -317,6 +359,8 @@ async fn no_password_or_token_is_logged_on_sign_in_change_reset_or_refresh() {
         "revoked refresh token presented",
         "password changed; sessions revoked",
         "password reset",
+        "the service account is disabled or deleted",
+        "it matches no stored token",
         ON_THE_BLOCKING_POOL,
     ] {
         assert!(

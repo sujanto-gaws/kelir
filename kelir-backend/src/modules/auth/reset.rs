@@ -300,13 +300,19 @@ pub async fn reset_password(
         return Err(invalid_token());
     }
 
-    identity_repo::set_password_hash(
+    // No row is an account deleted since the token was read, or a service
+    // account holding a link the previous release sent it (ADR-0054 §4).
+    // Nothing was reset, so nothing may be answered or audited as if it were.
+    let written = identity_repo::set_password_hash(
         &mut *transaction,
         stored.tenant_id,
         stored.user_id,
         &password_hash,
     )
     .await?;
+    if written == 0 {
+        return Err(invalid_token());
+    }
 
     // Every other outstanding link for this account stops working. Somebody who
     // clicked "forgot password" three times should not leave two live tokens in

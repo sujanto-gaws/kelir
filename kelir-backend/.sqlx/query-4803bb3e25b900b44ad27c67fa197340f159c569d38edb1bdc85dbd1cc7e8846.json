@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT t.id, t.tenant_id, t.user_id, u.username, t.created_at, t.expires_at,\n               (t.revoked_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS \"revoked!\",\n               (t.expires_at <= now()) AS \"expired!\",\n               (u.kind = 'SERVICE' AND u.status = 'ACTIVE' AND u.deleted_at IS NULL)\n                   AS \"account_usable!\",\n               (n.status = 'ACTIVE' AND n.deleted_at IS NULL) AS \"tenant_usable!\",\n               ARRAY(\n                   SELECT DISTINCT p.permission_code::text\n                   FROM user_roles ur\n                   JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id\n                               AND r.deleted_at IS NULL\n                   JOIN role_permissions rp ON rp.role_id = ur.role_id AND rp.deleted_at IS NULL\n                   JOIN permissions p ON p.id = rp.permission_id AND p.deleted_at IS NULL\n                   WHERE ur.tenant_id = t.tenant_id AND ur.user_id = t.user_id\n                     AND ur.deleted_at IS NULL\n                     AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)\n                     AND (ur.valid_to IS NULL OR ur.valid_to >= current_date)\n                     AND p.permission_code = ANY(t.permission_codes)\n                   ORDER BY 1\n               ) AS \"permissions!\",\n               ARRAY(\n                   SELECT DISTINCT r.role_code::text\n                   FROM user_roles ur\n                   JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id\n                               AND r.deleted_at IS NULL\n                   WHERE ur.tenant_id = t.tenant_id AND ur.user_id = t.user_id\n                     AND ur.deleted_at IS NULL\n                     AND (ur.valid_from IS NULL OR ur.valid_from <= current_date)\n                     AND (ur.valid_to IS NULL OR ur.valid_to >= current_date)\n                   ORDER BY 1\n               ) AS \"roles!\"\n        FROM api_tokens t\n        JOIN users u ON u.id = t.user_id AND u.tenant_id = t.tenant_id\n        JOIN tenants n ON n.id = t.tenant_id\n        WHERE t.token_hash = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "tenant_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "username",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "revoked!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "expired!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "account_usable!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "tenant_usable!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "permissions!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 11,
+        "name": "roles!",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4803bb3e25b900b44ad27c67fa197340f159c569d38edb1bdc85dbd1cc7e8846"
+}

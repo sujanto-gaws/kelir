@@ -13,6 +13,9 @@
 //! counted nothing at all — making it both a way to burn CPU and an oracle for
 //! guessing the current password that account lockout does not cover.
 //!
+//! **A refused API token is counted apart** (ADR-0054 §2), by the extractor
+//! that refuses it, in a second [`RateLimiter`] with the same limits.
+//!
 //! **Failures are what count.** A success decays the counter by one instead of
 //! clearing it, because clearing it let anyone holding one valid credential
 //! guess ten passwords, sign in once, and start again from the same address for
@@ -34,6 +37,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::error::AppError;
+use crate::middleware::auth::presents_api_token;
 use crate::middleware::client_address::ClientAddress;
 use crate::state::AppState;
 
@@ -92,6 +96,24 @@ pub async fn limit_authentication_attempts(
     }
 
     response
+}
+
+/// [`limit_authentication_attempts`] for `/auth/change-password`, which an API
+/// token passes by: no password of a service account is checked there, and a
+/// refused token already counts in its own bucket. Counted here as well, a
+/// pipeline with a stale token would stop the people at its address from
+/// signing in (ADR-0054 §2).
+pub async fn limit_password_changes(
+    state: State<AppState>,
+    client: ClientAddress,
+    request: Request,
+    next: Next,
+) -> Response {
+    if presents_api_token(request.headers()) {
+        return next.run(request).await;
+    }
+
+    limit_authentication_attempts(state, client, request, next).await
 }
 
 struct Attempts {

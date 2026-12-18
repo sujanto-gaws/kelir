@@ -467,6 +467,10 @@ impl Dependents {
 /// urgent, since `master_data` validates against `departments` while nothing
 /// could create one.
 ///
+/// **A service account counts with the users**, here and among the grants: it
+/// names the department as they do, and the delete would strand it the same
+/// (ADR-0054 §2).
+///
 /// **The grants and the tasks are #902's.** A grant counts while it can still
 /// reach an inbox: not deleted, not past its `valid_to`, its role live and its
 /// user not deleted. A grant whose `valid_from` is still ahead counts, since it

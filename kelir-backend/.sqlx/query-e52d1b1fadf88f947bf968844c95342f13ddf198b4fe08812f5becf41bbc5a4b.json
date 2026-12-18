@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, username, password_hash, status, locked_until\n        FROM users\n        WHERE tenant_id = $1\n          AND (lower(username) = lower($2) OR lower(email) = lower($2))\n          AND deleted_at IS NULL\n        ",
+  "query": "\n        SELECT id, username, password_hash, status, locked_until\n        FROM users\n        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'PERSON'\n        ",
   "describe": {
     "columns": [
       {
@@ -32,7 +32,7 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -43,5 +43,5 @@
       true
     ]
   },
-  "hash": "17340545ec0d165cf14eb06818d21ced14925dd820e5805569bee910fe1201b3"
+  "hash": "e52d1b1fadf88f947bf968844c95342f13ddf198b4fe08812f5becf41bbc5a4b"
 }

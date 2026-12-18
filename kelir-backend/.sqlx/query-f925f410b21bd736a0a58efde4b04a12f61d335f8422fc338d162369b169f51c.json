@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, username, email, display_name, status, department_id,\n               must_change_password, last_login_at, locked_until, created_at\n        FROM users\n        WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL\n        ",
+  "query": "\n        SELECT id, username, email, display_name, status, department_id,\n               must_change_password, last_login_at, locked_until, created_at\n        FROM users\n        WHERE tenant_id = $1\n          AND deleted_at IS NULL\n          AND kind = $6\n          AND ($2::text IS NULL\n               OR username ILIKE $2 OR (kind = 'PERSON' AND email ILIKE $2)\n               OR display_name ILIKE $2)\n          AND ($3::text IS NULL OR status = $3)\n        ORDER BY username\n        LIMIT $4 OFFSET $5\n        ",
   "describe": {
     "columns": [
       {
@@ -57,7 +57,11 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
@@ -73,5 +77,5 @@
       false
     ]
   },
-  "hash": "bd8434d5cc1b310281b06930145bf7b4a9c25f9229926f8c10b54ec92a5f874a"
+  "hash": "f925f410b21bd736a0a58efde4b04a12f61d335f8422fc338d162369b169f51c"
 }

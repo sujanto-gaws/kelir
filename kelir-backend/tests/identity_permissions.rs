@@ -37,7 +37,7 @@ use uuid::Uuid;
 /// test. Reading it back from `permissions` would make the test agree with
 /// whatever the catalogue happens to hold, including a permission nothing
 /// enforces.
-const IDENTITY_PERMISSIONS: [&str; 11] = [
+const IDENTITY_PERMISSIONS: [&str; 17] = [
     "identity:user:create",
     "identity:user:read",
     "identity:user:update",
@@ -53,6 +53,13 @@ const IDENTITY_PERMISSIONS: [&str; 11] = [
     "identity:delegation:create",
     "identity:delegation:read",
     "identity:delegation:delete",
+    // Service accounts and their API tokens (FR-AUTH-009, #1143).
+    "identity:service-account:create",
+    "identity:service-account:read",
+    "identity:service-account:update",
+    "identity:service-account:delete",
+    "identity:service-account:issue-token",
+    "identity:service-account:revoke-token",
 ];
 
 const PASSWORD: &str = "single-permission-user-password";
@@ -83,6 +90,80 @@ impl Route {
 /// `nonce` keeps the created username and role code unique, so the same table
 /// can be driven once per permission without colliding on the unique indexes.
 fn identity_routes(target_user: Uuid, target_role: Uuid, nonce: usize) -> Vec<Route> {
+    let mut routes = user_role_and_delegation_routes(target_user, target_role, nonce);
+    routes.extend(service_account_routes(nonce));
+    routes
+}
+
+/// On an account that does not exist: a caller who may act gets a 404.
+fn service_account_routes(nonce: usize) -> Vec<Route> {
+    let accounts = "/api/v1/identity/service-accounts";
+    let one = format!("{accounts}/{}", Uuid::now_v7());
+    let tokens = format!("{one}/tokens");
+    let revoke = format!("{tokens}/{}/revoke", Uuid::now_v7());
+    let made = json!({ "username": format!("account.made{nonce}"), "displayName": "Made" });
+    let issue = json!({ "name": "n", "permissionCodes": ["a:b"], "expiresInDays": 1 });
+
+    [
+        (
+            Method::GET,
+            accounts.to_owned(),
+            "identity:service-account:read",
+            None,
+        ),
+        (
+            Method::POST,
+            accounts.to_owned(),
+            "identity:service-account:create",
+            Some(made),
+        ),
+        (
+            Method::GET,
+            one.clone(),
+            "identity:service-account:read",
+            None,
+        ),
+        (
+            Method::PUT,
+            one.clone(),
+            "identity:service-account:update",
+            Some(json!({})),
+        ),
+        (Method::DELETE, one, "identity:service-account:delete", None),
+        (
+            Method::GET,
+            tokens.clone(),
+            "identity:service-account:read",
+            None,
+        ),
+        (
+            Method::POST,
+            tokens,
+            "identity:service-account:issue-token",
+            Some(issue),
+        ),
+        (
+            Method::POST,
+            revoke,
+            "identity:service-account:revoke-token",
+            None,
+        ),
+    ]
+    .into_iter()
+    .map(|(method, path, permission, body)| Route {
+        method,
+        path,
+        permission,
+        body,
+    })
+    .collect()
+}
+
+fn user_role_and_delegation_routes(
+    target_user: Uuid,
+    target_role: Uuid,
+    nonce: usize,
+) -> Vec<Route> {
     vec![
         Route {
             method: Method::GET,
@@ -441,7 +522,7 @@ async fn every_protected_route_refuses_a_request_without_a_token() {
 
     assert_eq!(
         protected.len(),
-        17,
+        25,
         "every protected route belongs in this list; FR-API-008 claims all of them"
     );
 

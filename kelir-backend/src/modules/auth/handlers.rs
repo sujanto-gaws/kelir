@@ -89,13 +89,19 @@ pub fn routes(state: AppState) -> Router<AppState> {
     let metered = Router::new()
         .route("/login", post(sign_in))
         .route("/refresh", post(refresh))
-        .route("/change-password", post(change_password))
         // Redeeming a reset token is metered: a wrong token is a 4xx, so
         // guessing one costs the guesser their rate-limit budget.
         .route("/reset-password", post(reset_password))
         .route_layer(middleware::from_fn_with_state(
-            state,
+            state.clone(),
             rate_limit::limit_authentication_attempts,
+        ));
+
+    let change_password = Router::new()
+        .route("/change-password", post(change_password))
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            rate_limit::limit_password_changes,
         ));
 
     Router::new()
@@ -110,6 +116,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         // `reset::RESEND_COOLDOWN_SECONDS`.
         .route("/forgot-password", post(forgot_password))
         .merge(metered)
+        .merge(change_password)
 }
 
 /// Sign in with a username or email and a password.
@@ -207,13 +214,14 @@ async fn sign_out(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// The signed-in user, their roles and their effective permissions.
+/// The caller, their roles and their effective permissions. A service account
+/// may ask too: what comes back is what its token may do now.
 #[utoipa::path(
     get,
     path = "/api/v1/auth/me",
     tag = "auth",
     responses(
-        (status = 200, description = "The current user", body = CurrentUser),
+        (status = 200, description = "The caller: a user, or the service account whose API token was sent, with the permissions that token has at this request", body = CurrentUser),
         (status = 401, description = "Not signed in")
     ),
     security(("bearer" = []))
@@ -222,18 +230,19 @@ async fn me(
     State(state): State<AppState>,
     caller: Authenticated,
 ) -> Result<Json<ItemEnvelope<CurrentUser>>, AppError> {
-    let user = identity_repo::find_user(&state.pool, caller.tenant_id(), caller.user_id())
+    let user = identity_repo::find_caller(&state.pool, caller.tenant_id(), caller.user_id())
         .await?
         .ok_or_else(|| AppError::not_found("User"))?;
 
     Ok(Json(ItemEnvelope::new(CurrentUser {
-        id: user.id,
+        id: caller.user_id(),
         username: user.username,
         display_name: user.display_name,
         email: user.email,
         // Read from the token, not the database: these are the permissions this
         // session actually carries, which is what the client should render
-        // against. They refresh when the access token does.
+        // against. They refresh when the access token does. An API token's
+        // were read for this request.
         roles: caller.claims.roles.clone(),
         permissions: caller.claims.permissions.clone(),
     })))
@@ -247,6 +256,7 @@ async fn me(
     request_body = ChangePasswordRequest,
     responses(
         (status = 204, description = "Changed; every refresh token for the account is revoked. An access token already issued remains valid until it expires, at most 15 minutes after issue."),
+        (status = 403, description = "The caller is a service account, which has no password"),
         (status = 422, description = "The current password is wrong, or the new one is too short"),
         (status = 429, description = "Too many failed attempts from this address; see Retry-After")
     ),
@@ -257,6 +267,8 @@ async fn change_password(
     caller: Authenticated,
     JsonBody(request): JsonBody<ChangePasswordRequest>,
 ) -> Result<axum::http::StatusCode, AppError> {
+    caller.require_person()?;
+
     service::change_own_password(
         &state,
         caller.tenant_id(),

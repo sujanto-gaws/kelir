@@ -627,6 +627,32 @@ async fn a_user_edit_a_delete_follows_answers_and_audits() {
     .await;
 }
 
+#[tokio::test]
+async fn a_service_account_edit_a_delete_follows_answers_and_audits() {
+    let (app, token) = staged().await;
+    let id = created(
+        &app,
+        &token,
+        "/api/v1/identity/service-accounts",
+        json!({ "username": "ci.read.back", "displayName": "Before" }),
+    )
+    .await;
+    let uri = format!("/api/v1/identity/service-accounts/{id}");
+
+    raced(
+        &app,
+        &token,
+        Case {
+            update: put(uri.clone(), json!({ "displayName": RENAMED })),
+            delete: uri,
+            answered: "displayName",
+            event: "ServiceAccount.Updated",
+            ..Case::new("users", id, "display_name")
+        },
+    )
+    .await;
+}
+
 /// **The gate the races above stand on drops a row deleted while its read
 /// waited.** Each race proves its update only while [`ReadGate`] holds the gap
 /// open the way a delete landing in it would. Without the fresh look the gate

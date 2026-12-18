@@ -2,8 +2,18 @@
 //! FR-API-008).
 //!
 //! Handlers take [`Authenticated`] as an argument; a request without a valid
-//! access token never reaches them. Authorisation is then an explicit call to
+//! access token, or a service account's live API token, never reaches
+//! them. Authorisation is then an explicit call to
 //! [`Authenticated::require`] with a `module:resource:action` string.
+//!
+//! # Two credentials, and one place that tells them apart
+//!
+//! A credential that starts with `kelir_sat_` is a service account's API token
+//! (FR-AUTH-009, #1143; ADR-0054) and is read from the database whole, its
+//! account's and its tenant's status included. Any other is an access token,
+//! and the rest of this header is about those. Both become the same
+//! [`Authenticated`], so no handler asks which it was given. A route that only
+//! a person can use calls [`Authenticated::require_person`].
 //!
 //! # A deleted tenant's token, and a deleted user's, is refused at once
 //!
@@ -30,10 +40,15 @@
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 
 use crate::error::AppError;
+use crate::middleware::client_address::ClientAddress;
+use crate::middleware::rate_limit::Decision;
 use crate::modules::auth::token::{verify_access_token, AccessClaims};
 use crate::modules::identity::service as identity;
+use crate::modules::identity::service_account::API_TOKEN_PREFIX;
+use crate::modules::identity::service_account_service;
 use crate::state::AppState;
 
 /// The authenticated caller, extracted from the `Authorization: Bearer` header.
@@ -59,6 +74,8 @@ pub struct Authenticated {
     /// has the address, which is what turned 53 audit call sites passing `None`
     /// into a one-line change each.
     address: Option<String>,
+    /// Whether the credential was an API token.
+    service_account: bool,
 }
 
 impl Authenticated {
@@ -91,6 +108,20 @@ impl Authenticated {
     /// after the action is decided.
     pub fn username(&self) -> &str {
         &self.claims.username
+    }
+
+    /// Refuses a service account, with a 403, on a route only a person can use:
+    /// one that checks a password, or that hands over the caller's own
+    /// approvals. Not a 401: its token is good, and a pipeline told otherwise
+    /// would replace it.
+    pub fn require_person(&self) -> Result<(), AppError> {
+        if !self.service_account {
+            return Ok(());
+        }
+
+        tracing::info!(user_id = %self.claims.sub, "refused: a service account is not a person");
+
+        Err(AppError::Forbidden)
     }
 
     /// Whether the caller holds a permission, **without refusing when they do
@@ -145,6 +176,18 @@ impl FromRequestParts<AppState> for Authenticated {
             .ok_or(AppError::Unauthorized)?;
 
         let token = bearer_token(header).ok_or(AppError::Unauthorized)?;
+
+        if token.starts_with(API_TOKEN_PREFIX) {
+            let secret = token.to_owned();
+            let (claims, address) = verify_api_token(parts, state, &secret).await?;
+
+            return Ok(Self {
+                claims,
+                address: Some(address),
+                service_account: true,
+            });
+        }
+
         let claims = verify_access_token(&state.config.jwt_secret, token)?;
 
         // **Asked on every request, before anything else is read** (#650,
@@ -171,14 +214,65 @@ impl FromRequestParts<AppState> for Authenticated {
         // **Resolved here, not at the call site** (#248 AC4). An address taken
         // from a header where it is used is an address the caller chose; this
         // one has been through the hop-counting the deployment configured.
-        let address =
-            crate::middleware::client_address::ClientAddress::from_request_parts(parts, state)
-                .await
-                .ok()
-                .map(|address| address.to_string());
+        let address = ClientAddress::from_request_parts(parts, state)
+            .await
+            .ok()
+            .map(|address| address.to_string());
 
-        Ok(Self { claims, address })
+        Ok(Self {
+            claims,
+            address,
+            service_account: false,
+        })
     }
+}
+
+/// The API token path (ADR-0054 §2), and its rate limit.
+///
+/// **Only a refused token counts**, by address, with `/auth/*`'s limits in a
+/// bucket of its own. Nothing a live token is answered counts, and nothing it
+/// does works a failure off. A blocked address is refused before the database
+/// is asked, whatever token it sends. A failed lookup is a 5xx and is not
+/// counted. An address that cannot be resolved is an error here, where the
+/// access token's path lets it pass: without one there is nothing to limit by.
+async fn verify_api_token(
+    parts: &mut Parts,
+    state: &AppState,
+    secret: &str,
+) -> Result<(AccessClaims, String), AppError> {
+    let client = ClientAddress::from_request_parts(parts, state).await?;
+    let key = client.rate_limit_key();
+
+    if let Decision::Block {
+        retry_after_seconds,
+    } = state.api_token_limiter.check(&key)
+    {
+        tracing::warn!(%client, "API token rate limit exceeded");
+
+        return Err(AppError::TooManyRequests {
+            retry_after_seconds,
+        });
+    }
+
+    let address = client.to_string();
+    let claims = service_account_service::authenticate(state, secret, &address)
+        .await
+        .inspect_err(|error| {
+            if matches!(error, AppError::Unauthorized) {
+                state.api_token_limiter.record_failure(&key);
+            }
+        })?;
+
+    Ok((claims, address))
+}
+
+/// Whether the request presents an API token, read as the extractor reads it.
+pub fn presents_api_token(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(bearer_token)
+        .is_some_and(|token| token.starts_with(API_TOKEN_PREFIX))
 }
 
 /// Extracts the credential from an `Authorization` header value.
@@ -223,6 +317,7 @@ mod tests {
     fn grants_a_held_permission() {
         let caller = Authenticated {
             address: None,
+            service_account: false,
             claims: claims_with(&["identity:user:read", "identity:user:update"]),
         };
 
@@ -233,6 +328,7 @@ mod tests {
     fn refuses_a_permission_that_is_not_held() {
         let caller = Authenticated {
             address: None,
+            service_account: false,
             claims: claims_with(&["identity:user:read"]),
         };
 
@@ -246,6 +342,7 @@ mod tests {
         // `identity:user:read` would imply `identity:user:read-secrets`.
         let caller = Authenticated {
             address: None,
+            service_account: false,
             claims: claims_with(&["identity:user"]),
         };
 
@@ -253,6 +350,7 @@ mod tests {
 
         let broader = Authenticated {
             address: None,
+            service_account: false,
             claims: claims_with(&["identity:user:read"]),
         };
         assert!(broader.require("identity:user").is_err());
@@ -290,6 +388,7 @@ mod tests {
         let caller = Authenticated {
             claims,
             address: None,
+            service_account: false,
         };
 
         assert_eq!(caller.user_id(), user_id);

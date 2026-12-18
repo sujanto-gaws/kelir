@@ -120,6 +120,10 @@ pub enum ObjectType {
     Delegation,
     Department,
     Tenant,
+    /// A service account is not a [`ObjectType::User`]: the user routes do not
+    /// return one, so its values need its own permission (ADR-0054).
+    ServiceAccount,
+    ApiToken,
 
     // Integration (#520). Three types for three resources, each placed under
     // the permission that shows the resource itself.
@@ -156,6 +160,8 @@ impl ObjectType {
         Self::Delegation,
         Self::Department,
         Self::Tenant,
+        Self::ServiceAccount,
+        Self::ApiToken,
         Self::ExternalSystem,
         Self::IntegrationEndpoint,
         Self::IntegrationCredential,
@@ -183,6 +189,8 @@ impl ObjectType {
             Self::Delegation => "DELEGATION",
             Self::Department => "DEPARTMENT",
             Self::Tenant => "TENANT",
+            Self::ServiceAccount => "SERVICE_ACCOUNT",
+            Self::ApiToken => "API_TOKEN",
             Self::ExternalSystem => "EXTERNAL_SYSTEM",
             Self::IntegrationEndpoint => "INTEGRATION_ENDPOINT",
             Self::IntegrationCredential => "INTEGRATION_CREDENTIAL",
@@ -237,6 +245,7 @@ impl ObjectType {
             Self::Delegation => "identity:delegation:read",
             Self::Department => "organization:department:read",
             Self::Tenant => "organization:tenant:read",
+            Self::ServiceAccount | Self::ApiToken => "identity:service-account:read",
 
             // An endpoint is part of its system's configuration and is read
             // under the system's permission (#520, answer 1). A credential's
@@ -479,7 +488,7 @@ mod tests {
     fn all_names_every_variant() {
         assert_eq!(
             ObjectType::ALL.len(),
-            22,
+            24,
             "a variant was added to `ObjectType` and not to `ObjectType::ALL`, or the other way \
              around — `from_db` reads `ALL`, so a variant missing from it is written and never \
              read back"
