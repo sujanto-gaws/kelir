@@ -280,7 +280,7 @@ describe('the Validation Rule Registry §3, the advanced rules', () => {
  * #737: a rule's parameter reads as the server reads it, on a filled value.
  *
  * **Each row's `server` is the server's verdict**, read from `registry_rule` in
- * `kelir-backend/src/modules/rad/domain/validation.rs`: an absent `pattern` or
+ * `kelir-backend/kelir-schema/src/rad/domain/validation.rs`: an absent `pattern` or
  * `target` is `""` (`.unwrap_or_default()`), a present one is `js_string`'s,
  * which spells `null` as `"null"`, and an absent scope key is `Null`, which no
  * filled value equals. The renderer must give the same verdict.

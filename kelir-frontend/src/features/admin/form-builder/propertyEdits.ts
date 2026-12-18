@@ -82,7 +82,7 @@ interface RequiredParam {
  * rule seed its empty shape, so the box shows the author what to fill in
  * (schema-guardian M1), and the flag reads the same entry.
  *
- * **The verdict is the server's** (`kelir-backend/src/modules/rad/domain/engine.rs`),
+ * **The verdict is the server's** (`kelir-backend/kelir-schema/src/rad/domain/engine.rs`),
  * which refuses such a rule at save and at publish (`RULE_PARAM_MISSING`,
  * `RULE_PARAM_INVALID`); the flag only says so before the Save. Whether a
  * `target` names a field in the rule's scope is not checked here: that is the
