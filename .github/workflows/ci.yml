@@ -603,6 +603,13 @@ jobs:
       - name: Build and test kelir-schema
         run: cargo +1.89.0 test --locked -p kelir-schema
 
+      - name: Document kelir-schema without warnings
+        # #1155: Kelir Studio's developers read this crate's documentation, so
+        # a broken or private intra-doc link fails here rather than piling up.
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo +1.89.0 doc --locked -p kelir-schema --no-deps
+
   frontend:
     name: Frontend (Vue)
     runs-on: ubuntu-latest

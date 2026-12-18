@@ -192,6 +192,12 @@ a major version (release process §1).
 
 ### Changed
 
+- **`kelir-schema`'s documentation builds without warnings**
+  ([#1155](https://github.com/sujanto-gaws/kelir/issues/1155)).
+  `cargo doc -p kelir-schema` reported 29 broken or private intra-doc links;
+  each now names its item in plain code, or links to `TaskType`'s variants.
+  CI's `kelir-schema (Rust 1.89.0)` job now documents the crate with
+  `RUSTDOCFLAGS=-D warnings`, so a new one fails it.
 - **The SRS names four Kelir Studio prerequisites** (SRS v0.11, decision **D-164**). All `Should`: FR-AUTH-009, an expiring, revocable
   API credential for a non-interactive client, limited to a subset of permissions (K2, [#1143](https://github.com/sujanto-gaws/kelir/issues/1143)); FR-RAD-014, deprecating
   a published form definition revision (K3, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)); FR-API-009, asking whether a form or workflow definition write
