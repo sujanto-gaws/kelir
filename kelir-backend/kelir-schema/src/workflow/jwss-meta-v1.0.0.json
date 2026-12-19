@@ -21,18 +21,7 @@
     "documentStatus": { "enum": ["DRAFT", "SUBMITTED", "IN_REVIEW", "PENDING_APPROVAL", "APPROVED",
                                  "REJECTED", "RETURNED", "COMPLETED", "ARCHIVED", "CANCELLED"] },
     "jsonLogic": { "type": "object" },
-    "hookRegistrationEntry": {
-      "type": "object",
-      "required": ["handler"],
-      "additionalProperties": false,
-      "properties": {
-        "hook": { "type": "string" },
-        "handler": { "type": "string", "minLength": 1 },
-        "priority": { "type": "integer" },
-        "config": { "type": "object" },
-        "isEnabled": { "type": "boolean" }
-      }
-    },
+    "hookRegistrationEntry": { "$ref": "https://kelir.dev/schemas/lhcs-meta-v1.0.0.json#/$defs/hookRegistrationEntry" },
     "state": {
       "type": "object",
       "required": ["code", "name", "mapsToDocumentStatus"],

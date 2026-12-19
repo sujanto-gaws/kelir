@@ -70,3 +70,61 @@ fn a_hook_is_judged_by_the_lhcs_registration_entry() {
         );
     }
 }
+
+/// A workflow with one guard and one action on its single transition.
+fn workflow(guard: Value) -> Value {
+    json!({
+        "workflowKey": "standard",
+        "version": "1.0.0",
+        "name": "Standard",
+        "initialState": "DRAFT",
+        "states": [
+            { "code": "DRAFT", "name": "Draft", "mapsToDocumentStatus": "DRAFT" },
+            { "code": "DONE", "name": "Done", "mapsToDocumentStatus": "APPROVED", "isFinal": true }
+        ],
+        "transitions": [{
+            "from": "DRAFT",
+            "to": "DONE",
+            "action": "SUBMIT",
+            "allowedBy": "OWNER",
+            "guards": [guard],
+            "actions": [{ "handler": "core:notify_requester" }]
+        }]
+    })
+}
+
+/// JWSS's `guards` and `actions` entries are LHCS's `hookRegistrationEntry`
+/// (#1167): a priority outside the 0–32767 LHCS's meta-schema allows, or a
+/// handler outside §2's grammar, is refused by the meta-schema at save, where
+/// JWSS's own looser entry let it through.
+#[test]
+fn a_workflow_hook_entry_is_judged_by_the_lhcs_registration_entry() {
+    use kelir_schema::workflow::domain::jwss::validate_definition;
+
+    let shape = |guard: Value| -> Vec<String> {
+        validate_definition(&workflow(guard))
+            .into_iter()
+            .filter(|detail| detail.code == "INVALID_DEFINITION")
+            .map(|detail| format!("{} {}", detail.path, detail.message))
+            .collect()
+    };
+
+    let well_formed = shape(json!({ "handler": "core:check_budget", "priority": 300 }));
+    assert!(
+        well_formed.is_empty(),
+        "a well-formed guard is refused: {well_formed:?}"
+    );
+
+    for guard in [
+        json!({ "handler": "core:check_budget", "priority": 40_000 }),
+        json!({ "handler": "core:check_budget", "priority": -1 }),
+        json!({ "handler": "core:check_budget", "priority": 5_000_000_000_i64 }),
+        json!({ "handler": "check_budget" }),
+        json!({ "hook": "on_submit", "handler": "core:check_budget" }),
+    ] {
+        assert!(
+            !shape(guard.clone()).is_empty(),
+            "{guard} passes the meta-schema"
+        );
+    }
+}

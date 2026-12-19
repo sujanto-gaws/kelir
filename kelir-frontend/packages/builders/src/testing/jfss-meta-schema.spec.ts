@@ -269,3 +269,36 @@ describe('the meta-schema helpers outside Kelir’s checkout', () => {
     expect(jwssViolations({}, { schemaDir })).not.toEqual([])
   })
 })
+
+describe('jwssViolations, on a hook entry (#1167)', () => {
+  function workflow(guard: Record<string, unknown>): Record<string, unknown> {
+    return {
+      workflowKey: 'standard',
+      version: '1.0.0',
+      name: 'Standard',
+      initialState: 'DRAFT',
+      states: [
+        { code: 'DRAFT', name: 'Draft', mapsToDocumentStatus: 'DRAFT' },
+        { code: 'DONE', name: 'Done', mapsToDocumentStatus: 'APPROVED', isFinal: true },
+      ],
+      transitions: [
+        { from: 'DRAFT', to: 'DONE', action: 'SUBMIT', allowedBy: 'OWNER', guards: [guard] },
+      ],
+    }
+  }
+
+  it('accepts a guard LHCS’s registration entry accepts', () => {
+    expect(jwssViolations(workflow({ handler: 'core:check_budget', priority: 300 }))).toEqual([])
+  })
+
+  it('refuses a priority outside 0–32767 and a handler outside LHCS §2’s grammar, as LHCS does', () => {
+    for (const guard of [
+      { handler: 'core:check_budget', priority: 40000 },
+      { handler: 'core:check_budget', priority: -1 },
+      { handler: 'check_budget' },
+      { hook: 'on_submit', handler: 'core:check_budget' },
+    ]) {
+      expect(jwssViolations(workflow(guard)), JSON.stringify(guard)).not.toEqual([])
+    }
+  })
+})
