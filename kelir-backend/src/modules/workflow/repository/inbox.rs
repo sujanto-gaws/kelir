@@ -246,7 +246,8 @@
 //!   the #762 oracle. A change to this clause is a change to that query. Such
 //!   a task now arises when its user or the document's creator is deleted
 //!   after the raise, since a user delete counts no open work (**D-152** B,
-//!   with [#909]'s claim race), or was raised before #765. An unclaimed one is
+//!   with [#909]'s claim race, for which **D-165** A builds no lock), or was
+//!   raised before #765. An unclaimed one is
 //!   listed on the Roles screen under the role it is offered to, as any
 //!   unclaimed task is, and that is its only finder.
 //!   A reassign is refused as `TARGET_CANNOT_DECIDE`, as for the second kind.
@@ -956,9 +957,12 @@ pub async fn is_visible_to(
 /// lock and refuses a task this answers `false` for, so a claim and the inbox
 /// read the same SQL and agree about a task as of the claim. The lock orders
 /// the claim against the task's own transitions, not against a delete of the
-/// user, role or department an edge names, which takes no instance lock: a
-/// claim and such a delete that commit together can still leave a claimed
-/// task nobody can decide. **Not a Rust copy of
+/// user or department an edge names, or a creator's move out of their
+/// department, none of which takes an instance lock: a claim and such a write
+/// that commit together can still leave a claimed task nobody can decide. No
+/// lock is built for that ([#909], **D-165** A): the same write made after
+/// the claim leaves the same task, so ordering the two would change nothing.
+/// **Not a Rust copy of
 /// the clause**, which is what #761's product owner asked the claim not to be:
 /// the text is `with_claimed_clause!`'s, as in the three statements above.
 ///
@@ -968,6 +972,7 @@ pub async fn is_visible_to(
 /// and the claim has found the task already.
 ///
 /// [#761]: https://github.com/sujanto-gaws/kelir/issues/761
+/// [#909]: https://github.com/sujanto-gaws/kelir/issues/909
 pub async fn can_be_decided<'e, E: PgExecutor<'e>>(
     executor: E,
     tenant_id: Uuid,

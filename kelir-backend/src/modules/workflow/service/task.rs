@@ -227,9 +227,14 @@ pub async fn claim_task(
     // the product owner's option A). Asked with the inbox's own clause, through
     // `with_claimed_clause!`, under the instance lock taken above, so the
     // claim and the inbox agree about one task as of the claim. The lock does
-    // not order against a delete of the user, role or department an edge
-    // names, which takes no instance lock. Nothing is written: the
-    // transaction is dropped and rolls back.
+    // not order against a delete of the user or department an edge names, or
+    // a creator's move out of their department, none of which takes an
+    // instance lock. No lock is built for that (#909, D-165 A): none of them
+    // counts open tasks, so the same write made after this claim commits
+    // leaves the same claimed task nobody can decide, and ordering the two
+    // would change nothing. A role delete is refused while an open task names
+    // the role (D-89). Nothing is written: the transaction is dropped and
+    // rolls back.
     if !inbox_repo::can_be_decided(&mut *transaction, tenant_id, id).await? {
         return Err(claim_undecidable());
     }
