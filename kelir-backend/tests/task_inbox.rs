@@ -4800,6 +4800,164 @@ async fn an_unclaimed_task_is_judged_by_the_clause_as_a_claimed_one_is() {
     assert!(!is_visible_to(&app, approver_id, claimed).await);
 }
 
+/// What a task row says about who holds it: the assignee, the status, when it
+/// was last written, and how many history rows it has.
+async fn task_holding(app: &TestApp, task: Uuid) -> (Option<Uuid>, String, String, i64) {
+    sqlx::query_as(
+        "SELECT t.assignee_user_id, t.status::text, t.updated_at::text,
+                (SELECT count(*) FROM workflow_task_history h WHERE h.task_id = t.id)
+           FROM workflow_tasks t
+          WHERE t.id = $1",
+    )
+    .bind(task)
+    .fetch_one(&app.pool)
+    .await
+    .expect("read the task's holder")
+}
+
+/// **A second claim of a claimed task that has become undecidable answers
+/// 422 `ASSIGNMENT_UNRESOLVED`, not the taken path's 409** ([#909], D-152 B).
+///
+/// A delete of the user or department an edge names takes no instance lock,
+/// so a task claimed while it could be decided can become one nobody can
+/// decide. The product owner accepted that race (D-152 B): it is documented,
+/// not locked, and this pins what the claim answers once it has happened. The
+/// API refuses to delete a role an open task names (D-89), so the test strands
+/// its task by deleting the role in SQL, which reaches the same state.
+///
+/// Two tasks offered to one live role, each claimed through the API by its
+/// first holder while its edges resolved. The edges of the first then name a
+/// deleted role, by SQL as [`soft_delete_role`] says why. A second holder of
+/// both roles claims each:
+///
+/// * **The stranded task** answers 422 with the single detail
+///   `allowedBy`/`ASSIGNMENT_UNRESOLVED`. `claim_task` asks
+///   `inbox::can_be_decided` (#761) before its write, so the check answers
+///   first, and the taken path's 409 is never reached.
+/// * **The decidable task** answers that 409, `CONFLICT`, *claimed by somebody
+///   else*: the contrast, which shows that it is the delete that changed the
+///   answer.
+///
+/// Neither refusal writes: each task keeps its first holder, `ASSIGNED`, its
+/// `updated_at` and its history.
+///
+/// **Seen to fail, 2026-12-19**: with the `can_be_decided` check in
+/// `service::task::claim_task` moved after `repo::claim`'s lost-claim branch,
+/// the stranded task's claim answered 409 `CONFLICT`, *this task was claimed
+/// by somebody else while this claim was being applied*, which is what it
+/// answered before #761. Production code restored, the test green again.
+///
+/// [#909]: https://github.com/sujanto-gaws/kelir/issues/909
+#[tokio::test]
+async fn a_second_claim_of_a_claimed_task_nobody_can_decide_answers_assignment_unresolved() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let queue = bare_role(&app, "TI-909-QUEUE").await;
+    let gone = bare_role(&app, "TI-909-GONE").await;
+    let kept = bare_role(&app, "TI-909-KEPT").await;
+    let (first_id, first) =
+        waiting_holder(&app, "TI-909-FIRST", "ti.909.first", &[queue, gone, kept]).await;
+    let (_, second) =
+        waiting_holder(&app, "TI-909-SECOND", "ti.909.second", &[queue, gone, kept]).await;
+
+    let mut tasks = Vec::new();
+    for (key, decider) in [
+        ("ti_909_gone", "TI-909-GONE"),
+        ("ti_909_kept", "TI-909-KEPT"),
+    ] {
+        let definition = two_edge_workflow(
+            key,
+            "TI-909-QUEUE",
+            json!(format!("ROLE:{decider}")),
+            json!(format!("ROLE:{decider}")),
+        );
+        let workflow = publish_workflow_definition(&app, &token, key, definition).await;
+        let type_id = document_type(&app, &token, &key.to_uppercase(), workflow).await;
+        let document = submitted_document(&app, &token, type_id, key).await;
+        let task = open_task_of(&app, document).await;
+
+        // Through the API, strictly: the task could be decided when claimed.
+        claim(&app, &first, task).await;
+        tasks.push(task);
+    }
+    let (stranded, live) = (tasks[0], tasks[1]);
+
+    soft_delete_role(&app, gone).await;
+    assert!(!is_visible_to(&app, first_id, stranded).await);
+    assert!(is_visible_to(&app, first_id, live).await);
+
+    let before = (
+        task_holding(&app, stranded).await,
+        task_holding(&app, live).await,
+    );
+    assert_eq!(
+        (before.0 .0, before.0 .1.as_str()),
+        (Some(first_id), "ASSIGNED")
+    );
+    assert_eq!(
+        (before.1 .0, before.1 .1.as_str()),
+        (Some(first_id), "ASSIGNED")
+    );
+
+    let refused = app
+        .post(
+            &format!("/api/v1/workflow/tasks/{stranded}/claim"),
+            Some(&second),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        refused.body["error"]["details"],
+        json!([{
+            "path": "allowedBy",
+            "rule": "assignment",
+            "code": "ASSIGNMENT_UNRESOLVED",
+            "message": "no decision this task's state offers can be taken: every APPROVE, \
+                        REJECT and RETURN edge names a role, department or person that does \
+                        not resolve, so the task is not claimed",
+        }]),
+        "{}",
+        refused.body
+    );
+
+    let taken = app
+        .post(
+            &format!("/api/v1/workflow/tasks/{live}/claim"),
+            Some(&second),
+            json!({}),
+        )
+        .await;
+    assert_eq!(taken.status, StatusCode::CONFLICT, "{}", taken.body);
+    assert_eq!(
+        (
+            &taken.body["error"]["code"],
+            &taken.body["error"]["message"]
+        ),
+        (
+            &json!("CONFLICT"),
+            &json!("this task was claimed by somebody else while this claim was being applied")
+        ),
+        "{}",
+        taken.body
+    );
+
+    assert_eq!(
+        (
+            task_holding(&app, stranded).await,
+            task_holding(&app, live).await
+        ),
+        before,
+        "a refused claim wrote to the task"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // #512 — an administrator reassigns an open task (FR-WF-017, D-91, ADR-0042)
 // ---------------------------------------------------------------------------
