@@ -4820,8 +4820,10 @@ async fn task_holding(app: &TestApp, task: Uuid) -> (Option<Uuid>, String, Strin
 ///
 /// A delete of the user or department an edge names takes no instance lock,
 /// so a task claimed while it could be decided can become one nobody can
-/// decide. The product owner accepted that race (D-152 B): it is documented,
-/// not locked, and this pins what the claim answers once it has happened. The
+/// decide. The product owner accepted that race (D-152 B), and decided on
+/// 2026-12-19 that no lock follows (D-165 A): the state needs no race at all,
+/// as the three tests after this one show through the API. This pins what the
+/// claim answers once it has happened. The
 /// API refuses to delete a role an open task names (D-89), so the test strands
 /// its task by deleting the role in SQL, which reaches the same state.
 ///
@@ -4956,6 +4958,397 @@ async fn a_second_claim_of_a_claimed_task_nobody_can_decide_answers_assignment_u
         before,
         "a refused claim wrote to the task"
     );
+}
+
+/// Publishes `definition`, creates a document of a new type on it as `token`
+/// (naming `requested_for` as its requested department when given), submits
+/// it, and claims its task through the API as `holder`, strictly ([`claim`]):
+/// the task can be decided when it is claimed. Returns the task.
+async fn claimed_while_decidable(
+    app: &TestApp,
+    token: &str,
+    holder: &str,
+    key: &str,
+    definition: Value,
+    requested_for: Option<Uuid>,
+) -> Uuid {
+    let workflow = publish_workflow_definition(app, token, key, definition).await;
+    let type_id = document_type(app, token, &key.to_uppercase(), workflow).await;
+
+    let mut body = json!({
+        "documentTypeId": type_id,
+        "title": key,
+        "formData": { "amount": 1_000 },
+    });
+    if let Some(department) = requested_for {
+        body["requestedForDepartmentId"] = json!(department);
+    }
+    let created = app.post("/api/v1/documents", Some(token), body).await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let document = id_of(&created.body["data"]);
+
+    let submitted = app
+        .send(
+            Method::POST,
+            &format!("/api/v1/documents/{document}/submission"),
+            Some(token),
+            None,
+        )
+        .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+
+    let task = open_task_of(app, document).await;
+    claim(app, holder, task).await;
+    task
+}
+
+/// Asserts what a write the API accepted left behind on `task`, claimed by
+/// `first_id` while it could be decided: the gate no longer shows it to its
+/// holder, and `second`'s claim answers 422 with the single
+/// `allowedBy`/`ASSIGNMENT_UNRESOLVED` detail and writes nothing. `before` is
+/// [`task_holding`] as read before the write, which the write left alone too.
+async fn assert_stranded_by_the_write(
+    app: &TestApp,
+    first_id: Uuid,
+    second: &str,
+    task: Uuid,
+    before: &(Option<Uuid>, String, String, i64),
+    case: &str,
+) {
+    assert!(
+        !is_visible_to(app, first_id, task).await,
+        "{case}: the task is still shown to its holder"
+    );
+
+    let held = task_holding(app, task).await;
+    assert_eq!(
+        (held.0, held.1.as_str()),
+        (Some(first_id), "ASSIGNED"),
+        "{case}"
+    );
+    assert_eq!(&held, before, "{case}: the write changed the task");
+
+    let refused = app
+        .post(
+            &format!("/api/v1/workflow/tasks/{task}/claim"),
+            Some(second),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{case}: {}",
+        refused.body
+    );
+    assert_eq!(
+        refused.body["error"]["details"],
+        json!([{
+            "path": "allowedBy",
+            "rule": "assignment",
+            "code": "ASSIGNMENT_UNRESOLVED",
+            "message": "no decision this task's state offers can be taken: every APPROVE, \
+                        REJECT and RETURN edge names a role, department or person that does \
+                        not resolve, so the task is not claimed",
+        }]),
+        "{case}: {}",
+        refused.body
+    );
+
+    assert_eq!(
+        &task_holding(app, task).await,
+        before,
+        "{case}: a refused claim wrote to the task"
+    );
+}
+
+/// **A user delete after a claim leaves a claimed task nobody can decide, with
+/// no race** ([#909], D-165 A).
+///
+/// The product owner decided on 2026-12-19 that no lock is built (D-165 A):
+/// `identity::service::deactivate_user` asks nothing about open tasks, so the
+/// state needs no race. A claim first, then the delete, each through the API,
+/// reaches it; #893's finder and its SQL remedy are the answer.
+///
+/// Two cases, each a task offered to a live queue role and claimed through
+/// the API by its first holder while its edges resolved:
+///
+/// * **`USER`**: every decision edge names one person by `userId`, and
+///   `DELETE /identity/users/{id}` deletes that person.
+/// * **`OWNER`**: every decision edge names the document's creator, and the
+///   same `DELETE` deletes the creator.
+///
+/// Each delete answers 204. Afterwards the gate hides the task from its
+/// holder, the row still says the first holder, `ASSIGNED`, unchanged, and a
+/// second holder of the queue role gets 422 `ASSIGNMENT_UNRESOLVED`, not the
+/// taken path's 409.
+///
+/// **Seen to fail, 2026-12-19**: with the `can_be_decided` check in
+/// `service::task::claim_task` moved after `repo::claim`'s lost-claim branch,
+/// both cases' second claim answered 409 `CONFLICT`. Production code
+/// restored, the test green again.
+///
+/// [#909]: https://github.com/sujanto-gaws/kelir/issues/909
+#[tokio::test]
+async fn a_user_delete_after_a_claim_leaves_a_claimed_task_nobody_can_decide() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let queue = bare_role(&app, "TI-909U-QUEUE").await;
+    let (first_id, first) = waiting_holder(&app, "TI-909U-FIRST", "ti.909u.first", &[queue]).await;
+    let (_, second) = waiting_holder(&app, "TI-909U-SECOND", "ti.909u.second", &[queue]).await;
+
+    // USER: the person every decision edge names.
+    let person = fixtures::create_user(
+        &app.pool,
+        fixtures::SYSTEM_TENANT_ID,
+        "ti.909u.person",
+        "ti.909u.person@example.test",
+        common::ADMIN_PASSWORD,
+        &[],
+    )
+    .await;
+    let by_person = json!({ "assigneeType": "USER", "userId": person });
+    let user_task = claimed_while_decidable(
+        &app,
+        &token,
+        &first,
+        "ti_909u_user",
+        two_edge_workflow(
+            "ti_909u_user",
+            "TI-909U-QUEUE",
+            by_person.clone(),
+            by_person,
+        ),
+        None,
+    )
+    .await;
+
+    // OWNER: a creator who may write and submit documents, and nothing else.
+    let author_role = fixtures::create_role_with_permissions(
+        &app.pool,
+        fixtures::SYSTEM_TENANT_ID,
+        "TI-909U-AUTHOR",
+        &["document:create", "document:read", "document:submit"],
+    )
+    .await;
+    let (creator, creator_token) = worker(&app, "ti.909u.creator", &[author_role]).await;
+    // The type is the administrator's to make; the document is the creator's.
+    let workflow = publish_workflow_definition(
+        &app,
+        &token,
+        "ti_909u_owner",
+        two_edge_workflow(
+            "ti_909u_owner",
+            "TI-909U-QUEUE",
+            json!("OWNER"),
+            json!("OWNER"),
+        ),
+    )
+    .await;
+    let type_id = document_type(&app, &token, "TI_909U_OWNER", workflow).await;
+    let document = submitted_document(&app, &creator_token, type_id, "ti_909u_owner").await;
+    let owner_task = open_task_of(&app, document).await;
+    claim(&app, &first, owner_task).await;
+
+    for (case, task, deleted) in [("USER", user_task, person), ("OWNER", owner_task, creator)] {
+        assert!(
+            is_visible_to(&app, first_id, task).await,
+            "{case}: the claimed task is not shown to its holder before the delete"
+        );
+        let before = task_holding(&app, task).await;
+
+        let deleted = app
+            .delete(&format!("/api/v1/identity/users/{deleted}"), Some(&token))
+            .await;
+        assert_eq!(
+            deleted.status,
+            StatusCode::NO_CONTENT,
+            "{case}: {}",
+            deleted.body
+        );
+
+        assert_stranded_by_the_write(&app, first_id, &second, task, &before, case).await;
+    }
+}
+
+/// **A department delete after a claim leaves a claimed task nobody can
+/// decide, with no race** ([#909], D-165 A).
+///
+/// The product owner decided on 2026-12-19 that no lock is built (D-165 A).
+/// `organization::department_service::delete_department` counts open tasks
+/// by their `candidate_department_id` only (#902), not by the departments
+/// their edges name, so a department no user, sub-department, employee
+/// profile, grant or task's candidate column names is deleted, 204, whatever
+/// a claimed task's edges say. A claim first, then the delete, each through
+/// the API, reaches the state; no race is needed.
+///
+/// Two cases, each with its own department and every decision edge a
+/// `DEPARTMENT_ROLE` of a live role:
+///
+/// * **`REQUESTED_DEPARTMENT`**: the document names the department as its
+///   requested department.
+/// * **A department code**: the edges name the department by its code.
+///
+/// The task is offered to a plain `ROLE`, so its `candidate_department_id` is
+/// null and the delete has nothing to count. Afterwards as in
+/// [`a_user_delete_after_a_claim_leaves_a_claimed_task_nobody_can_decide`].
+///
+/// **Seen to fail, 2026-12-19**: with the `can_be_decided` check moved as
+/// that test says, both cases' second claim answered 409 `CONFLICT`.
+/// Production code restored, the test green again.
+///
+/// [#909]: https://github.com/sujanto-gaws/kelir/issues/909
+#[tokio::test]
+async fn a_department_delete_after_a_claim_leaves_a_claimed_task_nobody_can_decide() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+
+    let queue = bare_role(&app, "TI-909D-QUEUE").await;
+    bare_role(&app, "TI-909D-DECIDER").await;
+    let (first_id, first) = waiting_holder(&app, "TI-909D-FIRST", "ti.909d.first", &[queue]).await;
+    let (_, second) = waiting_holder(&app, "TI-909D-SECOND", "ti.909d.second", &[queue]).await;
+
+    let requested = department(&app, "TI-909D-REQ").await;
+    let by_code = department(&app, "TI-909D-CODE").await;
+
+    let mut cases = Vec::new();
+    for (case, key, scope, department, requested_for) in [
+        (
+            "REQUESTED_DEPARTMENT",
+            "ti_909d_requested",
+            "REQUESTED_DEPARTMENT",
+            requested,
+            Some(requested),
+        ),
+        (
+            "department code",
+            "ti_909d_code",
+            "TI-909D-CODE",
+            by_code,
+            None,
+        ),
+    ] {
+        let edge = json!({
+            "assigneeType": "DEPARTMENT_ROLE",
+            "roleCode": "TI-909D-DECIDER",
+            "departmentScope": scope,
+        });
+        let task = claimed_while_decidable(
+            &app,
+            &token,
+            &first,
+            key,
+            two_edge_workflow(key, "TI-909D-QUEUE", edge.clone(), edge),
+            requested_for,
+        )
+        .await;
+        cases.push((case, task, department));
+    }
+
+    for (case, task, department) in cases {
+        assert!(
+            is_visible_to(&app, first_id, task).await,
+            "{case}: the claimed task is not shown to its holder before the delete"
+        );
+        let before = task_holding(&app, task).await;
+
+        let deleted = app
+            .delete(
+                &format!("/api/v1/organization/departments/{department}"),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(
+            deleted.status,
+            StatusCode::NO_CONTENT,
+            "{case}: {}",
+            deleted.body
+        );
+
+        assert_stranded_by_the_write(&app, first_id, &second, task, &before, case).await;
+    }
+}
+
+/// **A creator moved out of their department after a claim leaves a claimed
+/// task nobody can decide, with no race** ([#909], D-165 A).
+///
+/// The product owner decided on 2026-12-19 that no lock is built (D-165 A).
+/// `identity::service::update_user` asks nothing about open tasks, so a
+/// `PUT /identity/users/{id}` with `departmentId: null` clears the creator's
+/// department, 200, whatever a claimed task's `OWNER_DEPARTMENT` edges say.
+/// A claim first, then the edit, each through the API, reaches the state; no
+/// race is needed.
+///
+/// The creator is the administrator, given a department through the same
+/// `PUT` before the document is written. Every decision edge is a
+/// `DEPARTMENT_ROLE` of a live role scoped `OWNER_DEPARTMENT`. Afterwards as
+/// in [`a_user_delete_after_a_claim_leaves_a_claimed_task_nobody_can_decide`].
+///
+/// **Seen to fail, 2026-12-19**: with the `can_be_decided` check moved as
+/// that test says, the second claim answered 409 `CONFLICT`. Production code
+/// restored, the test green again.
+///
+/// [#909]: https://github.com/sujanto-gaws/kelir/issues/909
+#[tokio::test]
+async fn a_creator_moved_out_of_their_department_after_a_claim_leaves_a_claimed_task_nobody_can_decide(
+) {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let creator = administrator_id(&app).await;
+
+    let queue = bare_role(&app, "TI-909O-QUEUE").await;
+    bare_role(&app, "TI-909O-DECIDER").await;
+    let (first_id, first) = waiting_holder(&app, "TI-909O-FIRST", "ti.909o.first", &[queue]).await;
+    let (_, second) = waiting_holder(&app, "TI-909O-SECOND", "ti.909o.second", &[queue]).await;
+
+    let home = department(&app, "TI-909O-HOME").await;
+    let placed = app
+        .put(
+            &format!("/api/v1/identity/users/{creator}"),
+            Some(&token),
+            json!({ "departmentId": home }),
+        )
+        .await;
+    assert_eq!(placed.status, StatusCode::OK, "{}", placed.body);
+
+    let edge = json!({
+        "assigneeType": "DEPARTMENT_ROLE",
+        "roleCode": "TI-909O-DECIDER",
+        "departmentScope": "OWNER_DEPARTMENT",
+    });
+    let task = claimed_while_decidable(
+        &app,
+        &token,
+        &first,
+        "ti_909o_owner",
+        two_edge_workflow("ti_909o_owner", "TI-909O-QUEUE", edge.clone(), edge),
+        None,
+    )
+    .await;
+
+    assert!(
+        is_visible_to(&app, first_id, task).await,
+        "the claimed task is not shown to its holder before the edit"
+    );
+    let before = task_holding(&app, task).await;
+
+    let moved = app
+        .put(
+            &format!("/api/v1/identity/users/{creator}"),
+            Some(&token),
+            json!({ "departmentId": null }),
+        )
+        .await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(
+        moved.body["data"]["departmentId"],
+        Value::Null,
+        "{}",
+        moved.body
+    );
+
+    assert_stranded_by_the_write(&app, first_id, &second, task, &before, "OWNER_DEPARTMENT").await;
 }
 
 // ---------------------------------------------------------------------------

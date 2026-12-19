@@ -466,6 +466,20 @@ a major version (release process §1).
   have none. A test runs it as printed. No route, no cancel (**D-141** E,
   ADR-0042), no migration and no API change.
 
+- **No lock is built for a claim against a user or department delete**
+  ([#909](https://github.com/sujanto-gaws/kelir/issues/909), FR-WF-004,
+  **D-165** A). Documentation and tests only. **D-152** B accepted the race
+  and left a lock for later. Reading it for that lock found the lock would
+  change nothing: a user delete, a department delete and a creator moved out
+  of their department count no open task whose decisions name what they
+  remove, so each leaves a claimed task nobody can decide when it is made
+  after the claim, with no race. The product owner decided that no lock is
+  built. Tests now pin each of the three through the API, with the 422
+  `ASSIGNMENT_UNRESOLVED` another holder's claim then gets. SDD §8.5.3 and
+  Installation guide §9 say that no lock follows; the finders and the data
+  repair there are unchanged. A role delete is still refused while an open
+  task names the role (**D-89**).
+
 - **A claim racing a user or department delete is documented and its answer
   pinned** ([#909](https://github.com/sujanto-gaws/kelir/issues/909),
   FR-WF-004, **D-152** B). Documentation and a test only. The claim's
@@ -476,7 +490,8 @@ a major version (release process §1).
   department kind, and that the repair is the data. A role delete cannot race
   this way, since **D-89** refuses it. A test pins that another holder's claim
   of such a task answers 422 `ASSIGNMENT_UNRESOLVED`, not 409. The race stays
-  accepted, and its lock comes after `v1.0.0`. No behaviour changes.
+  accepted, and no lock follows it (**D-165** A, the entry above). No
+  behaviour changes.
 
 - **Two backends starting together no longer fail one start at the serving
   role's revoke** ([#1085](https://github.com/sujanto-gaws/kelir/issues/1085)).
