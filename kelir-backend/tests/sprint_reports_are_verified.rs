@@ -27,8 +27,11 @@
 //! For every `projects/status/NN. Sprint <N> Status.md` at or above
 //! [`FIRST_GOVERNED_SPRINT`]:
 //!
-//! 1. **A verification record for sprint `<N>` exists**, or the report contains
-//!    `author-verified`. One or the other, never neither.
+//! 1. **A verification record for sprint `<N>` exists**, or the report shows a
+//!    reader `author-verified`. One or the other, never neither. The label is
+//!    read as the report renders
+//!    ([#565](https://github.com/sujanto-gaws/kelir/issues/565)), so one inside
+//!    an HTML comment is not said.
 //! 2. **The walk found what exists, and governs something.** Every source walk
 //!    in this suite carries the first half — *a walk that finds nothing passes
 //!    every assertion under it* — and this one needs the second as well: a
@@ -79,10 +82,18 @@
 //! **Whether a verification record is any good.** A record naming a sprint
 //! satisfies rule 1 by existing. Judging it is what the record itself is for.
 //!
-//! **A label nobody can see.** Rule 1 matches `author-verified` in the raw
-//! Markdown, so the label inside an HTML comment satisfies it. #468 made rule
-//! 4 read a report as it renders; rule 1 was outside that issue and is not
-//! changed by it.
+//! **Where in the report the label stands, or what it is said of.** Rules 1
+//! and 3 ask whether a reader sees `author-verified` anywhere in the report:
+//! in prose, a heading, a table cell, a link's label, a code span or a fenced
+//! block. A report that shows the label only in a sentence about another
+//! sprint satisfies rule 1.
+//!
+//! **Until #565 the label was matched in the raw Markdown**, so one inside an
+//! HTML comment satisfied rule 1 and a reader saw no verification status at
+//! all. #468 made rule 4 read a report as it renders and left rule 1 alone;
+//! #565 gives rules 1 and 3 the same reading, over the whole report and not
+//! only its Scope Status. What that reading drops is in [`rendered`]'s doc,
+//! and its limits are rule 4's, under *Raw HTML is the parser's limit* below.
 //!
 //! # Seen to fail (coding standard §2.9)
 //!
@@ -97,6 +108,13 @@
 //!
 //! **The first is the one that matters** — it is #375's AC3, and it is the
 //! state Sprint 14 would have been in had its author not chosen the label.
+//!
+//! **#565's reading, seen red on 2026-12-19.** With [`shows_the_label`] put
+//! back to a search of the raw Markdown, *a label inside an html comment is
+//! not said* and *a label that renders as nothing is not said* both fail, and
+//! nothing else does. **No report on the tree changes sides**: each of the
+//! status reports was read both ways, raw and rendered, and the two readings
+//! agree on all 27, so rule 3's set is the same six.
 //!
 //! # Rules 4–6: a screen is driven by a browser, or its report says it was not
 //!
@@ -696,24 +714,52 @@ fn verified_sprints() -> BTreeSet<u32> {
     sprints
 }
 
+/// Whether a report shows a reader [`LABEL`], anywhere in it
+/// ([#565](https://github.com/sujanto-gaws/kelir/issues/565)).
+///
+/// **Read as the report renders, not as it is typed.** A label inside an HTML
+/// comment, an image's alt text or a link's title or destination is typed and
+/// not shown, so it is not said; one inside an element marked `hidden` is not
+/// counted, shown or not. A label in a code span or a fenced block is shown,
+/// and is said.
+///
+/// **Two limits, both of which refuse a label a reader sees.** The raw text of
+/// an HTML block is not read, so `<p>author-verified</p>` does not say it; and
+/// a line that *starts* with a comment is an HTML block to its end, so the
+/// label after `<!-- a note -->` on that line does not say it either. The
+/// label on a line of its own does.
+fn shows_the_label(report: &str) -> bool {
+    rendered(report).whole.contains(LABEL)
+}
+
+/// The reports of `reports` that say neither: no record in `verified` names
+/// the sprint, and the report does not show the label.
+fn silent_reports(reports: &[(u32, String, String)], verified: &BTreeSet<u32>) -> Vec<String> {
+    reports
+        .iter()
+        .filter(|(sprint, _, body)| !verified.contains(sprint) && !shows_the_label(body))
+        .map(|(sprint, name, _)| format!("Sprint {sprint} — {name}"))
+        .collect()
+}
+
 /// Rule 1, and the whole point: **a report says which of the two it is.**
 #[test]
 fn a_governed_report_is_verified_or_says_it_is_not() {
     let verified = verified_sprints();
 
-    let silent: Vec<_> = status_reports()
+    let reports: Vec<_> = status_reports()
         .into_iter()
         .filter(|(sprint, ..)| *sprint >= FIRST_GOVERNED_SPRINT)
-        .filter(|(sprint, _, body)| !verified.contains(sprint) && !body.contains(LABEL))
-        .map(|(sprint, name, _)| format!("Sprint {sprint} — {name}"))
         .collect();
+    let silent = silent_reports(&reports, &verified);
 
     assert!(
         silent.is_empty(),
         "a status report says neither that a pass read the sprint nor that none did \
          (sprint plan §2):\n  {}\n\nEither add a verification record for that sprint to \
          projects/verifications/ — its name must contain 'Sprint <N>' — or write \
-         {LABEL:?} into the report. The second is a real answer, not a fallback: it is \
+         {LABEL:?} into the report, where a reader sees it: not inside an HTML comment \
+         or a hidden element. The second is a real answer, not a fallback: it is \
          what Sprint 14's report says.",
         silent.join("\n  ")
     );
@@ -761,7 +807,7 @@ fn the_pre_rule_sprints_are_named_rather_than_silently_skipped() {
     let unlabelled: Vec<u32> = status_reports()
         .into_iter()
         .filter(|(sprint, ..)| *sprint < FIRST_GOVERNED_SPRINT)
-        .filter(|(sprint, _, body)| !verified.contains(sprint) && !body.contains(LABEL))
+        .filter(|(sprint, _, body)| !verified.contains(sprint) && !shows_the_label(body))
         .map(|(sprint, ..)| sprint)
         .collect();
 
@@ -798,9 +844,14 @@ fn without_comments(text: &str) -> String {
     kept
 }
 
-/// What a report's Scope Status shows a reader, as far as rule 4 asks.
+/// What a report shows a reader: its Scope Status, as far as rule 4 asks, and
+/// the whole of it, for rules 1 and 3.
 #[derive(Default)]
 struct Rendered {
+    /// The text a reader sees anywhere in the report, headings included
+    /// ([#565](https://github.com/sujanto-gaws/kelir/issues/565)). The three
+    /// fields below hold Scope Status alone.
+    whole: String,
     /// The text a reader sees: prose, link labels and code.
     visible: String,
     /// Where `PR #N` or a bare Kelir URL may cite: text outside any link's
@@ -840,10 +891,10 @@ struct OpenLink {
     label: String,
 }
 
-/// Walks the parser's events for the whole report and keeps what renders in
-/// Scope Status.
+/// Walks the parser's events for the whole report and keeps what renders: all
+/// of it in [`Rendered::whole`], and Scope Status's part in the other fields.
 ///
-/// **Every event is read, and only Scope Status's are kept.** What hides text
+/// **Every event is read, and only Scope Status's are kept for rule 4.** What hides text
 /// — an element opened before the section and closed inside it — is followed
 /// from the first line, so the section inherits it.
 #[derive(Default)]
@@ -879,6 +930,8 @@ impl Reader {
             return;
         }
 
+        self.rendered.whole.push_str(text);
+
         if let Some(heading) = self.heading.as_mut() {
             heading.push_str(text);
             return;
@@ -903,6 +956,8 @@ impl Reader {
 
     /// A break between blocks or cells, so words either side do not join.
     fn gap(&mut self) {
+        self.rendered.whole.push('\n');
+
         if self.in_scope {
             self.rendered.visible.push('\n');
             self.rendered.prose.push('\n');
@@ -989,7 +1044,7 @@ impl Reader {
     }
 }
 
-/// A report's Scope Status as it renders
+/// A report as it renders, its Scope Status kept apart
 /// ([#468](https://github.com/sujanto-gaws/kelir/issues/468) A and B), read
 /// by `pulldown-cmark` — why a parser, and why that one, is in the module doc.
 ///
@@ -1001,7 +1056,9 @@ impl Reader {
 /// subsections stay inside, headings and all, which is where status report 18
 /// explains its three frontend rows. A report with no such heading renders
 /// nothing here, so it cites nothing and says nothing — rule 4 red, rather
-/// than the whole body searched.
+/// than the whole body searched. **[`Rendered::whole`] is the exception, and
+/// is the whole body**: rules 1 and 3 ask for the label anywhere a reader
+/// sees it (#565).
 ///
 /// **What renders as nothing is dropped**: a comment, a reference definition,
 /// an image's alt text, a link's title and destination, a tag and its
@@ -1024,6 +1081,10 @@ fn rendered(report: &str) -> Rendered {
                 if let Some(heading) = reader.heading.take() {
                     reader.in_scope = heading.trim().starts_with("Scope Status");
                 }
+
+                // A heading ends its line for the whole-report reading too,
+                // so its last word does not join the next block's first.
+                reader.rendered.whole.push('\n');
             }
             Event::Text(text) => reader.text(&text, false),
             Event::Code(code) => reader.text(&code, true),
@@ -1359,6 +1420,136 @@ fn report_whose_scope_status_says(scope: &str) -> String {
     format!(
         "# Sprint 99 Status\n\nauthor-verified\n\n## Scope Status\n\n{scope}\n\n## Risks\n\nNone.\n"
     )
+}
+
+/// A report for a sprint no record names, whose whole body is `body`.
+fn unverified_report(body: &str) -> Vec<(u32, String, String)> {
+    vec![(
+        99,
+        "99. Sprint 99 Status.md".to_owned(),
+        format!("# Sprint 99 Status\n\n{body}\n\n## Scope Status\n\nNothing ran.\n"),
+    )]
+}
+
+/// #565. **A label in an HTML comment is typed and not shown**, so rule 1
+/// refuses the report — inline, as a block, and as a block that never closes.
+///
+/// The control is the same report with the label shown, which rule 1 passes;
+/// and a record naming the sprint passes the report whatever it hides.
+///
+/// **An *inline* `<!--` with no `-->` is not a comment**: CommonMark renders
+/// it as the text it is, label included, so the label is shown and said. The
+/// issue's *an unclosed comment runs to the end* holds for a block.
+#[test]
+fn a_label_inside_an_html_comment_is_not_said() {
+    let no_record = BTreeSet::new();
+
+    for hidden in [
+        "**Verification:** <!-- author-verified --> see below.",
+        "**Verification:** see below.\n\n<!--\nauthor-verified\n-->",
+        "**Verification:** see below.\n\n<!-- author-verified",
+        "<!-- **Verification:** author-verified -->",
+        // The two limits in `shows_the_label`'s doc: an HTML block's raw text
+        // is not read, and a line that starts with a comment is one.
+        "<!-- a note --> **Verification:** author-verified.",
+        "<p>author-verified</p>",
+    ] {
+        assert_eq!(
+            silent_reports(&unverified_report(hidden), &no_record),
+            ["Sprint 99 — 99. Sprint 99 Status.md"],
+            "a commented-out label satisfied rule 1:\n{hidden}"
+        );
+    }
+
+    for shown in [
+        "**Verification:** author-verified.",
+        "**Verification:** `author-verified`.",
+        "**Verification:** <!-- a note --> author-verified.",
+        "**Verification:** see <!-- below: author-verified.",
+        "<!-- a note -->\n\n**Verification:** author-verified.",
+        "| Verification | **author-verified** |\n|---|---|\n| 1 | 2 |",
+        "```\nauthor-verified\n```",
+        "## Closes author-verified",
+    ] {
+        assert!(
+            silent_reports(&unverified_report(shown), &no_record).is_empty(),
+            "a label a reader sees was refused:\n{shown}"
+        );
+    }
+
+    assert!(
+        silent_reports(
+            &unverified_report("<!-- author-verified -->"),
+            &BTreeSet::from([99])
+        )
+        .is_empty(),
+        "a record names the sprint, so the report need not carry the label"
+    );
+}
+
+/// #565, beyond the issue's own shape. **A comment is not the only Markdown
+/// that renders as nothing**: the label in a hidden element, an image's alt
+/// text, a link's title or destination, a reference definition or a tag's
+/// attribute is not said either, as rule 4's phrase is not (#468).
+#[test]
+fn a_label_that_renders_as_nothing_is_not_said() {
+    let no_record = BTreeSet::new();
+
+    for hidden in [
+        "<span hidden>author-verified</span>",
+        "<div style=\"display:none\">\n\nauthor-verified\n\n</div>",
+        "![author-verified](./chart.png)",
+        "[the pass](./pass.md \"author-verified\")",
+        "[the pass](./author-verified.md)",
+        "[note]: ./pass.md \"author-verified\"",
+        "<span title=\"author-verified\">see below</span>",
+    ] {
+        assert_eq!(
+            silent_reports(&unverified_report(hidden), &no_record),
+            ["Sprint 99 — 99. Sprint 99 Status.md"],
+            "a label nobody sees satisfied rule 1:\n{hidden}"
+        );
+    }
+
+    assert!(
+        silent_reports(
+            &unverified_report("[author-verified](./pass.md)"),
+            &no_record
+        )
+        .is_empty(),
+        "a link's label is shown, and says it"
+    );
+}
+
+/// #565, from its gate. **Two blocks are not one line**: a label whose halves
+/// stand in two paragraphs, two table cells, two list items, a heading and
+/// what follows it, or a fenced block and what follows it is not shown, and
+/// neither is one broken by a line break inside a paragraph.
+#[test]
+fn a_label_split_across_two_blocks_is_not_said() {
+    let no_record = BTreeSet::new();
+
+    for split in [
+        "author-\n\nverified",
+        "| author- | verified |\n|---|---|\n| 1 | 2 |",
+        "- author-\n- verified",
+        "### Closes author-\n\nverified",
+        "## Closes author-\n\nverified",
+        "Closes author-\n===\n\nverified",
+        "```\nauthor-\n```\n\nverified",
+        "author-\nverified",
+    ] {
+        assert_eq!(
+            silent_reports(&unverified_report(split), &no_record),
+            ["Sprint 99 — 99. Sprint 99 Status.md"],
+            "a label in two pieces satisfied rule 1:\n{split}"
+        );
+    }
+
+    assert!(
+        silent_reports(&unverified_report("author-*verified*"), &no_record).is_empty(),
+        "emphasis inside a label does not break the line it stands on"
+    );
 }
 
 /// #468 A. **A phrase in an HTML comment renders as nothing**, so it is not

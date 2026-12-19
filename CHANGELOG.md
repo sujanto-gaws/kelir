@@ -654,6 +654,17 @@ a major version (release process §1).
   unreadable, as #974 meant; an unquoted label with no marker is still no
   label. No release record on `main` changes verdict.
 
+- **The status-report check no longer reads `author-verified` inside an HTML
+  comment** ([#565](https://github.com/sujanto-gaws/kelir/issues/565)). Test
+  tooling only. Rule 1 of `sprint_reports_are_verified.rs` matched the label
+  in the raw Markdown, so a report with no verification record passed with
+  the label where no reader sees it. Rules 1 and 3 now read the label as the
+  report renders, over the whole report, as rule 4 has read Scope Status
+  since #468: a label inside a comment, a hidden element, an image's alt text
+  or a link's title is not said, and one in prose, a heading, a table cell, a
+  code span or a fenced block is. No status report on `main` changes verdict,
+  and a release record no longer carries this check by hand.
+
 - **A store read that ends short no longer scans clean**
   ([#846](https://github.com/sujanto-gaws/kelir/issues/846), FR-ATT-002).
   The scan worker sent `clamd` the final frame for whatever the store had
