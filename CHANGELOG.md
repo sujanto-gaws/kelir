@@ -111,6 +111,26 @@ a major version (release process §1).
 
 ### Added
 
+- **PMS 1.1.0: a plugin package may be configuration-only**
+  ([#1141](https://github.com/sujanto-gaws/kelir/issues/1141), K7,
+  [ADR-0055](docs/architectures/adr/0055.%20A%20Plugin%20Package%20May%20Be%20Configuration-Only,%20Listing%20Its%20Definitions%20by%20Kind%20and%20Key.md)).
+  A manifest lists the forms, workflows, document types, lists and menus it
+  ships in `definitions`, by kind and key, and each key's file is named by
+  rule, `document-types/purchase_request.json` for `PURCHASE_REQUEST`. A
+  manifest that lists at least one key may omit `entrypoints`.
+  - **`externals`** names definitions a package uses and does not own, by
+    kind and key, with the owning plugin when it is a dependency.
+  - **`checksum` is required of a built package**, not of a working copy. It
+    is a SHA-256 over a sorted listing of each file's SHA-256, the manifest's
+    line hashing its RFC 8785 form without `checksum` and `signature`, so it
+    now covers the manifest. The signature is minisign Ed25519 over it, its
+    trusted comment naming the plugin and version.
+  - **A reader refuses a newer minor** under S1, and S13–S16 are new install
+    rules.
+  Every 1.0.0 manifest is valid under 1.1.0. No Kelir code reads PMS yet, so
+  nothing Kelir accepts or refuses changes; `plugin_versions.manifest_json`
+  stores a manifest verbatim, as before.
+
 - **`@kelir/builders`, the builders and the form renderer as a package of
   their own** ([#1142](https://github.com/sujanto-gaws/kelir/issues/1142), K4,
   [ADR-0056](docs/architectures/adr/0056.%20The%20Builders%20and%20the%20Form%20Renderer%20Are%20an%20npm%20Workspace%20Package%20Inside%20kelir-frontend,%20Shipped%20as%20Source%20with%20the%20UI%20Primitives.md)).

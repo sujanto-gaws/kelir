@@ -1,14 +1,16 @@
 # Plugin Manifest Schema Specification (PMS)
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** Draft Standard
 **Target Stack:** Rust (Plugin Loader / Registry), Plugin Authors
-**Last updated:** 2026-08-11
+**Last updated:** 2026-12-19
 
 ---
 
 ## 1. Introduction
 
-The Plugin Manifest Schema Specification (PMS) defines the structure of `plugin.json`, the manifest every Kelir plugin ships at its package root ([architectures/04](../architectures/04.%20Kelir%20Plugin%20and%20Extension%20Management%20Concept.md) §6–7). The manifest is the **complete declaration of what a plugin is and may do**: identity, compatibility, entrypoints, requested permissions, extension point registrations, lifecycle hook handlers, event subscriptions, settings schema, dependencies, and integrity data.
+The Plugin Manifest Schema Specification (PMS) defines the structure of `plugin.json`, the manifest every Kelir plugin ships at its package root ([architectures/04](../architectures/04.%20Kelir%20Plugin%20and%20Extension%20Management%20Concept.md) §6–7). The manifest is the **complete declaration of what a plugin is and may do**: identity, compatibility, entrypoints, the definitions it ships and the ones it uses, requested permissions, extension point registrations, lifecycle hook handlers, event subscriptions, settings schema, dependencies, and integrity data.
+
+**1.1.0** lets a package be **configuration-only**: forms, workflows, document types, lists and menus listed in `definitions`, with no code and no `entrypoints`. It adds `externals`, makes `checksum` required of a built package rather than of every manifest, and defines how the checksum and the signature are computed (§2.1). Every manifest valid under 1.0.0 is valid under 1.1.0 ([ADR-0055](../architectures/adr/0055.%20A%20Plugin%20Package%20May%20Be%20Configuration-Only,%20Listing%20Its%20Definitions%20by%20Kind%20and%20Key.md)).
 
 The plugin loader validates the manifest against this specification during discovery — a plugin whose manifest does not validate MUST NOT progress past the `DISCOVERED` state to `VALIDATED` (architectures/04 §4.3). The accepted manifest is stored verbatim in `plugin_versions.manifest_json` ([Database Schema](../design/02.%20Database%20Schema.md) §13.2); on enable, its `hooks` and `events` entries are materialized into `plugin_hooks` and `plugin_events`.
 
@@ -28,6 +30,11 @@ The plugin loader validates the manifest against this specification during disco
 | **Pseudo-Plugin** | A built-in core capability addressable as a dependency (`document-core`, `workflow-core`). Never installed; always version-matched against the platform. |
 | **Extension Point** | A named registration slot (backend `register_*`, frontend kebab-case slot) from the catalogue of architectures/04 §4.6 / §5.3. |
 | **Entrypoint** | The executable artifact reference per side. v1 backend entrypoints reference compiled-in Rust crates; Phase 3+ MAY reference `.wasm` artifacts. |
+| **Definition** | A form, workflow, document type, list or menu the package ships as a JSON file, named in `definitions` by kind and key (§3.1). |
+| **Configuration-Only Package** | A package whose manifest lists at least one definition key and declares no `entrypoints`. |
+| **External** | A definition the package references and does not own, named in `externals` (§3.2). |
+| **Working Copy** | A package's files as its author edits them, before they are built. Its manifest MAY omit `checksum`. |
+| **Built Package** | The package as handed to an installer. Its manifest MUST carry `checksum` (S16). |
 
 ### 1.3 Conformance
 
@@ -48,7 +55,7 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 
 | Property | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| `manifestVersion` | `string` | Yes | The PMS specification version this manifest conforms to (`"1.0.0"`). A validator for the 1.x line MUST reject a different major version. Distinct from `version`, which is the plugin's own version. |
+| `manifestVersion` | `string` | Yes | The PMS specification version this manifest conforms to (~~`"1.0.0"`~~ `"1.0.0"` or `"1.1.0"`). ~~A validator for the 1.x line MUST reject a different major version.~~ A reader MUST refuse a different major version, and a minor newer than the newest it supports, before validating (S1); it validates the manifest against the meta-schema of the manifest's own minor (restated 2026-12-19, [#1141](https://github.com/sujanto-gaws/kelir/issues/1141)). Distinct from `version`, which is the plugin's own version. |
 | `pluginId` | `string` | Yes | Kebab-case, globally unique (`contract-management`). Pattern `^[a-z][a-z0-9-]*$`, max 60. |
 | `name` | `string` | Yes | Display name. |
 | `version` | `string` | Yes | The plugin's own version, strict semver (`1.0.0`). |
@@ -56,7 +63,9 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 | `category` | `string` | Yes | Enum: `FEATURE`, `DOCUMENT_TYPE`, `WORKFLOW`, `MASTER_DATA`, `INTEGRATION`, `UI`, `FORM_FIELD`, `REPORT`, `NOTIFICATION`, `AUTH`, `STORAGE`, `COMPLIANCE`, `THEME`, `LOCALIZATION`. |
 | `description` | `string` | No | — |
 | `kelirVersion` | `string` | Yes | Semver range of compatible platform versions (`">=1.0.0"`). |
-| `entrypoints` | `object` | Yes | Section 3. At least one of `backend` / `frontend`. |
+| `entrypoints` | `object` | ~~Yes~~ Conditional | Section 3. At least one of `backend` / `frontend`. REQUIRED unless some kind in `definitions` holds at least one key (restated 2026-12-19, #1141). |
+| `definitions` | `object` | No | Section 3.1. The definitions the package ships, as arrays of keys by kind. *(1.1.0)* |
+| `externals` | `array` | No (default `[]`) | Section 3.2. Definitions the package references and does not own. *(1.1.0)* |
 | `permissions` | `array` | No (default `[]`) | Requested permission codes (Section 4). |
 | `extensionPoints` | `array` | No (default `[]`) | Extension point names the plugin registers into (Section 5). |
 | `hooks` | `array` | No (default `[]`) | Lifecycle hook handler declarations (Section 6.1). |
@@ -65,19 +74,89 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 | `dependencies` | `array` | No (default `[]`) | `{ pluginId, version }` pairs; `version` is a semver range. May reference pseudo-plugins. |
 | `migrations` | `array` | No (default `[]`) | Ordered migration identifiers (`NNNN_snake_case`) shipped under `migrations/` in the package. |
 | `assets` | `object` | No | `{ "icon": path, "logo": path }` — package-relative paths. |
-| `checksum` | `string` | Yes | `sha256:`-prefixed digest of the package content (manifest excluded). |
-| `signature` | `string` | No | Publisher signature over the checksum. REQUIRED for non-official plugins on installations that enforce signing. |
+| `checksum` | `string` | ~~Yes~~ Conditional | `sha256:`-prefixed digest of ~~the package content (manifest excluded)~~ the package's files, the manifest included, computed as §2.1. OPTIONAL in a working copy; REQUIRED in a built package (S16) (restated 2026-12-19, #1141). |
+| `signature` | `string` | No | Publisher signature over the checksum, computed as §2.1 (the method added 2026-12-19, #1141). REQUIRED for non-official plugins on installations that enforce signing. |
+
+### 2.1 Checksum and Signature
+
+**The checksum** is [KARF](https://github.com/sujanto-gaws/kelir-studio/blob/main/docs/schema/Application%20Repository%20Format.md) R-31's, with the manifest added ([ADR-0055](../architectures/adr/0055.%20A%20Plugin%20Package%20May%20Be%20Configuration-Only,%20Listing%20Its%20Definitions%20by%20Kind%20and%20Key.md) §2). It is computed over a listing with one line per file in the package, `plugin.json` included:
+
+```text
+<lowercase hex SHA-256 of the file's bytes>  <path relative to the package root>\n
+```
+
+- Two spaces separate the digest from the path, whose separators are `/` (R-31). Lines sort by path in byte order, not by a locale's collation (R-31), and `plugin.json`'s line sorts with the others rather than being appended. The checksum is `sha256:` followed by the lowercase hex SHA-256 of the listing's UTF-8 bytes.
+- **`plugin.json`'s line hashes the manifest, not its bytes**: its digest is the lowercase hex SHA-256 of the UTF-8 bytes that the JSON Canonicalization Scheme ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)) yields for the stored manifest with exactly the two top-level members `checksum` and `signature` removed. Nothing else is removed, so a nested member of either name stays, and nothing is added: no default is filled in. Whitespace and key order in the stored file do not change it, and every other property, `permissions`, `hooks` and `kelirVersion` among them, is covered.
+- The format is `sha256sum`'s (R-31), so standard tools check every line but the manifest's. R-31 says no more about which files a package holds or how a path is written; the open points below list what that leaves.
+
+**The signature** is KARF R-32's: a [minisign](https://jedisct1.github.io/minisign/) Ed25519 signature over the UTF-8 bytes of the whole `checksum` string, its `sha256:` prefix included, stored as the base64 of the minisign signature file. Its trusted comment is `pluginId=<pluginId> version=<version>` (R-32). A verifier MUST check, beside the signature, that the trusted comment names this manifest's `pluginId` and `version`. Which public keys an installation trusts is outside this specification.
+
+S5 applies both methods at install.
+
+**Open points of 1.1.0.** Neither ADR-0055 nor KARF R-31 and R-32 settle these. They are for the product owner and the studio, and **no package is signed for real until the checksum and signature points are closed**; ADR-0055 §2 and §4 already have the studio change R-31 first.
+
+- Which files count as in the package: dotfiles, VCS directories, non-JSON files, symlinks (KARF R-30 limits the studio's own packages to the manifest and definition files).
+- Whether a path is Unicode-normalised before it is listed and sorted.
+- How a path holding a newline or a backslash is listed.
+- Whether a stored manifest with a duplicate key or a byte-order mark is refused before RFC 8785 serialization.
+- Whether minisign signs in its legacy or its prehashed mode.
+- Which base64 alphabet and padding R-32's *base64* means.
+- Whether S14's and S15's key comparison folds case, as S13's does.
+- Whether S5's method and S13 apply to a package whose manifest declares 1.0.
+- Whether a working copy may carry `signature` without `checksum`.
+- Whether a configuration-only manifest may declare `events`, which S6 does not name.
+- Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.
 
 ---
 
-## 3. Entrypoints
+## 3. Entrypoints and Definitions
+
+*Retitled from* Entrypoints *on 2026-12-19 (#1141), when §3.1 and §3.2 were added.*
 
 | Property | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | `backend` | `string` | No | v1: compiled-in Rust crate reference (`backend/contract_management`). Phase 3+: package-relative `.wasm` path. |
 | `frontend` | `string` | No | Package-relative JS module path (`frontend/contract-management.js`), loaded as the plugin's frontend bundle. |
 
-At least one entrypoint MUST be present. A manifest declaring `hooks`, backend `register_*` extension points, or `migrations` MUST declare a `backend` entrypoint; one declaring frontend extension points MUST declare a `frontend` entrypoint (S6).
+~~At least one entrypoint MUST be present.~~ *(Restated in 1.1.0, 2026-12-19, #1141.)* `entrypoints`, when present, holds at least one entrypoint. It is REQUIRED unless some kind in `definitions` holds at least one key, so a manifest with neither is refused, and so is one whose `definitions` is `{}` or holds only empty arrays. A manifest MAY carry both. A manifest declaring `hooks`, backend `register_*` extension points, or `migrations` MUST declare a `backend` entrypoint; one declaring frontend extension points MUST declare a `frontend` entrypoint (S6). **A configuration-only manifest declaring any of these is therefore refused under S6.**
+
+### 3.1 Definitions
+
+`definitions` is an object keyed by kind. Each kind is an array of unique keys; an empty array is allowed, and order carries no meaning. The five kinds are a closed set, and any other is a meta-schema error.
+
+| Kind | Folder | Key |
+| :--- | :--- | :--- |
+| `forms` | `forms/` | `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, max 64 |
+| `workflows` | `workflows/` | `^[a-z][a-z0-9_]*$` (JWSS), max 64 (Kelir) |
+| `documentTypes` | `document-types/` | `^[A-Z][A-Z0-9_]*$`, max 60 (Kelir's type code since #1153) |
+| `lists` | `lists/` | as `forms` |
+| `menus` | `menus/` | as `forms` |
+
+**A key's file is named by rule**: the kind's folder, then the key in ASCII lower case, then `.json`, relative to the package root, so `documentTypes: ["PURCHASE_REQUEST"]` is `document-types/purchase_request.json`. Two keys of one kind that are equal in lower case name one file and are refused (S13). **The five folders are reserved in every package, code plugins included** (S13). What a definition file holds, and how an installer applies it, are outside this specification.
+
+**The key grammar is narrower than Kelir's own** (ADR-0055 §4). In Kelir a form, list or menu key is any trimmed, non-blank text of at most 64 characters; a key with a space, a non-ASCII character, or a leading `.`, `-` or `_` cannot be packaged, though it can be named as an external without `pluginId` (§3.2). A document type's key is Kelir's upper-case type code since [#1153](https://github.com/sujanto-gaws/kelir/issues/1153) (ADR-0055 §1; DTDS §2's Kelir note), not DTDS's lower-case `documentTypeKey` pattern. A workflow key takes JWSS's pattern and Kelir's cap of 64, where JWSS allows 100.
+
+### 3.2 Externals
+
+Each `externals` entry names one definition the package references and does not own.
+
+| Property | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `kind` | `string` | Yes | Singular: `form`, `workflow`, `documentType`, `list`, `menu`. |
+| `key` | `string` | Yes | 1 to 64 characters. It names no file, so §3.1's patterns do not apply. |
+| `pluginId` | `string` | No | The owning plugin, which MUST be a declared dependency (S15). Without it, the definition is the target tenant's own. |
+
+Each singular kind maps to one `definitions` kind, which S14 and S15 compare against:
+
+| `externals` kind | `definitions` kind |
+| :--- | :--- |
+| `form` | `forms` |
+| `workflow` | `workflows` |
+| `documentType` | `documentTypes` |
+| `list` | `lists` |
+| `menu` | `menus` |
+
+An external never names a kind and key the same manifest lists in `definitions` (S14).
 
 ---
 
@@ -169,11 +248,11 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 
 | Rule | Level | Requirement |
 | :--- | :--- | :--- |
-| **S1** | ERROR | Manifest validates against the PMS Meta-Schema; `manifestVersion` major is supported. |
+| **S1** | ERROR | ~~Manifest validates against the PMS Meta-Schema; `manifestVersion` major is supported.~~ Manifest validates against the PMS Meta-Schema of its `manifestVersion`'s minor; `manifestVersion` major is supported, and its minor is no newer than the newest this reader supports (restated 2026-12-19, #1141). |
 | **S2** | ERROR | `pluginId` matches the registry entry being installed into (no id changes across versions). |
 | **S3** | ERROR | `version` is strict semver and greater than any previously registered version of this plugin. |
 | **S4** | ERROR | The running platform version satisfies `kelirVersion`. |
-| **S5** | ERROR | `checksum` matches the package content; if a `signature` is present or required, it verifies. |
+| **S5** | ERROR | `checksum` matches the package content; if a `signature` is present or required, it verifies (both by §2.1, the methods added 2026-12-19, #1141). |
 | **S6** | ERROR | Entrypoint coverage: backend-side declarations require `backend`; frontend extension points require `frontend` (§3). |
 | **S7** | ERROR | Every `hooks[].hook` is in the lifecycle hook catalogue; every `extensionPoints[]` name is in the extension point catalogue. |
 | **S8** | ERROR | Every `hooks[].handler` and `events[].handler` references this manifest's own `pluginId`. |
@@ -181,10 +260,20 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 | **S10** | ERROR | `settingsSchema` defaults match their declared types; `enum` declarations carry `options`; `secret` declarations carry no `default`. |
 | **S11** | WARNING | `hooks[].priority` below 500 (outside the plugin band). |
 | **S12** | WARNING | Requested permission not recognized by this platform version (kept for forward compatibility, never grantable). |
+| **S13** | ERROR | Every key in `definitions` has its file by §3.1's rule; the five definition folders hold no other `.json` file; no two keys of a kind are equal in lower case. *(1.1.0)* |
+| **S14** | ERROR | No `externals` entry names a kind and key that `definitions` lists, its kind mapped by §3.2's table, and no two entries name the same kind and key. *(1.1.0)* |
+| **S15** | ERROR | An external with `pluginId` names an entry of `dependencies`, whose installed version lists the key in its `definitions` under the kind §3.2's table maps to; one without exists in the tenant being installed into. *(1.1.0)* |
+| **S16** | ERROR | The package being installed carries `checksum`. *(1.1.0)* |
 
 ---
 
-## 9. Example
+## 9. Examples
+
+*Retitled from* Example *on 2026-12-19 (#1141), when §9.2 was added.* Both examples' `checksum` values are placeholders, not digests of a real package.
+
+### 9.1 A Code Plugin
+
+A 1.0.0 manifest, valid unchanged under 1.1.0.
 
 ```json
 {
@@ -247,6 +336,49 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 }
 ```
 
+### 9.2 A Configuration-Only Package
+
+A built package with no `entrypoints`. Its working copy carries the same manifest without `checksum`.
+
+```text
+purchase-requests/
+├── plugin.json
+├── forms/purchase-request.json
+├── workflows/purchase_request_approval.json
+├── document-types/purchase_request.json
+├── lists/purchase-requests.json
+└── menus/procurement.json
+```
+
+```json
+{
+  "manifestVersion": "1.1.0",
+  "pluginId": "purchase-requests",
+  "name": "Purchase Requests",
+  "version": "1.0.0",
+  "publisher": "Acme Operations",
+  "category": "FEATURE",
+  "kelirVersion": ">=1.0.0",
+  "definitions": {
+    "forms": ["purchase-request"],
+    "workflows": ["purchase_request_approval"],
+    "documentTypes": ["PURCHASE_REQUEST"],
+    "lists": ["purchase-requests"],
+    "menus": ["procurement"]
+  },
+  "externals": [
+    { "kind": "list", "key": "Active Suppliers" },
+    { "kind": "documentType", "key": "VENDOR", "pluginId": "vendor-master" }
+  ],
+  "dependencies": [
+    { "pluginId": "vendor-master", "version": ">=1.0.0" }
+  ],
+  "checksum": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+}
+```
+
+`Active Suppliers` is the target tenant's own list, a key no file could carry; `VENDOR` is `vendor-master`'s, which S15 checks against that dependency's installed `definitions`.
+
 ---
 
 ## 10. Companion Documents
@@ -257,20 +389,40 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 | [Lifecycle Hook Contract](Lifecycle%20Hook%20Contract.md) | Registration entry shape reused by `hooks` |
 | [JSON Workflow Schema](JSON%20Workflow%20Schema.md) | Sibling standard; plugin workflow handlers are referenced from JWSS `guards`/`actions` |
 | [Database Schema §13](../design/02.%20Database%20Schema.md) | `plugin_versions.manifest_json`, `plugin_hooks`, `plugin_events`, `plugin_permissions`, `plugin_settings` |
+| [Document Type Definition Schema §2](Document%20Type%20Definition%20Schema.md) | Its Kelir note gives the type code grammar `definitions.documentTypes` keys follow; its own `documentTypeKey` is lower-case |
+| [ADR-0055](../architectures/adr/0055.%20A%20Plugin%20Package%20May%20Be%20Configuration-Only,%20Listing%20Its%20Definitions%20by%20Kind%20and%20Key.md) | Why 1.1.0 lists definitions by kind and key, and why the checksum covers the manifest |
+| Kelir Studio's [Application Repository Format](https://github.com/sujanto-gaws/kelir-studio/blob/main/docs/schema/Application%20Repository%20Format.md) | The studio's working copy of a configuration-only package, and what its definition files hold |
 
 ---
 
-# PMS v1.0.0 Meta-Schema
+# PMS v1.1.0 Meta-Schema
+
+A reader validates a `1.0.x` manifest against the 1.0.0 meta-schema (S1): this block with `$id` `pms-meta-v1.0.0.json`, without `definitions`, `externals`, `if`, `else` and `$defs.portableKey`, and with `entrypoints` and `checksum` in `required`.
 
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://kelir.dev/schemas/pms-meta-v1.0.0.json",
+  "$id": "https://kelir.dev/schemas/pms-meta-v1.1.0.json",
   "title": "PMS Plugin Manifest",
   "type": "object",
   "required": ["manifestVersion", "pluginId", "name", "version", "publisher",
-               "category", "kelirVersion", "entrypoints", "checksum"],
+               "category", "kelirVersion"],
   "additionalProperties": false,
+  "if": {
+    "required": ["definitions"],
+    "properties": {
+      "definitions": {
+        "anyOf": [
+          { "required": ["forms"], "properties": { "forms": { "minItems": 1 } } },
+          { "required": ["workflows"], "properties": { "workflows": { "minItems": 1 } } },
+          { "required": ["documentTypes"], "properties": { "documentTypes": { "minItems": 1 } } },
+          { "required": ["lists"], "properties": { "lists": { "minItems": 1 } } },
+          { "required": ["menus"], "properties": { "menus": { "minItems": 1 } } }
+        ]
+      }
+    }
+  },
+  "else": { "required": ["entrypoints"] },
   "properties": {
     "manifestVersion": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
     "pluginId": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 60 },
@@ -289,6 +441,36 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
       "properties": {
         "backend": { "type": "string", "minLength": 1 },
         "frontend": { "type": "string", "minLength": 1 }
+      }
+    },
+    "definitions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forms": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/portableKey" } },
+        "workflows": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 64 }
+        },
+        "documentTypes": {
+          "type": "array", "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 60 }
+        },
+        "lists": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/portableKey" } },
+        "menus": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/portableKey" } }
+      }
+    },
+    "externals": {
+      "type": "array", "default": [],
+      "items": {
+        "type": "object",
+        "required": ["kind", "key"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["form", "workflow", "documentType", "list", "menu"] },
+          "key": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "pluginId": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "maxLength": 60 }
+        }
       }
     },
     "permissions": {
@@ -359,6 +541,7 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
     "semver": { "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" },
     "semverRange": { "type": "string", "minLength": 1 },
+    "portableKey": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$", "maxLength": 64 },
     "settingDeclaration": {
       "type": "object",
       "required": ["type"],
@@ -391,4 +574,4 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 }
 ```
 
-The meta-schema will be extracted to `docs/schema/pms-meta-v1.0.0.json` when the install validator is implemented; until then, this block is the normative artifact. Checksum verification (S5), catalogue membership (S7), self-reference of handlers (S8), dependency resolution (S9), and default-type agreement (S10) require package and registry state and MUST be enforced by the install validator in code.
+The meta-schema will be extracted to ~~`docs/schema/pms-meta-v1.0.0.json`~~ `docs/schema/pms-meta-v1.1.0.json` when the install validator is implemented; until then, this block is the normative artifact. Checksum and signature verification (S5), catalogue membership (S7), self-reference of handlers (S8), dependency resolution (S9), default-type agreement (S10), definition files and reserved folders (S13), externals that are unique and not the package's own (S14), external resolution (S15), and a built package's checksum (S16) require package and registry state, or compare entries the meta-schema cannot, and MUST be enforced by the install validator in code.
