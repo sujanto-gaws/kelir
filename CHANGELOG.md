@@ -314,7 +314,7 @@ a major version (release process §1).
   a published form definition revision (K3, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)); FR-API-009, asking whether a form or workflow definition write
   would be accepted without storing it (K5, [#1140](https://github.com/sujanto-gaws/kelir/issues/1140)); and FR-API-010, a published stability policy for `/api/v1` (K6, [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
   NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. ~~Nothing is built yet.~~ FR-RAD-014 has since been built
-  (K3, under *Added*), ~~the other three are not~~ and so have FR-API-009 (K5) and FR-AUTH-009 (K2), under *Added*; ~~the other two are~~ FR-API-010 is not (restated 2026-12-16 and 2026-12-17, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), [#1143](https://github.com/sujanto-gaws/kelir/issues/1143)).
+  (K3, under *Added*), ~~the other three are not~~ and so have FR-API-009 (K5) and FR-AUTH-009 (K2), under *Added*; ~~the other two are~~ ~~FR-API-010 is not~~ and so has FR-API-010 (K6), under *Added* (restated 2026-12-16, 2026-12-17 and 2026-12-20, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
 
 - **The document-type API and DTDS agree on a type's code, category, name
   and priorities** ([#1153](https://github.com/sujanto-gaws/kelir/issues/1153),
