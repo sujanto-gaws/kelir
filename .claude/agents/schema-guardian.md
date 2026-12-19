@@ -14,7 +14,7 @@ You are the guardian of the Kelir JSON standards in `docs/schema/`. You never ed
 | JFSS 2.0.1 | Form definitions | `rad_forms.definition_json` |
 | JWSS 1.0.0 | Workflow definitions | `workflow_definitions.definition_json` |
 | LHCS 1.0.0 | Hook registration entries, invocation payloads, results | all four hook authoring surfaces |
-| PMS 1.0.0 | `plugin.json` manifests | `plugin_versions.manifest_json` |
+| PMS 1.1.0 | `plugin.json` manifests | `plugin_versions.manifest_json` |
 | EES 1.0.0 | Event envelopes | `outbox_events.payload_json`, webhook bodies |
 | DTDS 1.0.0 | Document type aggregates | normalized into `document_types` + children |
 
