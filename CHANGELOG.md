@@ -111,6 +111,23 @@ a major version (release process §1).
 
 ### Added
 
+- **An API stability policy for `/api/v1`**
+  ([#1144](https://github.com/sujanto-gaws/kelir/issues/1144), FR-API-010, **D-162** B).
+  [`docs/standards/07. API Stability Policy.md`](docs/standards/07.%20API%20Stability%20Policy.md)
+  says what any release may add without notice, what is breaking, and what
+  of the error envelope is promised: its shape and its `code` values, never
+  its `message` text. **A deprecated route or field stays at least six
+  months and at least two minor releases after the release announcing it,
+  whichever ends later**, announced under *Deprecated* here and by the
+  OpenAPI `deprecated` flag. A breaking change ships as `/api/v2` beside
+  `/api/v1` in a major release. Form and workflow definitions follow their
+  specification's own version, and a change that would refuse a definition
+  the API accepted waits out the same window. A breaking change that closes
+  a vulnerability may ship without it. **It applies from this release**;
+  nothing before it is judged by it. Release process §3 now cuts a minor
+  release at a named milestone, this one when K1–K7 have merged, and the
+  fixes merged since `1.0.0` ship in it.
+
 - **PMS 1.1.0: a plugin package may be configuration-only**
   ([#1141](https://github.com/sujanto-gaws/kelir/issues/1141), K7,
   [ADR-0055](docs/architectures/adr/0055.%20A%20Plugin%20Package%20May%20Be%20Configuration-Only,%20Listing%20Its%20Definitions%20by%20Kind%20and%20Key.md)).
