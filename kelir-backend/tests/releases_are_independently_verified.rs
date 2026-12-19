@@ -198,14 +198,24 @@
 //!   part, before any `?query` or `#fragment`, ends `.md`. So
 //!   `../Verifications/…`, `..\verifications\…`, a path in a code span with
 //!   no space around it and one ending `/` are not citations, as they were not before
-//!   [#483](https://github.com/sujanto-gaws/kelir/issues/483). Nor are an HTML
-//!   `href="…"`, an angle-bracket destination `(<…>)`, or any citation on a
-//!   line ending CRLF, where the `\r` stays on the path. **For rules 1, 2 and
-//!   7 below [`FIRST_PASS_ROW_RELEASE`] that can only cost a release**: a
-//!   citation not read cannot be rule 2's new record or rule 7's high one, and
+//!   [#483](https://github.com/sujanto-gaws/kelir/issues/483). **Since
+//!   [#623](https://github.com/sujanto-gaws/kelir/issues/623) three more
+//!   spellings are citations**: what stands between `<` and `>` on one line,
+//!   which is an angle-bracket destination `(<…>)` and lets the path hold
+//!   spaces; the value of an `href`; and a citation ending a CRLF line, read
+//!   without its `\r`. **For rules 1, 2 and
+//!   7 below [`FIRST_PASS_ROW_RELEASE`] a citation not read can only cost a
+//!   release**: it cannot be rule 2's new record or rule 7's high one, and
 //!   a release left citing nothing is refused by rule 1. **Rule 14 reads it
-//!   too, and there a citation not read is a reader not checked**:
-//!   [#623](https://github.com/sujanto-gaws/kelir/issues/623) holds that.
+//!   too, and there a citation not read is a reader not checked.** What is
+//!   still not read there: the four spellings this bullet opens with; a
+//!   destination or an `href` holding a character reference where the scan
+//!   looks for `verifications/` or `.md`, such as `&#46;md` or `..&#47;`,
+//!   **which a renderer decodes and links**; a path with the folder's name
+//!   percent-encoded; and an angle-bracket path cut by a line end or holding
+//!   `\>`. A renderer links none of those first four, and no record `main`
+//!   holds has any of these. See
+//!   *Rule 14, a citation the scan could not parse* below.
 //! - **Link a record in its *Independent pass* row in a form the row reader
 //!   does not read** ([#568](https://github.com/sujanto-gaws/kelir/issues/568)).
 //!   From [`FIRST_PASS_ROW_RELEASE`] on, rules 1, 2 and 7 read
@@ -1052,12 +1062,42 @@
 //! 2 and 7 at `HEAD`: reading the whole body there had survived every test.
 //! Two are equivalent. Reading an angle-bracket destination differs only for
 //! `(<…verifications/NN….md#f>)`, which GitHub does link, so it would read a
-//! link the stated limit leaves to
-//! [#623](https://github.com/sujanto-gaws/kelir/issues/623). Leaving a
+//! link the stated limit ~~leaves to~~ left to
+//! [#623](https://github.com/sujanto-gaws/kelir/issues/623), which read it for
+//! rule 14 and not for the row (restated 2026-12-19). Leaving a
 //! destination's parentheses unbalanced differs only for a name holding `(`
 //! before `.md`, which no verification record has, and rule 6, reading every
 //! citation, refuses such a citation either way. Seven more undo the fixes one
 //! at a time, and each is red.
+//!
+//! # Rule 14, a citation the scan could not parse, 2026-12-19 (#623)
+//!
+//! [Record 20](../../projects/verifications/20.%20Sprint%2021%20Independent%20Pass.md)'s
+//! finding 6, from attacking #596 as a control. **Rule 14 checks the readers
+//! of the records [`citations`] reads, and it read two spellings as
+//! nothing**: `[x](<../verifications/NN. Name.md>)`, where the scan stopped at
+//! the first space, and `<a href="…">`, where a quote followed `.md`. GitHub
+//! links both. A record cited that way beside one cited the house way kept
+//! every rule green, whoever its reader was: probe P5 cited a record whose
+//! reader had twelve construction commits in the range, and rule 14 passed.
+//!
+//! **[`citations`] reads both now**, through [`angle_bracketed`] and
+//! [`href_values`], and reads a citation ending a CRLF line without its `\r`.
+//! Rules 6 and 13 read the same set, so a record cited in these forms must
+//! exist and its reader is checked. **The row reader is not changed**:
+//! [`pass_row_citations`], rules 1, 2 and 7's from [`FIRST_PASS_ROW_RELEASE`]
+//! on, still reads neither form, and its stated limit above stands.
+//!
+//! **Seen red.** With the two new readers' results dropped and `\r` taken
+//! out of the bounds, *a citation in angle brackets or an href is read*,
+//! *rule 6 resolves a citation in angle brackets or an href* and *rule 14
+//! reads a record cited in angle brackets or an href* fail, and the other 74
+//! tests pass.
+//!
+//! **No record changes verdict.** The old scan and the new one were run over
+//! the 10 release records at `HEAD` and over all 64 files in
+//! `projects/releases/` at the 10 tags, `v0.1.0` to `v1.0.0`, and read the
+//! same citations from every one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1465,8 +1505,10 @@ fn release_records() -> Vec<((u32, u32, u32), String, String)> {
 /// not keep can only cost a release**: it is not a citation, so it cannot be
 /// the new one rule 2 wants or the high one rule 7 wants, and a release left
 /// citing nothing is refused by rule 1. **Rules 6, 13 and 14 read this too**,
-/// and there a token not kept is a link not resolved and a reader not checked
-/// ([#623](https://github.com/sujanto-gaws/kelir/issues/623)).
+/// and there a token not kept is a link not resolved and a reader not checked.
+/// So [#623](https://github.com/sujanto-gaws/kelir/issues/623) added the two
+/// spellings a renderer links and the scan dropped, an angle-bracket
+/// destination and an `href`, and a citation ending a CRLF line.
 ///
 /// # Why this still does not check that the file exists
 ///
@@ -1480,11 +1522,13 @@ fn release_records() -> Vec<((u32, u32, u32), String, String)> {
 /// that names the record and the path it could not find.
 fn citations(body: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
-    let bounds = ['(', ')', ' ', '\t', '\n'];
+    // `\r` bounds a token as `\n` does, so a citation ending a CRLF line is
+    // read without the `\r` (#623).
+    let bounds = ['(', ')', ' ', '\t', '\n', '\r'];
     // A reference definition may put its destination straight after the
     // colon, `[r]:../verifications/…`, and a colon is never part of a relative
     // path; a URL's `https:` then leaves `//…`, which is still refused.
-    let start_bounds = ['(', ')', ' ', '\t', '\n', ':'];
+    let start_bounds = ['(', ')', ' ', '\t', '\n', '\r', ':'];
 
     for (at, _) in body.match_indices("verifications/") {
         let start = body[..at].rfind(start_bounds).map_or(0, |bound| bound + 1);
@@ -1493,6 +1537,111 @@ fn citations(body: &str) -> BTreeSet<String> {
 
         if path_part(cited).ends_with(".md") {
             found.insert(cited.to_owned());
+        }
+    }
+
+    // The two spellings a renderer links and the scan above drops, because a
+    // space or a quote stands where it looks for a bound (#623).
+    for cited in angle_bracketed(body).into_iter().chain(href_values(body)) {
+        if cited.contains("verifications/") && path_part(cited).ends_with(".md") {
+            found.insert(cited.to_owned());
+        }
+    }
+
+    found
+}
+
+/// What stands between each `<` and the `>` that closes it on its line, less
+/// the space around it ([#623](https://github.com/sujanto-gaws/kelir/issues/623)).
+///
+/// **For a destination in angle brackets**, `[x](<../verifications/20. A
+/// Probe Pass.md>)`, which CommonMark has so that a path may hold spaces, and
+/// which [`citations`]'s scan cuts at the first of them. **Read wherever it
+/// stands, not only after `](`**: in a reference definition, `[r]: <…>`, in a
+/// code span or in prose. That reads more than a renderer links, and
+/// [`citations`] reads more on purpose.
+///
+/// A `<` before the closing `>` starts the span again, a line end ends it, and
+/// a `\>` is not read as an escape: the path is cut there, no longer ends
+/// `.md`, and is no citation. **A span holding an `href` attribute is a tag
+/// and is left to [`href_values`].** Any other tag is read as a path, so
+/// `<img src="../verifications/20.md#top">` is a citation that resolves
+/// nowhere, and rule 6 refuses it: a red, and not a reader unread.
+fn angle_bracketed(body: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut open = None;
+
+    for (at, byte) in body.bytes().enumerate() {
+        match byte {
+            b'<' => open = Some(at + 1),
+            b'>' => {
+                if let Some(span) = open.take().map(|start| body[start..at].trim()) {
+                    // A tag carrying an `href` is [`href_values`]'s: read
+                    // here, `a href="…md#f"` would be a path ending `.md`.
+                    if href_values(span).is_empty() {
+                        found.push(span);
+                    }
+                }
+            }
+            b'\n' | b'\r' => open = None,
+            _ => {}
+        }
+    }
+
+    found
+}
+
+/// The value of each `href` attribute, in any letter case: between its quotes,
+/// double or single, or to the next space or `>` when it has none, less the
+/// space around it ([#623](https://github.com/sujanto-gaws/kelir/issues/623)).
+///
+/// **For `<a href="../verifications/…">`**, which a renderer links as it
+/// links `[x](…)`, and which [`citations`]'s scan drops for the quote after
+/// `.md`. **Any `href`, whatever tag it is on and wherever it stands**, a code
+/// span and prose included, for the reason [`angle_bracketed`] gives. A quoted
+/// value may run over a line end, as HTML lets it.
+///
+/// **A character reference is not decoded**, here or in a Markdown
+/// destination: `&#46;md` is not `.md` and `..&#47;verifications` holds no
+/// `verifications/` the scan finds, so `href="…Pass&#46;md"` is still a
+/// citation this does not read, though a renderer links it.
+fn href_values(body: &str) -> Vec<&str> {
+    let lower = body.to_ascii_lowercase();
+    let bytes = body.as_bytes();
+    let mut found = Vec::new();
+
+    for (at, _) in lower.match_indices("href") {
+        let mut next = at + "href".len();
+        let skip_space = |next: &mut usize| {
+            while bytes.get(*next).is_some_and(u8::is_ascii_whitespace) {
+                *next += 1;
+            }
+        };
+
+        skip_space(&mut next);
+        if bytes.get(next) != Some(&b'=') {
+            continue;
+        }
+        next += 1;
+        skip_space(&mut next);
+
+        let value = match bytes.get(next) {
+            Some(quote @ (b'"' | b'\'')) => {
+                let rest = &body[next + 1..];
+                rest.find(char::from(*quote)).map(|end| &rest[..end])
+            }
+            Some(_) => {
+                let rest = &body[next..];
+                let end = rest
+                    .find(|ends: char| ends.is_ascii_whitespace() || ends == '>')
+                    .unwrap_or(rest.len());
+                Some(&rest[..end])
+            }
+            None => None,
+        };
+
+        if let Some(value) = value {
+            found.push(value.trim());
         }
     }
 
@@ -2152,8 +2301,9 @@ fn without_code_or_html(text: &str) -> Vec<char> {
 /// comment `<!-- … -->`, or an opening or closing tag, `<span title="…">` or
 /// `</span>`, its quoted attribute values read through. `None` when what
 /// follows the `<` is neither, and the `<` is text. **An `<a href="…">` is
-/// a tag like any other**, so its destination is not read
-/// ([#623](https://github.com/sujanto-gaws/kelir/issues/623) names it).
+/// a tag like any other**, so its destination is not read here.
+/// [#623](https://github.com/sujanto-gaws/kelir/issues/623) reads it in
+/// [`citations`], for rules 6, 13 and 14, and left this reader as it was.
 fn raw_html_end(chars: &[char], open: usize) -> Option<usize> {
     let rest = &chars[open..];
     if rest.starts_with(&['<', '!', '-', '-']) {
@@ -2188,7 +2338,8 @@ fn raw_html_end(chars: &[char], open: usize) -> Option<usize> {
 /// The destination ends at whitespace or at the `)` that balances the `(`,
 /// and **the title after it is skipped, never read**: `[x](15 "see 19")` links
 /// to record 15. **A destination in angle brackets, `(<…>)`, is not read**
-/// ([#623](https://github.com/sujanto-gaws/kelir/issues/623) names it).
+/// here. [#623](https://github.com/sujanto-gaws/kelir/issues/623) reads it in
+/// [`citations`], for rules 6, 13 and 14, and left this reader as it was.
 fn inline_destination(chars: &[char], open: usize) -> Option<(String, usize)> {
     let past_spaces = |mut at: usize| {
         while chars.get(at).is_some_and(|c| matches!(c, ' ' | '\t')) {
@@ -6193,7 +6344,7 @@ fn the_independent_pass_row_is_read_from_the_pre_flight_section() {
             format!("[record 16](<{r16}>)"),
             String::new(),
             vec![],
-            "an angle-bracket destination, #623's, is not read",
+            "an angle-bracket destination is not read by the row reader",
         ),
         (
             "[r16][]".to_owned(),
@@ -6699,6 +6850,186 @@ fn rule_14_reads_a_citation_outside_the_independent_pass_row() {
         "rule 14 read only the row, and the walk found:\n  {}",
         refused.join("\n  ")
     );
+}
+
+// ---------------------------------------------------------------------------
+// A citation the scan could not parse (#623)
+// ---------------------------------------------------------------------------
+
+/// The synthetic record 20 with the spaces its name has on disk: a path only
+/// angle brackets or a quoted `href` can carry.
+const PROBE_20_SPACED: &str = "../verifications/20. A Probe Pass.md";
+
+/// #623. **A destination in angle brackets, an `href` and a citation ending a
+/// CRLF line are citations**, each read as the path a renderer follows, and
+/// each naming the record its plain spelling names.
+#[test]
+fn a_citation_in_angle_brackets_or_an_href_is_read() {
+    for (body, cited) in [
+        (format!("[Record 20](<{PROBE_20_SPACED}>)"), PROBE_20_SPACED),
+        (format!("[Record 20](<{PROBE_20_CITED}>)"), PROBE_20_CITED),
+        (
+            format!("[Record 20]( <{PROBE_20_SPACED}> \"a title\")"),
+            PROBE_20_SPACED,
+        ),
+        (format!("[r]: <{PROBE_20_SPACED}>"), PROBE_20_SPACED),
+        (format!("`<{PROBE_20_SPACED}>`"), PROBE_20_SPACED),
+        (
+            format!("<a href=\"{PROBE_20_CITED}\">Record 20</a>"),
+            PROBE_20_CITED,
+        ),
+        (
+            format!("<a href=\"{PROBE_20_SPACED}\">Record 20</a>"),
+            PROBE_20_SPACED,
+        ),
+        (
+            format!("<a href='{PROBE_20_SPACED}'>Record 20</a>"),
+            PROBE_20_SPACED,
+        ),
+        (
+            format!("<a href={PROBE_20_CITED}>Record 20</a>"),
+            PROBE_20_CITED,
+        ),
+        (
+            format!("<A CLASS=\"x\" HREF = \" {PROBE_20_SPACED} \" >Record 20</A>"),
+            PROBE_20_SPACED,
+        ),
+        (
+            format!("<a\n  href=\"{PROBE_20_SPACED}\"\n>Record 20</a>"),
+            PROBE_20_SPACED,
+        ),
+        (
+            format!("Read beside it: {PROBE_20_CITED}\r\nAnd more."),
+            PROBE_20_CITED,
+        ),
+        (format!("[r]:{PROBE_20_CITED}\r\n"), PROBE_20_CITED),
+        (
+            format!("A line ending in a lone CR\r{PROBE_20_CITED}"),
+            PROBE_20_CITED,
+        ),
+    ] {
+        assert_eq!(
+            citations(&body),
+            BTreeSet::from([cited.to_owned()]),
+            "read from:\n{body}"
+        );
+        assert_eq!(
+            normalised_citation(cited),
+            Ok(PROBE_20.to_owned()),
+            "{cited}"
+        );
+    }
+
+    for (body, cited) in [
+        (
+            format!("[Record 20](<{PROBE_20_SPACED}#7-findings>)"),
+            format!("{PROBE_20_SPACED}#7-findings"),
+        ),
+        (
+            format!("<a href=\"{PROBE_20_SPACED}?plain=1#top\">Record 20</a>"),
+            format!("{PROBE_20_SPACED}?plain=1#top"),
+        ),
+    ] {
+        assert_eq!(
+            citations(&body),
+            BTreeSet::from([cited.clone()]),
+            "a query or a fragment is kept, and the tag around an `href` is not read as a \
+             path:\n{body}"
+        );
+        assert_eq!(normalised_citation(&cited), Ok(PROBE_20.to_owned()));
+    }
+
+    for body in [
+        "[the folder](<../verifications/>)",
+        "<a href=\"../verifications/\">the folder</a>",
+        "<../verifications/20. A Probe\nPass.md>",
+        "<../verifications/20. A Probe Pass.md",
+        "href: ../verifications/20. A Probe Pass.md",
+        "<a href=\"../verifications/20. A Probe Pass&#46;md\">Record 20</a>",
+    ] {
+        assert_eq!(
+            citations(body),
+            BTreeSet::new(),
+            "not a citation, as it was not before #623:\n{body}"
+        );
+    }
+}
+
+/// #623. **Rule 6 judges a citation in the new forms as it judges any**: the
+/// path must name a record in the folder, whatever carried it.
+#[test]
+fn rule_6_resolves_a_citation_in_angle_brackets_or_an_href() {
+    let on_disk = listed(&[PROBE_20]);
+
+    for body in [
+        format!("[Record 20](<{PROBE_20_SPACED}>)"),
+        format!("<a href=\"{PROBE_20_SPACED}\">Record 20</a>"),
+    ] {
+        for cited in citations(&body) {
+            assert_eq!(unresolved(&cited, &on_disk), None, "{body}");
+        }
+    }
+
+    for body in [
+        "[Record 21](<../verifications/21. No Such Pass.md>)",
+        "<a href=\"../verifications/21. No Such Pass.md\">Record 21</a>",
+        "[Record 20](<../verifications/sub/20. A Probe Pass.md>)",
+        "<img src=\"../verifications/20. A Probe Pass.md#top\">",
+    ] {
+        let cited = citations(body);
+
+        assert_eq!(cited.len(), 1, "{body}");
+        assert!(
+            cited
+                .iter()
+                .all(|cited| unresolved(cited, &on_disk).is_some()),
+            "rule 6 passed a citation that names no record there:\n{body}"
+        );
+    }
+}
+
+/// #623, record 20's probe P5. **Rule 14 reads a record cited in a form the
+/// scan dropped**: the row cites record 19, whose reader built nothing, and
+/// the body links the synthetic record 20, whose reader built the range, in
+/// angle brackets, in an `href`, and at the end of a CRLF line.
+///
+/// The control is each same link with a reader who wrote nothing.
+#[test]
+fn rule_14_reads_a_record_cited_in_angle_brackets_or_an_href() {
+    let no_tag = |_: &str, _: &str| None;
+    let author = format!("**Reader session:** {RANGE_AUTHOR}");
+    let nobody = format!("**Reader session:** {NOBODY_S_SESSION}");
+
+    for link in [
+        format!("[Record 20](<{PROBE_20_SPACED}>)"),
+        format!("[Record 20](<{PROBE_20_CITED}>)"),
+        format!("<a href=\"{PROBE_20_CITED}\">Record 20</a>"),
+        format!("<a href='{PROBE_20_SPACED}'>Record 20</a>"),
+        format!("record 20, at {PROBE_20_CITED}\r"),
+    ] {
+        let draft = vec![(
+            (0, 9, 0),
+            "09. Release v0.9.0.md".to_owned(),
+            format!(
+                "{}\nRead beside it: {link}\n",
+                record_at_its_tag("Draft", &[RECORD_19_CITED])
+            ),
+        )];
+        let refused = judge_readers(&draft, (0, 9, 0), no_tag, &author);
+
+        assert!(
+            refused
+                .iter()
+                .any(|why| why.contains(PROBE_20) && why.contains("wrote 970ee0c")),
+            "rule 14 did not read {link}, and the walk found:\n  {}",
+            refused.join("\n  ")
+        );
+        assert_eq!(
+            judge_readers(&draft, (0, 9, 0), no_tag, &nobody),
+            Vec::<String>::new(),
+            "the control: {link}, with a reader who wrote nothing"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

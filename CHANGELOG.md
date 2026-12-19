@@ -665,6 +665,21 @@ a major version (release process §1).
   code span or a fenced block is. No status report on `main` changes verdict,
   and a release record no longer carries this check by hand.
 
+- **Rule 14 reads a verification record cited in angle brackets or an
+  `href`** ([#623](https://github.com/sujanto-gaws/kelir/issues/623)). Test
+  tooling only. `releases_are_independently_verified.rs` read a citation as a
+  path with no space in it and nothing after `.md` but a bracket or a space,
+  so `[x](<../verifications/NN. Name.md>)` and `<a href="…">`, both of which
+  GitHub links, were no citation, and the
+  reader of a record cited that way was not checked against the release's
+  construction commits. Rules 6, 13 and 14 now read both, and a citation
+  ending a CRLF line, as do rules 1, 2 and 7 for a release below `v0.5.0`.
+  The *Independent pass* row reader, rules 1, 2 and 7's from `v0.5.0` on, is
+  unchanged and still reads neither form. No release record changes
+  verdict, at `main` or at any tag, and a release record no longer carries
+  this check by hand. A link that spells part of its path with a character
+  reference, such as `&#46;md`, is still not read.
+
 - **A store read that ends short no longer scans clean**
   ([#846](https://github.com/sujanto-gaws/kelir/issues/846), FR-ATT-002).
   The scan worker sent `clamd` the final frame for whatever the store had
