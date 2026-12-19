@@ -466,6 +466,18 @@ a major version (release process §1).
   have none. A test runs it as printed. No route, no cancel (**D-141** E,
   ADR-0042), no migration and no API change.
 
+- **A claim racing a user or department delete is documented and its answer
+  pinned** ([#909](https://github.com/sujanto-gaws/kelir/issues/909),
+  FR-WF-004, **D-152** B). Documentation and a test only. The claim's
+  instance lock does not order it against a user or department delete, a
+  creator moved out of their department, or a requested department set by SQL,
+  so the two committing together can leave a claimed task nobody can decide.
+  Installation guide §9 now says how it arises, that #893's finder lists the person kind and the Roles page the
+  department kind, and that the repair is the data. A role delete cannot race
+  this way, since **D-89** refuses it. A test pins that another holder's claim
+  of such a task answers 422 `ASSIGNMENT_UNRESOLVED`, not 409. The race stays
+  accepted, and its lock comes after `v1.0.0`. No behaviour changes.
+
 - **Two backends starting together no longer fail one start at the serving
   role's revoke** ([#1085](https://github.com/sujanto-gaws/kelir/issues/1085)).
   Both revoked on one table's access list at once, and the loser failed with
