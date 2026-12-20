@@ -41,6 +41,7 @@
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::HeaderMap;
+use chrono::{DateTime, Utc};
 
 use crate::error::AppError;
 use crate::middleware::client_address::ClientAddress;
@@ -74,8 +75,10 @@ pub struct Authenticated {
     /// has the address, which is what turned 53 audit call sites passing `None`
     /// into a one-line change each.
     address: Option<String>,
-    /// Whether the credential was an API token.
-    service_account: bool,
+    /// When the API token that made this request expires, as stored; `None`
+    /// when the credential was an access token. Its presence is what says the
+    /// caller is a service account.
+    api_token_expires_at: Option<DateTime<Utc>>,
 }
 
 impl Authenticated {
@@ -110,12 +113,19 @@ impl Authenticated {
         &self.claims.username
     }
 
+    /// When the API token that made this request expires; `None` for a person,
+    /// whose access token is not one
+    /// ([#1182](https://github.com/sujanto-gaws/kelir/issues/1182)).
+    pub fn api_token_expires_at(&self) -> Option<DateTime<Utc>> {
+        self.api_token_expires_at
+    }
+
     /// Refuses a service account, with a 403, on a route only a person can use:
     /// one that checks a password, or that hands over the caller's own
     /// approvals. Not a 401: its token is good, and a pipeline told otherwise
     /// would replace it.
     pub fn require_person(&self) -> Result<(), AppError> {
-        if !self.service_account {
+        if self.api_token_expires_at.is_none() {
             return Ok(());
         }
 
@@ -179,12 +189,12 @@ impl FromRequestParts<AppState> for Authenticated {
 
         if token.starts_with(API_TOKEN_PREFIX) {
             let secret = token.to_owned();
-            let (claims, address) = verify_api_token(parts, state, &secret).await?;
+            let (claims, expires_at, address) = verify_api_token(parts, state, &secret).await?;
 
             return Ok(Self {
                 claims,
                 address: Some(address),
-                service_account: true,
+                api_token_expires_at: Some(expires_at),
             });
         }
 
@@ -222,7 +232,7 @@ impl FromRequestParts<AppState> for Authenticated {
         Ok(Self {
             claims,
             address,
-            service_account: false,
+            api_token_expires_at: None,
         })
     }
 }
@@ -239,7 +249,7 @@ async fn verify_api_token(
     parts: &mut Parts,
     state: &AppState,
     secret: &str,
-) -> Result<(AccessClaims, String), AppError> {
+) -> Result<(AccessClaims, DateTime<Utc>, String), AppError> {
     let client = ClientAddress::from_request_parts(parts, state).await?;
     let key = client.rate_limit_key();
 
@@ -255,7 +265,7 @@ async fn verify_api_token(
     }
 
     let address = client.to_string();
-    let claims = service_account_service::authenticate(state, secret, &address)
+    let (claims, expires_at) = service_account_service::authenticate(state, secret, &address)
         .await
         .inspect_err(|error| {
             if matches!(error, AppError::Unauthorized) {
@@ -263,7 +273,7 @@ async fn verify_api_token(
             }
         })?;
 
-    Ok((claims, address))
+    Ok((claims, expires_at, address))
 }
 
 /// Whether the request presents an API token, read as the extractor reads it.
@@ -317,7 +327,7 @@ mod tests {
     fn grants_a_held_permission() {
         let caller = Authenticated {
             address: None,
-            service_account: false,
+            api_token_expires_at: None,
             claims: claims_with(&["identity:user:read", "identity:user:update"]),
         };
 
@@ -328,7 +338,7 @@ mod tests {
     fn refuses_a_permission_that_is_not_held() {
         let caller = Authenticated {
             address: None,
-            service_account: false,
+            api_token_expires_at: None,
             claims: claims_with(&["identity:user:read"]),
         };
 
@@ -342,7 +352,7 @@ mod tests {
         // `identity:user:read` would imply `identity:user:read-secrets`.
         let caller = Authenticated {
             address: None,
-            service_account: false,
+            api_token_expires_at: None,
             claims: claims_with(&["identity:user"]),
         };
 
@@ -350,7 +360,7 @@ mod tests {
 
         let broader = Authenticated {
             address: None,
-            service_account: false,
+            api_token_expires_at: None,
             claims: claims_with(&["identity:user:read"]),
         };
         assert!(broader.require("identity:user").is_err());
@@ -388,7 +398,7 @@ mod tests {
         let caller = Authenticated {
             claims,
             address: None,
-            service_account: false,
+            api_token_expires_at: None,
         };
 
         assert_eq!(caller.user_id(), user_id);

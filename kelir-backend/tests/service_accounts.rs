@@ -461,6 +461,38 @@ async fn an_issuer_who_has_lost_the_right_cannot_issue_on_an_access_token_that_s
 // What a token may do
 // ---------------------------------------------------------------------------
 
+/// A pipeline learns when its token expires from `/auth/me`, which is all it
+/// can ask: the token's record is under `identity:service-account:read`
+/// ([#1182](https://github.com/sujanto-gaws/kelir/issues/1182)).
+#[tokio::test]
+async fn auth_me_tells_an_api_token_when_it_expires_and_a_person_nothing() {
+    let app = TestApp::spawn().await;
+    let admin = app.administrator_token().await;
+    let held = role(&app, "SA-EXPIRY", &[READ_ROLES]).await;
+    let id = account(&app, &admin, "ci.expiry", &[held]).await;
+    let body = json!({ "name": "n", "permissionCodes": [READ_ROLES], "expiresInDays": 7 });
+    let issued = must(&app, &admin, POST, &tokens_of(id), body, CREATED).await;
+    let secret = issued["secret"].as_str().expect("a secret");
+
+    let me = must(&app, secret, GET, "/api/v1/auth/me", Value::Null, OK).await;
+    assert!(me["tokenExpiresAt"].is_string(), "{me}");
+    assert_eq!(
+        me["tokenExpiresAt"], issued["expiresAt"],
+        "`/auth/me` and the token's own record name different times"
+    );
+    assert_eq!(
+        status(&app, &tokens_of(id), secret).await,
+        403,
+        "the token read its own record, so it did not need `/auth/me` to"
+    );
+
+    // A person's access token expires too, and that is not this.
+    let person = must(&app, &admin, GET, "/api/v1/auth/me", Value::Null, OK).await;
+    let members = person.as_object().expect("an object");
+    assert!(members.contains_key("tokenExpiresAt"), "{person}");
+    assert!(person["tokenExpiresAt"].is_null(), "{person}");
+}
+
 #[tokio::test]
 async fn a_token_does_what_its_scope_and_its_accounts_roles_both_grant_at_the_request() {
     let app = TestApp::spawn().await;

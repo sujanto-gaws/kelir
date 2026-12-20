@@ -2,6 +2,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -73,6 +74,10 @@ pub struct CurrentUser {
     pub email: String,
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
+    /// When the API token that made this request expires, as its own record
+    /// says. `null` for a signed-in person: an access token's expiry is not
+    /// this, and the account itself does not expire.
+    pub token_expires_at: Option<DateTime<Utc>>,
 }
 
 /// The auth routes, with the rate limit applied where it belongs.
@@ -221,7 +226,7 @@ async fn sign_out(
     path = "/api/v1/auth/me",
     tag = "auth",
     responses(
-        (status = 200, description = "The caller: a user, or the service account whose API token was sent, with the permissions that token has at this request", body = CurrentUser),
+        (status = 200, description = "The caller: a user, or the service account whose API token was sent, with the permissions that token has at this request and, for an API token, when it expires", body = CurrentUser),
         (status = 401, description = "Not signed in")
     ),
     security(("bearer" = []))
@@ -245,6 +250,7 @@ async fn me(
         // were read for this request.
         roles: caller.claims.roles.clone(),
         permissions: caller.claims.permissions.clone(),
+        token_expires_at: caller.api_token_expires_at(),
     })))
 }
 
