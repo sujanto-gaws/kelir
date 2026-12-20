@@ -2,7 +2,7 @@
 **Version:** 1.1.0
 **Status:** Draft Standard
 **Target Stack:** Rust (Plugin Loader / Registry), Plugin Authors
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-20
 
 ---
 
@@ -87,25 +87,48 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 
 - Two spaces separate the digest from the path, whose separators are `/` (R-31). Lines sort by path in byte order, not by a locale's collation (R-31), and `plugin.json`'s line sorts with the others rather than being appended. The checksum is `sha256:` followed by the lowercase hex SHA-256 of the listing's UTF-8 bytes.
 - **`plugin.json`'s line hashes the manifest, not its bytes**: its digest is the lowercase hex SHA-256 of the UTF-8 bytes that the JSON Canonicalization Scheme ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)) yields for the stored manifest with exactly the two top-level members `checksum` and `signature` removed. Nothing else is removed, so a nested member of either name stays, and nothing is added: no default is filled in. Whitespace and key order in the stored file do not change it, and every other property, `permissions`, `hooks` and `kelirVersion` among them, is covered.
-- The format is `sha256sum`'s (R-31), so standard tools check every line but the manifest's. R-31 says no more about which files a package holds or how a path is written; the open points below list what that leaves.
+- The format is `sha256sum`'s (R-31), so standard tools check every line but the manifest's. R-31 says no more about which files a package holds or how a path is written; the rulings and the open points below say what that leaves.
 
 **The signature** is KARF R-32's: a [minisign](https://jedisct1.github.io/minisign/) Ed25519 signature over the UTF-8 bytes of the whole `checksum` string, its `sha256:` prefix included, stored as the base64 of the minisign signature file. Its trusted comment is `pluginId=<pluginId> version=<version>` (R-32). A verifier MUST check, beside the signature, that the trusted comment names this manifest's `pluginId` and `version`. Which public keys an installation trusts is outside this specification.
 
-S5 applies both methods at install.
+S5 applies both methods at install. **A refusal this section states is an ERROR under S5**, and the rule on a configuration-only package's entries is also S13's (added 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)).
 
-**Open points of 1.1.0.** Neither ADR-0055 nor KARF R-31 and R-32 settle these. They are for the product owner and the studio, and **no package is signed for real until the checksum and signature points are closed**; ADR-0055 §2 and §4 already have the studio change R-31 first.
+**Points closed on 2026-12-20** (R-1, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). The product owner ruled on seven of 1.1.0's open points, and on the trusted comment's exact form, each on Kelir Studio's proposed answer ([KARF](https://github.com/sujanto-gaws/kelir-studio/blob/main/docs/schema/Application%20Repository%20Format.md) §7.1): two corrected, one with an addition, and the rest as proposed, each marked below. **The version stays 1.1.0**: no property is added, removed or re-typed, and the meta-schema is unchanged.
 
-- Which files count as in the package: dotfiles, VCS directories, non-JSON files, symlinks (KARF R-30 limits the studio's own packages to the manifest and definition files).
-- Whether a path is Unicode-normalised before it is listed and sorted.
-- How a path holding a newline or a backslash is listed.
-- Whether a stored manifest with a duplicate key or a byte-order mark is refused before RFC 8785 serialization.
-- Whether minisign signs in its legacy or its prehashed mode.
-- Which base64 alphabet and padding R-32's *base64* means.
-- Whether S14's and S15's key comparison folds case, as S13's does.
+- **The files of a built configuration-only package** are `plugin.json` and the definition files its `definitions` lists, and nothing else. A verifier MUST refuse one that holds any other entry: another file, a symlink, any other entry that is not a regular file, or a directory other than the folder of a kind that `definitions` lists a key under. A working copy is not a built package, and may hold what its author's tools keep there. *This rules for a configuration-only package only; a code plugin's files are still open, below.*
+- **A path is not Unicode-normalised.** It is listed and sorted as its bytes. In a configuration-only package every path is `plugin.json` or a folder, a key in ASCII lower case and `.json` (§3.1), so every path is ASCII and holds no newline and no backslash.
+- **A `plugin.json` with a duplicate member name, or with a byte-order mark, is refused** before RFC 8785 serialization. The duplicate is refused in any object at any depth, as RFC 8785 §3.1's I-JSON input already requires; this is about the package's file, since `plugin_versions.manifest_json` cannot hold either.
+- **minisign signs prehashed, and only prehashed.** The signature algorithm is `ED` (BLAKE2b-512 of the message, then Ed25519). A verifier MUST refuse a signature whose algorithm field is `Ed`, the legacy mode, and any signature or public key that is not Ed25519. A minisign public key's own algorithm field reads `Ed` in both modes, and is not what this refuses. *A correction: the studio also accepted a legacy signature when verifying. No package had been signed for real, so nothing needs the legacy form, and one accepted form keeps two verifiers from disagreeing.*
+- **`signature` holds base64 by [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) §4**: the standard alphabet, with padding, over the bytes of the whole minisign signature file, its comment lines included. **The string holds no whitespace and no line break**, and a verifier refuses one that does. *The last sentence is the product owner's addition.*
+- **The trusted comment is exactly `pluginId=<pluginId> version=<version>`**: the text after `trusted comment: ` up to the line's end, its terminator left out, with one space between the two and nothing before or after. A verifier MUST refuse any other, as well as one naming another `pluginId` or `version`, and reads it only after minisign's global signature, which covers it, has verified.
+- **S14 folds case, and S15 does not.** S14 compares keys in ASCII lower case, as S13 does, so an external may not repeat a listed definition, or another external, under another casing. S15 compares the key exactly. *A correction: the studio folded case in both. Kelir's form, list and menu keys are case-sensitive, so `Invoice` and `invoice` are two forms of one tenant, and an external that passed S15 under another casing would name a definition Kelir does not find.*
+
+**A built configuration-only package may now be signed for real**, by a signer and a verifier that follow this section: the points above close the checksum and signature questions the studio raised for one. ADR-0055 §2's condition is met, KARF R-31 listing the manifest since 2026-12-19; KARF R-32 still accepted a legacy signature on 2026-12-20, and takes the correction above first. ~~**No package is signed for real until the checksum and signature points are closed**~~ **No code plugin's package is signed for real until the two points on its files are closed** (struck and restated 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)).
+
+**Open points of 1.1.0.** ~~Neither ADR-0055 nor KARF R-31 and R-32 settle these. They are for the product owner and the studio, and **no package is signed for real until the checksum and signature points are closed**; ADR-0055 §2 and §4 already have the studio change R-31 first.~~ Neither ADR-0055 nor KARF R-31 and R-32 settle these, and they are for the product owner and the studio (restated 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182); the first list, of eleven, is kept below, struck).
+
+- Which files count as in a **code plugin's** package: dotfiles, VCS directories, files no entrypoint names, symlinks.
+- How a path in a code plugin's package is listed when it holds a newline, a backslash or a non-ASCII character.
 - Whether S5's method and S13 apply to a package whose manifest declares 1.0.
 - Whether a working copy may carry `signature` without `checksum`.
 - Whether a configuration-only manifest may declare `events`, which S6 does not name.
 - Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.
+- Whether a configuration-only manifest may declare `assets`, whose files the ruling above leaves no room for (added 2026-12-20).
+- Whether a manifest number RFC 8785 cannot serialize the same everywhere, one past 2^53 or `-0` in a `settingsSchema` default, is refused (ADR-0055 §4; added 2026-12-20).
+
+*The first list (2026-12-19):*
+
+- ~~Which files count as in the package: dotfiles, VCS directories, non-JSON files, symlinks (KARF R-30 limits the studio's own packages to the manifest and definition files).~~ *(still open for a code plugin, above)*
+- ~~Whether a path is Unicode-normalised before it is listed and sorted.~~
+- ~~How a path holding a newline or a backslash is listed.~~ *(still open for a code plugin, above)*
+- ~~Whether a stored manifest with a duplicate key or a byte-order mark is refused before RFC 8785 serialization.~~
+- ~~Whether minisign signs in its legacy or its prehashed mode.~~
+- ~~Which base64 alphabet and padding R-32's *base64* means.~~
+- ~~Whether S14's and S15's key comparison folds case, as S13's does.~~
+- ~~Whether S5's method and S13 apply to a package whose manifest declares 1.0.~~ *(still open, above)*
+- ~~Whether a working copy may carry `signature` without `checksum`.~~ *(still open, above)*
+- ~~Whether a configuration-only manifest may declare `events`, which S6 does not name.~~ *(still open, above)*
+- ~~Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.~~ *(still open, above)*
 
 ---
 
@@ -156,7 +179,7 @@ Each singular kind maps to one `definitions` kind, which S14 and S15 compare aga
 | `list` | `lists` |
 | `menu` | `menus` |
 
-An external never names a kind and key the same manifest lists in `definitions` (S14).
+An external never names a kind and key the same manifest lists in `definitions` (S14), under ASCII case folding; where it names a definition that exists, it spells the key exactly as that definition does (S15).
 
 ---
 
@@ -261,15 +284,15 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 | **S11** | WARNING | `hooks[].priority` below 500 (outside the plugin band). |
 | **S12** | WARNING | Requested permission not recognized by this platform version (kept for forward compatibility, never grantable). |
 | **S13** | ERROR | Every key in `definitions` has its file by §3.1's rule; the five definition folders hold no other `.json` file; no two keys of a kind are equal in lower case. *(1.1.0)* |
-| **S14** | ERROR | No `externals` entry names a kind and key that `definitions` lists, its kind mapped by §3.2's table, and no two entries name the same kind and key. *(1.1.0)* |
-| **S15** | ERROR | An external with `pluginId` names an entry of `dependencies`, whose installed version lists the key in its `definitions` under the kind §3.2's table maps to; one without exists in the tenant being installed into. *(1.1.0)* |
+| **S14** | ERROR | No `externals` entry names a kind and key that `definitions` lists, its kind mapped by §3.2's table, and no two entries name the same kind and key. Keys are compared in ASCII lower case, as S13's are (§2.1's rulings, 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). *(1.1.0)* |
+| **S15** | ERROR | An external with `pluginId` names an entry of `dependencies`, whose installed version lists the key in its `definitions` under the kind §3.2's table maps to; one without exists in the tenant being installed into. The key is compared exactly, case included (§2.1's rulings, 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). *(1.1.0)* |
 | **S16** | ERROR | The package being installed carries `checksum`. *(1.1.0)* |
 
 ---
 
 ## 9. Examples
 
-*Retitled from* Example *on 2026-12-19 (#1141), when §9.2 was added.* Both examples' `checksum` values are placeholders, not digests of a real package.
+*Retitled from* Example *on 2026-12-19 (#1141), when §9.2 was added.* Both examples' `checksum` values, and §9.1's `signature`, are placeholders, not digests or a signature of a real package (the `signature` clause added 2026-12-20).
 
 ### 9.1 A Code Plugin
 
@@ -392,6 +415,16 @@ purchase-requests/
 | [Document Type Definition Schema §2](Document%20Type%20Definition%20Schema.md) | Its Kelir note gives the type code grammar `definitions.documentTypes` keys follow; its own `documentTypeKey` is lower-case |
 | [ADR-0055](../architectures/adr/0055.%20A%20Plugin%20Package%20May%20Be%20Configuration-Only,%20Listing%20Its%20Definitions%20by%20Kind%20and%20Key.md) | Why 1.1.0 lists definitions by kind and key, and why the checksum covers the manifest |
 | Kelir Studio's [Application Repository Format](https://github.com/sujanto-gaws/kelir-studio/blob/main/docs/schema/Application%20Repository%20Format.md) | The studio's working copy of a configuration-only package, and what its definition files hold |
+
+---
+
+## 11. Revision History
+
+This specification is a **`Draft Standard`** ([naming convention](../standards/02.%20Naming%20Convention.md) §10.1). A change to a manifest's shape moves the version, as 1.1.0 did; a change that adds, removes or re-types no property and leaves the meta-schema as it is is recorded here without moving it, as [JWSS](JSON%20Workflow%20Schema.md) §12 and [DTDS](Document%20Type%20Definition%20Schema.md) §11 record their own. Changes before this table are dated in place (§2, §2.1, §3, S1, S5).
+
+| Revision | Date | Change |
+| :--- | :--- | :--- |
+| **R-1** | 2026-12-20 | **§2.1 closes seven of 1.1.0's open points and fixes the trusted comment's form; S14 folds case and S15 does not** — [#1182](https://github.com/sujanto-gaws/kelir/issues/1182), the product owner's rulings of 2026-12-20 on Kelir Studio's proposed answers (KARF §7.1). **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. A built configuration-only package holds `plugin.json` and its listed definition files and nothing else; a path is not Unicode-normalised; a `plugin.json` with a duplicate member name or a byte-order mark is refused; `signature` is RFC 4648 §4 base64 with no whitespace; the trusted comment is exact. **Two of the studio's answers are corrected**: a legacy minisign signature is refused, and S15 compares a key exactly. **It narrows**: a package or a signature one of these refuses conformed to 1.1.0's text before. Six of the eleven points stay open in whole or in part, two of them a code plugin's files, and two are added (`assets` in a configuration-only manifest, and a number RFC 8785 cannot serialize the same everywhere). **The version stays 1.1.0.** No Kelir code reads PMS, so no Kelir behaviour changes. |
 
 ---
 
@@ -574,4 +607,4 @@ A reader validates a `1.0.x` manifest against the 1.0.0 meta-schema (S1): this b
 }
 ```
 
-The meta-schema will be extracted to ~~`docs/schema/pms-meta-v1.0.0.json`~~ `docs/schema/pms-meta-v1.1.0.json` when the install validator is implemented; until then, this block is the normative artifact. Checksum and signature verification (S5), catalogue membership (S7), self-reference of handlers (S8), dependency resolution (S9), default-type agreement (S10), definition files and reserved folders (S13), externals that are unique and not the package's own (S14), external resolution (S15), and a built package's checksum (S16) require package and registry state, or compare entries the meta-schema cannot, and MUST be enforced by the install validator in code.
+The meta-schema will be extracted to ~~`docs/schema/pms-meta-v1.0.0.json`~~ `docs/schema/pms-meta-v1.1.0.json` when the install validator is implemented; until then, this block is the normative artifact. Checksum and signature verification (S5), catalogue membership (S7), self-reference of handlers (S8), dependency resolution (S9), default-type agreement (S10), definition files, reserved folders and a configuration-only package's entries (S13), externals that are unique and not the package's own (S14), external resolution (S15), and a built package's checksum (S16) require package and registry state, or compare entries the meta-schema cannot, and MUST be enforced by the install validator in code.

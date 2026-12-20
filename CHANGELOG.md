@@ -337,6 +337,19 @@ a major version (release process §1).
   says so in place, and Database Schema §6.2 is restated with it. No shape,
   meta-schema or behaviour changes.
 
+- **PMS 1.1.0 closes seven of its open points** (PMS R-1, §2.1, S14 and S15,
+  [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)), on Kelir Studio's
+  proposed answers, two of them corrected. A built configuration-only package
+  holds the manifest and its listed definition files and nothing else; a path
+  is not Unicode-normalised; a `plugin.json` with a duplicate member name or a
+  byte-order mark is refused; `signature` is RFC 4648 §4 base64 with no
+  whitespace; the trusted comment is exact. The corrections: minisign signs
+  prehashed and a legacy signature is refused, and S14 folds case where S15
+  does not. With these, a built configuration-only package may be signed for
+  real. Eight points are open, two of them a code plugin's files. The version
+  stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
+  nothing Kelir accepts or refuses changes.
+
 ### Fixed
 
 - **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**
