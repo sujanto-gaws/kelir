@@ -363,6 +363,17 @@ a major version (release process §1).
   stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
   nothing Kelir accepts or refuses changes.
 
+- **PMS 1.1.0 closes its last three open points**, all on code plugins (PMS
+  R-3, §2.1, S5 and S6), by the product owner's rulings of 2026-12-21. Every
+  regular file in a code plugin's built package is in the checksum listing,
+  and a package holding a symlink is refused. A path in a built package is
+  segments of ASCII letters, digits, `.`, `_` and `-` joined by `/`, and two
+  paths that differ only in letter case are refused. An `events` entry
+  requires a `backend` entrypoint, in a manifest that declares 1.0.x as well.
+  No point of 1.1.0 is open. The version
+  stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
+  nothing Kelir accepts or refuses changes.
+
 ### Fixed
 
 - **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**
