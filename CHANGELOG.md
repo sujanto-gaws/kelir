@@ -350,6 +350,19 @@ a major version (release process §1).
   stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
   nothing Kelir accepts or refuses changes.
 
+- **PMS 1.1.0 closes six more of its open points** (PMS R-2, §2.1, S5, S6 and
+  S13), by the product owner's rulings of 2026-12-20. A configuration-only
+  manifest declares no `events` entry and no `assets`. A key in `definitions`
+  that names a file Windows reserves (`con`, `nul`, `com1` and the like), or
+  ends in a dot, is refused. A `plugin.json` holding a negative zero, a whole
+  number above 2^53 − 1, or a number whose RFC 8785 serialization does not
+  denote the value written, is refused, and so is a manifest with `signature`
+  and no `checksum`. The checksum and signature methods apply to a package
+  whose manifest declares 1.0.x, and S13 to S16 do not. Architecture 04 is restated to match. Three
+  points stay open, two of them a code plugin's files and paths. The version
+  stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
+  nothing Kelir accepts or refuses changes.
+
 ### Fixed
 
 - **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**

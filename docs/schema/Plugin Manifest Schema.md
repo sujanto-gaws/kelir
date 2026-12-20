@@ -33,7 +33,7 @@ The plugin loader validates the manifest against this specification during disco
 | **Definition** | A form, workflow, document type, list or menu the package ships as a JSON file, named in `definitions` by kind and key (§3.1). |
 | **Configuration-Only Package** | A package whose manifest lists at least one definition key and declares no `entrypoints`. |
 | **External** | A definition the package references and does not own, named in `externals` (§3.2). |
-| **Working Copy** | A package's files as its author edits them, before they are built. Its manifest MAY omit `checksum`. |
+| **Working Copy** | A package's files as its author edits them, before they are built. Its manifest MAY omit `checksum`, unless it carries `signature` (§2.1; added 2026-12-20, R-2). |
 | **Built Package** | The package as handed to an installer. Its manifest MUST carry `checksum` (S16). |
 
 ### 1.3 Conformance
@@ -69,13 +69,13 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 | `permissions` | `array` | No (default `[]`) | Requested permission codes (Section 4). |
 | `extensionPoints` | `array` | No (default `[]`) | Extension point names the plugin registers into (Section 5). |
 | `hooks` | `array` | No (default `[]`) | Lifecycle hook handler declarations (Section 6.1). |
-| `events` | `array` | No (default `[]`) | Platform event subscriptions (Section 6.2). |
+| `events` | `array` | No (default `[]`) | Platform event subscriptions (Section 6.2). Empty or absent in a configuration-only manifest (S6; added 2026-12-20, R-2). |
 | `settingsSchema` | `object` | No (default `{}`) | Map of setting key → Setting Declaration (Section 7). |
 | `dependencies` | `array` | No (default `[]`) | `{ pluginId, version }` pairs; `version` is a semver range. May reference pseudo-plugins. |
 | `migrations` | `array` | No (default `[]`) | Ordered migration identifiers (`NNNN_snake_case`) shipped under `migrations/` in the package. |
-| `assets` | `object` | No | `{ "icon": path, "logo": path }` — package-relative paths. |
-| `checksum` | `string` | ~~Yes~~ Conditional | `sha256:`-prefixed digest of ~~the package content (manifest excluded)~~ the package's files, the manifest included, computed as §2.1. OPTIONAL in a working copy; REQUIRED in a built package (S16) (restated 2026-12-19, #1141). |
-| `signature` | `string` | No | Publisher signature over the checksum, computed as §2.1 (the method added 2026-12-19, #1141). REQUIRED for non-official plugins on installations that enforce signing. |
+| `assets` | `object` | No | `{ "icon": path, "logo": path }` — package-relative paths. Absent in a configuration-only manifest (S6; added 2026-12-20, R-2). |
+| `checksum` | `string` | ~~Yes~~ Conditional | `sha256:`-prefixed digest of ~~the package content (manifest excluded)~~ the package's files, the manifest included, computed as §2.1. OPTIONAL in a working copy that carries no `signature` (§2.1; added 2026-12-20, R-2); REQUIRED in a built package (S16) (restated 2026-12-19, #1141). |
+| `signature` | `string` | No | Publisher signature over the checksum, computed as §2.1 (the method added 2026-12-19, #1141). REQUIRED for non-official plugins on installations that enforce signing. Refused in a manifest that carries no `checksum` (S5, §2.1; added 2026-12-20, R-2). |
 
 ### 2.1 Checksum and Signature
 
@@ -91,7 +91,7 @@ Where this document and the Meta-Schema disagree, **the Meta-Schema is normative
 
 **The signature** is KARF R-32's: a [minisign](https://jedisct1.github.io/minisign/) Ed25519 signature over the UTF-8 bytes of the whole `checksum` string, its `sha256:` prefix included, stored as the base64 of the minisign signature file. Its trusted comment is `pluginId=<pluginId> version=<version>` (R-32). A verifier MUST check, beside the signature, that the trusted comment names this manifest's `pluginId` and `version`. Which public keys an installation trusts is outside this specification.
 
-S5 applies both methods at install. **A refusal this section states is an ERROR under S5**, and the rule on a configuration-only package's entries is also S13's (added 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)).
+S5 applies both methods at install. **A refusal this section states is an ERROR under S5**, and the rule on a configuration-only package's entries is also S13's (added 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)); a ruling of R-2's, below, that names S6 or S13 is an ERROR under the rule it names (added 2026-12-20, R-2).
 
 **Points closed on 2026-12-20** (R-1, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). The product owner ruled on seven of 1.1.0's open points, and on the trusted comment's exact form, each on Kelir Studio's proposed answer ([KARF](https://github.com/sujanto-gaws/kelir-studio/blob/main/docs/schema/Application%20Repository%20Format.md) §7.1): two corrected, one with an addition, and the rest as proposed, each marked below. **The version stays 1.1.0**: no property is added, removed or re-typed, and the meta-schema is unchanged.
 
@@ -103,18 +103,33 @@ S5 applies both methods at install. **A refusal this section states is an ERROR 
 - **The trusted comment is exactly `pluginId=<pluginId> version=<version>`**: the text after `trusted comment: ` up to the line's end, its terminator left out, with one space between the two and nothing before or after. A verifier MUST refuse any other, as well as one naming another `pluginId` or `version`, and reads it only after minisign's global signature, which covers it, has verified.
 - **S14 folds case, and S15 does not.** S14 compares keys in ASCII lower case, as S13 does, so an external may not repeat a listed definition, or another external, under another casing. S15 compares the key exactly. *A correction: the studio folded case in both. Kelir's form, list and menu keys are case-sensitive, so `Invoice` and `invoice` are two forms of one tenant, and an external that passed S15 under another casing would name a definition Kelir does not find.*
 
+**Points closed on 2026-12-20, later** (R-2). The product owner ruled on six more of the open points, the studio having answered three of them for its own packages (KARF §7.1: `events`, `signature` without `checksum`, and the Windows names) and left three unasked (a 1.0 package, `assets`, and numbers). **The version stays 1.1.0** and the meta-schema is unchanged: each ruling is a rule of §8 that the meta-schema does not express, so a manifest the meta-schema accepts may still be refused, as §8 already allows; the ruling on `signature` without `checksum` binds a tool that validates a working copy as well.
+
+- **A configuration-only manifest declares no event subscription.** One whose `events` holds an entry is refused under S6: a subscription names a handler, and a handler is code. `events` absent, or `[]`, stays valid. *As the studio writes it: absent or empty.*
+- **A configuration-only manifest declares no `assets`.** One that carries the member is refused under S6, whatever it holds: the ruling above on a built package's files leaves an icon or a logo nowhere to be. *The studio did not ask this.*
+- **A key on the studio's list of unportable file names is refused in `definitions`** (S13): one that, in ASCII lower case, is `con`, `prn`, `aux`, `nul`, `com1` to `com9` or `lpt1` to `lpt9`, the names Windows reserves, and one that ends in `.`, which only a `forms`, `lists` or `menus` key can. The list is the studio's (KARF §7.1, citing its R-3 and `KS-WSP-004`), which refuses them from the release that ships `kelir package`. A definition so keyed cannot be packaged, though it can be named as an external without `pluginId` (§3.2). *This rules on the whole key only: `con.v2` is not refused by it, though Windows reserves its file's name as well.*
+- **A `plugin.json` holding a number that RFC 8785 cannot serialize the same for every reader is refused** before serialization, as a duplicate member name is, and judged on the file's own text for the number. Three kinds are refused. A negative zero, however it is written (`-0`, `-0.0`, `-0e0`). A whole number of magnitude above 2^53 − 1, however it is written (`9007199254740992`, `1e21`), which a reader that holds integers and one that holds doubles need not read alike. And a number whose RFC 8785 serialization, which is that of the IEEE 754 double nearest to it (a tie going to the even one), does not denote exactly the value the text denotes, or to which no finite double is nearest: so `9007199254740993`, `1.00000000000000000001`, `1e-400` and `1e400` are refused. The two are compared as values, not as text, so `1.0`, `0.1`, `1e-7` and `9007199254740991` are not refused. The rule covers every number in the manifest, a `settingsSchema` default among them (ADR-0055 §4).
+- **A manifest that carries `signature` and no `checksum` is refused**, under S5, and a tool that validates a working copy refuses it there too: the signature is made over the `checksum` string, so there is nothing to check it against. A working copy may still carry neither, or `checksum` alone.
+- **S5's methods apply to a package whose manifest declares 1.0.x; S13 to S16 do not.** This section's checksum and signature methods are the only ones PMS states, 1.0.0 having stated none, so a reader applies them to every package whatever minor its manifest declares. S13, S14, S15 and S16 are 1.1.0's rules and apply to a manifest that declares 1.1.0 or a later 1.x: a 1.0.x package is not refused for a folder 1.0.0 never reserved. *A 1.0 manifest always declares `entrypoints`, so its package is a code plugin's, and no such package can be checked for real until the two points below close.*
+
 **A built configuration-only package may now be signed for real**, by a signer and a verifier that follow this section: the points above close the checksum and signature questions the studio raised for one. ADR-0055 §2's condition is met, KARF R-31 listing the manifest since 2026-12-19; KARF R-32 still accepted a legacy signature on 2026-12-20, and takes the correction above first. ~~**No package is signed for real until the checksum and signature points are closed**~~ **No code plugin's package is signed for real until the two points on its files are closed** (struck and restated 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)).
 
-**Open points of 1.1.0.** ~~Neither ADR-0055 nor KARF R-31 and R-32 settle these. They are for the product owner and the studio, and **no package is signed for real until the checksum and signature points are closed**; ADR-0055 §2 and §4 already have the studio change R-31 first.~~ Neither ADR-0055 nor KARF R-31 and R-32 settle these, and they are for the product owner and the studio (restated 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182); the first list, of eleven, is kept below, struck).
+**Open points of 1.1.0.** ~~Neither ADR-0055 nor KARF R-31 and R-32 settle these. They are for the product owner and the studio, and **no package is signed for real until the checksum and signature points are closed**; ADR-0055 §2 and §4 already have the studio change R-31 first.~~ Neither ADR-0055 nor KARF R-31 and R-32 settle these, and they are for the product owner and the studio (restated 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182); restated again that day, R-2: **three are open**, and the second list, of eight, and the first, of eleven, are kept below, struck).
 
 - Which files count as in a **code plugin's** package: dotfiles, VCS directories, files no entrypoint names, symlinks.
 - How a path in a code plugin's package is listed when it holds a newline, a backslash or a non-ASCII character.
-- Whether S5's method and S13 apply to a package whose manifest declares 1.0.
-- Whether a working copy may carry `signature` without `checksum`.
-- Whether a configuration-only manifest may declare `events`, which S6 does not name.
-- Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.
-- Whether a configuration-only manifest may declare `assets`, whose files the ruling above leaves no room for (added 2026-12-20).
-- Whether a manifest number RFC 8785 cannot serialize the same everywhere, one past 2^53 or `-0` in a `settingsSchema` default, is refused (ADR-0055 §4; added 2026-12-20).
+- Whether a code plugin that declares no `backend` entrypoint may declare `events`, which S6 names only for a configuration-only manifest (added 2026-12-20, R-2).
+
+*The second list (2026-12-20, R-1):*
+
+- ~~Which files count as in a **code plugin's** package: dotfiles, VCS directories, files no entrypoint names, symlinks.~~ *(still open, above)*
+- ~~How a path in a code plugin's package is listed when it holds a newline, a backslash or a non-ASCII character.~~ *(still open, above)*
+- ~~Whether S5's method and S13 apply to a package whose manifest declares 1.0.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a working copy may carry `signature` without `checksum`.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a configuration-only manifest may declare `events`, which S6 does not name.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a configuration-only manifest may declare `assets`, whose files the ruling above leaves no room for (added 2026-12-20).~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a manifest number RFC 8785 cannot serialize the same everywhere, one past 2^53 or `-0` in a `settingsSchema` default, is refused (ADR-0055 §4; added 2026-12-20).~~ *(closed 2026-12-20, R-2)*
 
 *The first list (2026-12-19):*
 
@@ -125,10 +140,10 @@ S5 applies both methods at install. **A refusal this section states is an ERROR 
 - ~~Whether minisign signs in its legacy or its prehashed mode.~~
 - ~~Which base64 alphabet and padding R-32's *base64* means.~~
 - ~~Whether S14's and S15's key comparison folds case, as S13's does.~~
-- ~~Whether S5's method and S13 apply to a package whose manifest declares 1.0.~~ *(still open, above)*
-- ~~Whether a working copy may carry `signature` without `checksum`.~~ *(still open, above)*
-- ~~Whether a configuration-only manifest may declare `events`, which S6 does not name.~~ *(still open, above)*
-- ~~Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.~~ *(still open, above)*
+- ~~Whether S5's method and S13 apply to a package whose manifest declares 1.0.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a working copy may carry `signature` without `checksum`.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a configuration-only manifest may declare `events`, which S6 does not name.~~ *(closed 2026-12-20, R-2)*
+- ~~Whether a key naming a file Windows reserves (`con`, `nul`) or ending in a dot is refused.~~ *(closed 2026-12-20, R-2)*
 
 ---
 
@@ -141,7 +156,7 @@ S5 applies both methods at install. **A refusal this section states is an ERROR 
 | `backend` | `string` | No | v1: compiled-in Rust crate reference (`backend/contract_management`). Phase 3+: package-relative `.wasm` path. |
 | `frontend` | `string` | No | Package-relative JS module path (`frontend/contract-management.js`), loaded as the plugin's frontend bundle. |
 
-~~At least one entrypoint MUST be present.~~ *(Restated in 1.1.0, 2026-12-19, #1141.)* `entrypoints`, when present, holds at least one entrypoint. It is REQUIRED unless some kind in `definitions` holds at least one key, so a manifest with neither is refused, and so is one whose `definitions` is `{}` or holds only empty arrays. A manifest MAY carry both. A manifest declaring `hooks`, backend `register_*` extension points, or `migrations` MUST declare a `backend` entrypoint; one declaring frontend extension points MUST declare a `frontend` entrypoint (S6). **A configuration-only manifest declaring any of these is therefore refused under S6.**
+~~At least one entrypoint MUST be present.~~ *(Restated in 1.1.0, 2026-12-19, #1141.)* `entrypoints`, when present, holds at least one entrypoint. It is REQUIRED unless some kind in `definitions` holds at least one key, so a manifest with neither is refused, and so is one whose `definitions` is `{}` or holds only empty arrays. A manifest MAY carry both. A manifest declaring `hooks`, backend `register_*` extension points, or `migrations` MUST declare a `backend` entrypoint; one declaring frontend extension points MUST declare a `frontend` entrypoint (S6). **A configuration-only manifest declaring any of these is therefore refused under S6.** So is one whose `events` holds an entry, and one that carries `assets` (§2.1's rulings; added 2026-12-20, R-2).
 
 ### 3.1 Definitions
 
@@ -155,9 +170,9 @@ S5 applies both methods at install. **A refusal this section states is an ERROR 
 | `lists` | `lists/` | as `forms` |
 | `menus` | `menus/` | as `forms` |
 
-**A key's file is named by rule**: the kind's folder, then the key in ASCII lower case, then `.json`, relative to the package root, so `documentTypes: ["PURCHASE_REQUEST"]` is `document-types/purchase_request.json`. Two keys of one kind that are equal in lower case name one file and are refused (S13). **The five folders are reserved in every package, code plugins included** (S13). What a definition file holds, and how an installer applies it, are outside this specification.
+**A key's file is named by rule**: the kind's folder, then the key in ASCII lower case, then `.json`, relative to the package root, so `documentTypes: ["PURCHASE_REQUEST"]` is `document-types/purchase_request.json`. Two keys of one kind that are equal in lower case name one file and are refused (S13). ~~**The five folders are reserved in every package, code plugins included**~~ **The five folders are reserved in every package whose manifest declares 1.1.0 or a later 1.x, code plugins included** (S13; restated 2026-12-20, R-2: S13 does not apply to a manifest that declares 1.0.x, §2.1). A key that names a file Windows reserves, or ends in `.`, is refused (S13, §2.1; added 2026-12-20, R-2). What a definition file holds, and how an installer applies it, are outside this specification.
 
-**The key grammar is narrower than Kelir's own** (ADR-0055 §4). In Kelir a form, list or menu key is any trimmed, non-blank text of at most 64 characters; a key with a space, a non-ASCII character, or a leading `.`, `-` or `_` cannot be packaged, though it can be named as an external without `pluginId` (§3.2). A document type's key is Kelir's upper-case type code since [#1153](https://github.com/sujanto-gaws/kelir/issues/1153) (ADR-0055 §1; DTDS §2's Kelir note), not DTDS's lower-case `documentTypeKey` pattern. A workflow key takes JWSS's pattern and Kelir's cap of 64, where JWSS allows 100.
+**The key grammar is narrower than Kelir's own** (ADR-0055 §4). In Kelir a form, list or menu key is any trimmed, non-blank text of at most 64 characters; a key with a space, a non-ASCII character, or a leading `.`, `-` or `_` cannot be packaged, nor can one on §2.1's list of unportable names (added 2026-12-20, R-2), though it can be named as an external without `pluginId` (§3.2). A document type's key is Kelir's upper-case type code since [#1153](https://github.com/sujanto-gaws/kelir/issues/1153) (ADR-0055 §1; DTDS §2's Kelir note), not DTDS's lower-case `documentTypeKey` pattern. A workflow key takes JWSS's pattern and Kelir's cap of 64, where JWSS allows 100.
 
 ### 3.2 Externals
 
@@ -275,15 +290,15 @@ A manifest failing any ERROR rule MUST NOT reach `VALIDATED`.
 | **S2** | ERROR | `pluginId` matches the registry entry being installed into (no id changes across versions). |
 | **S3** | ERROR | `version` is strict semver and greater than any previously registered version of this plugin. |
 | **S4** | ERROR | The running platform version satisfies `kelirVersion`. |
-| **S5** | ERROR | `checksum` matches the package content; if a `signature` is present or required, it verifies (both by §2.1, the methods added 2026-12-19, #1141). |
-| **S6** | ERROR | Entrypoint coverage: backend-side declarations require `backend`; frontend extension points require `frontend` (§3). |
+| **S5** | ERROR | `checksum` matches the package content; if a `signature` is present or required, it verifies (both by §2.1, the methods added 2026-12-19, #1141). The methods apply whatever minor the manifest declares; a manifest with `signature` and no `checksum` is refused, and so is one holding a number §2.1 refuses (added 2026-12-20, R-2). |
+| **S6** | ERROR | Entrypoint coverage: backend-side declarations require `backend`; frontend extension points require `frontend` (§3). A configuration-only manifest declares no `events` entry and no `assets` (§2.1; added 2026-12-20, R-2). |
 | **S7** | ERROR | Every `hooks[].hook` is in the lifecycle hook catalogue; every `extensionPoints[]` name is in the extension point catalogue. |
 | **S8** | ERROR | Every `hooks[].handler` and `events[].handler` references this manifest's own `pluginId`. |
 | **S9** | ERROR | All `dependencies` resolve: pseudo-plugins against the platform version, real plugins against installed versions satisfying the range. Dependency cycles are an ERROR. |
 | **S10** | ERROR | `settingsSchema` defaults match their declared types; `enum` declarations carry `options`; `secret` declarations carry no `default`. |
 | **S11** | WARNING | `hooks[].priority` below 500 (outside the plugin band). |
 | **S12** | WARNING | Requested permission not recognized by this platform version (kept for forward compatibility, never grantable). |
-| **S13** | ERROR | Every key in `definitions` has its file by §3.1's rule; the five definition folders hold no other `.json` file; no two keys of a kind are equal in lower case. *(1.1.0)* |
+| **S13** | ERROR | Every key in `definitions` has its file by §3.1's rule; the five definition folders hold no other `.json` file; no two keys of a kind are equal in lower case; no key names a file Windows reserves or ends in `.` (§2.1; added 2026-12-20, R-2). S13 to S16 apply to a manifest that declares 1.1.0 or a later 1.x (§2.1, R-2). *(1.1.0)* |
 | **S14** | ERROR | No `externals` entry names a kind and key that `definitions` lists, its kind mapped by §3.2's table, and no two entries name the same kind and key. Keys are compared in ASCII lower case, as S13's are (§2.1's rulings, 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). *(1.1.0)* |
 | **S15** | ERROR | An external with `pluginId` names an entry of `dependencies`, whose installed version lists the key in its `definitions` under the kind §3.2's table maps to; one without exists in the tenant being installed into. The key is compared exactly, case included (§2.1's rulings, 2026-12-20, [#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). *(1.1.0)* |
 | **S16** | ERROR | The package being installed carries `checksum`. *(1.1.0)* |
@@ -420,11 +435,12 @@ purchase-requests/
 
 ## 11. Revision History
 
-This specification is a **`Draft Standard`** ([naming convention](../standards/02.%20Naming%20Convention.md) §10.1). A change to a manifest's shape moves the version, as 1.1.0 did; a change that adds, removes or re-types no property and leaves the meta-schema as it is is recorded here without moving it, as [JWSS](JSON%20Workflow%20Schema.md) §12 and [DTDS](Document%20Type%20Definition%20Schema.md) §11 record their own. Changes before this table are dated in place (§2, §2.1, §3, S1, S5).
+This specification is a **`Draft Standard`** ([naming convention](../standards/02.%20Naming%20Convention.md) §10.1). A change to a manifest's shape moves the version, as 1.1.0 did; a change that adds, removes or re-types no property and leaves the meta-schema as it is is recorded here without moving it, as [JWSS](JSON%20Workflow%20Schema.md) §12 and [DTDS](Document%20Type%20Definition%20Schema.md) §11 record their own. Changes before this table are dated in place (§2, §2.1, §3, S1, S5), and R-2's are too (§2, §3, §3.1, S5, S6, S13).
 
 | Revision | Date | Change |
 | :--- | :--- | :--- |
 | **R-1** | 2026-12-20 | **§2.1 closes seven of 1.1.0's open points and fixes the trusted comment's form; S14 folds case and S15 does not** — [#1182](https://github.com/sujanto-gaws/kelir/issues/1182), the product owner's rulings of 2026-12-20 on Kelir Studio's proposed answers (KARF §7.1). **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched. A built configuration-only package holds `plugin.json` and its listed definition files and nothing else; a path is not Unicode-normalised; a `plugin.json` with a duplicate member name or a byte-order mark is refused; `signature` is RFC 4648 §4 base64 with no whitespace; the trusted comment is exact. **Two of the studio's answers are corrected**: a legacy minisign signature is refused, and S15 compares a key exactly. **It narrows**: a package or a signature one of these refuses conformed to 1.1.0's text before. Six of the eleven points stay open in whole or in part, two of them a code plugin's files, and two are added (`assets` in a configuration-only manifest, and a number RFC 8785 cannot serialize the same everywhere). **The version stays 1.1.0.** No Kelir code reads PMS, so no Kelir behaviour changes. |
+| **R-2** | 2026-12-20 | **§2.1 closes six more open points; S5, S6 and S13 say what each now refuses** — the product owner's rulings of 2026-12-20, later that day than R-1's. **No change to the shape**: no property is added, removed or re-typed, and the meta-schema is untouched, each ruling being an install-time rule of §8. A configuration-only manifest declares no `events` entry and no `assets` (S6); a key naming a file Windows reserves, or ending in `.`, is refused in `definitions` (S13), by the studio's list; a `plugin.json` holding a negative zero, a whole number above 2^53 − 1, or a number whose RFC 8785 serialization does not denote the value written, is refused (S5); so is a manifest with `signature` and no `checksum` (S5); S5's methods apply to a package whose manifest declares 1.0.x, and S13 to S16 do not. **Against ADR-0055**, which is not edited: this narrows its §4's neutral consequence that the five folders are reserved in every package, and its §2's *S6 is unchanged* no longer describes S6, though what that sentence concludes still holds. **It narrows**: a manifest one of these refuses conformed to 1.1.0's text before. Three points stay open, two of them a code plugin's files and paths, and one is added (`events` in a code plugin with no `backend` entrypoint). **The version stays 1.1.0.** No Kelir code reads PMS, so no Kelir behaviour changes. |
 
 ---
 
@@ -607,4 +623,4 @@ A reader validates a `1.0.x` manifest against the 1.0.0 meta-schema (S1): this b
 }
 ```
 
-The meta-schema will be extracted to ~~`docs/schema/pms-meta-v1.0.0.json`~~ `docs/schema/pms-meta-v1.1.0.json` when the install validator is implemented; until then, this block is the normative artifact. Checksum and signature verification (S5), catalogue membership (S7), self-reference of handlers (S8), dependency resolution (S9), default-type agreement (S10), definition files, reserved folders and a configuration-only package's entries (S13), externals that are unique and not the package's own (S14), external resolution (S15), and a built package's checksum (S16) require package and registry state, or compare entries the meta-schema cannot, and MUST be enforced by the install validator in code.
+The meta-schema will be extracted to ~~`docs/schema/pms-meta-v1.0.0.json`~~ `docs/schema/pms-meta-v1.1.0.json` when the install validator is implemented; until then, this block is the normative artifact. Checksum and signature verification (S5), catalogue membership (S7), self-reference of handlers (S8), dependency resolution (S9), default-type agreement (S10), definition files, reserved folders and a configuration-only package's entries (S13), externals that are unique and not the package's own (S14), external resolution (S15), and a built package's checksum (S16) require package and registry state, or compare entries the meta-schema cannot, and MUST be enforced by the install validator in code. Four refusals of §2.1's are decided from the manifest alone and are left to S5 and S6 all the same: `signature` without `checksum`, a number §2.1 refuses, and a configuration-only manifest's `events` entry or `assets`; a tool that validates a working copy enforces the first as an install validator does (added 2026-12-20, R-2).
