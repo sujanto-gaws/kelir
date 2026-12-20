@@ -330,6 +330,13 @@ a major version (release process §1).
   Two differences stand, noted in DTDS: the default priority, and the record
   types a type may govern. Nothing is migrated.
 
+- **DTDS §1 says Kelir's API does not carry the DTDS aggregate** (DTDS R-6,
+  [#1183](https://github.com/sujanto-gaws/kelir/issues/1183)). The specification
+  said `POST /document-types` carries the DTDS document; the route takes
+  Kelir's own request shape, and Kelir has no DTDS import or export. A note
+  says so in place, and Database Schema §6.2 is restated with it. No shape,
+  meta-schema or behaviour changes.
+
 ### Fixed
 
 - **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**
