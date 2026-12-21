@@ -214,7 +214,13 @@
 //!   **which a renderer decodes and links**; a path with the folder's name
 //!   percent-encoded; and an angle-bracket path cut by a line end or holding
 //!   `\>`. A renderer links none of those first four, and no record `main`
-//!   holds has any of these. See
+//!   holds has any of these. **Since
+//!   [#1192](https://github.com/sujanto-gaws/kelir/issues/1192) two more are
+//!   read**: a destination with a backslash escape, `Pass.md\#top` or
+//!   `verifications\/20…`, read as the character it escapes; and an
+//!   angle-bracket path whose query or fragment holds `href=`, which was
+//!   taken for a tag. Whether GitHub links the escaped forms was not checked
+//!   in a browser; CommonMark does. See
 //!   *Rule 14, a citation the scan could not parse* below.
 //! - **Link a record in its *Independent pass* row in a form the row reader
 //!   does not read** ([#568](https://github.com/sujanto-gaws/kelir/issues/568)).
@@ -1521,6 +1527,9 @@ fn release_records() -> Vec<((u32, u32, u32), String, String)> {
 /// [`a_cited_verification_record_exists`] does the resolving, with a message
 /// that names the record and the path it could not find.
 fn citations(body: &str) -> BTreeSet<String> {
+    // Read as a renderer reads a destination: `\#`, `\?` and `\/` are the
+    // characters they escape (#1192).
+    let body = &without_escapes(body);
     let mut found = BTreeSet::new();
     // `\r` bounds a token as `\n` does, so a citation ending a CRLF line is
     // read without the `\r` (#623).
@@ -1551,6 +1560,52 @@ fn citations(body: &str) -> BTreeSet<String> {
     found
 }
 
+/// `text` with each CommonMark backslash escape replaced by the character it
+/// escapes: a `\` before ASCII punctuation
+/// ([#1192](https://github.com/sujanto-gaws/kelir/issues/1192)).
+///
+/// A link destination may escape any of them, so `Pass.md\#top`,
+/// `Pass.md\?plain=1` and `verifications\/20…` are links a renderer draws,
+/// and [`citations`] read none: the path part ended `.md\`, or no
+/// `verifications/` stood there to find. **A backslash before anything else
+/// stays**, so `..\verifications\20.md` is still no citation, and a backslash
+/// a path keeps is still refused by [`normalised_citation`]. Applied to the
+/// whole body, a code span included, where a renderer shows the backslash:
+/// that reads more than is linked, as [`citations`] does on purpose.
+fn without_escapes(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+
+    while let Some(character) = characters.next() {
+        if character == '\\' && characters.peek().is_some_and(char::is_ascii_punctuation) {
+            continue;
+        }
+        kept.push(character);
+    }
+
+    kept
+}
+
+/// Whether what stands between `<` and `>` is a tag carrying an `href`: a tag
+/// name, then space, then somewhere an `href` with a value
+/// ([#1192](https://github.com/sujanto-gaws/kelir/issues/1192)).
+///
+/// **The name is asked for, and not only the `href`.** A path whose fragment
+/// or query holds `href=`, as `<../verifications/20. A Probe Pass.md#href=1>`
+/// does, was read as a tag and dropped, and `href_values` then read `1`. A
+/// path opens with no bare name followed by a space.
+fn is_a_tag_with_an_href(span: &str) -> bool {
+    let name = span
+        .split(|c: char| c.is_ascii_whitespace())
+        .next()
+        .unwrap_or("");
+    let named = name.len() < span.len()
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+
+    named && !href_values(span).is_empty()
+}
+
 /// What stands between each `<` and the `>` that closes it on its line, less
 /// the space around it ([#623](https://github.com/sujanto-gaws/kelir/issues/623)).
 ///
@@ -1563,8 +1618,8 @@ fn citations(body: &str) -> BTreeSet<String> {
 ///
 /// A `<` before the closing `>` starts the span again, a line end ends it, and
 /// a `\>` is not read as an escape: the path is cut there, no longer ends
-/// `.md`, and is no citation. **A span holding an `href` attribute is a tag
-/// and is left to [`href_values`].** Any other tag is read as a path, so
+/// `.md`, and is no citation. **A span that is a tag holding an `href`
+/// attribute is left to [`href_values`]** ([`is_a_tag_with_an_href`]). Any other tag is read as a path, so
 /// `<img src="../verifications/20.md#top">` is a citation that resolves
 /// nowhere, and rule 6 refuses it: a red, and not a reader unread.
 fn angle_bracketed(body: &str) -> Vec<&str> {
@@ -1578,7 +1633,7 @@ fn angle_bracketed(body: &str) -> Vec<&str> {
                 if let Some(span) = open.take().map(|start| body[start..at].trim()) {
                     // A tag carrying an `href` is [`href_values`]'s: read
                     // here, `a href="…md#f"` would be a path ending `.md`.
-                    if href_values(span).is_empty() {
+                    if !is_a_tag_with_an_href(span) {
                         found.push(span);
                     }
                 }
@@ -6953,6 +7008,86 @@ fn a_citation_in_angle_brackets_or_an_href_is_read() {
             "not a citation, as it was not before #623:\n{body}"
         );
     }
+}
+
+/// #1192, record 30's finding 1. **Six forms a renderer links, each of which
+/// returned no citation at all**: an angle-bracket path whose fragment or
+/// query holds `href=`, and a destination with a backslash escape. Each is now
+/// read as the record it opens.
+#[test]
+fn a_citation_with_an_escape_or_an_href_in_its_fragment_is_read() {
+    for (body, cited) in [
+        (
+            format!("[Record 20](<{PROBE_20_SPACED}#href=1>)"),
+            format!("{PROBE_20_SPACED}#href=1"),
+        ),
+        (
+            format!("[Record 20](<{PROBE_20_SPACED}?href=1>)"),
+            format!("{PROBE_20_SPACED}?href=1"),
+        ),
+        (
+            format!("[Record 20](<{PROBE_20_SPACED}#L1 href=x>)"),
+            format!("{PROBE_20_SPACED}#L1 href=x"),
+        ),
+        (
+            format!("[Record 20]({PROBE_20_CITED}\\#top)"),
+            format!("{PROBE_20_CITED}#top"),
+        ),
+        (
+            format!("[Record 20]({PROBE_20_CITED}\\?plain=1)"),
+            format!("{PROBE_20_CITED}?plain=1"),
+        ),
+        (
+            format!(
+                "[Record 20]({})",
+                PROBE_20_CITED.replace("verifications/", "verifications\\/")
+            ),
+            PROBE_20_CITED.to_owned(),
+        ),
+        // The controls the reading named: read before, and still.
+        (
+            format!("[Record 20](<{PROBE_20_SPACED}>)"),
+            PROBE_20_SPACED.to_owned(),
+        ),
+        (
+            format!("[Record 20](<{PROBE_20_SPACED}#top>)"),
+            format!("{PROBE_20_SPACED}#top"),
+        ),
+    ] {
+        assert_eq!(
+            citations(&body),
+            BTreeSet::from([cited.clone()]),
+            "read from:\n{body}"
+        );
+        assert_eq!(
+            normalised_citation(&cited),
+            Ok(PROBE_20.to_owned()),
+            "{cited}"
+        );
+    }
+
+    // A tag is still a tag: its `href` is read once, and the tag is no path.
+    let tag = format!("<a class=\"x\" href=\"{PROBE_20_SPACED}#href=1\">Record 20</a>");
+    assert_eq!(
+        citations(&tag),
+        BTreeSet::from([format!("{PROBE_20_SPACED}#href=1")])
+    );
+
+    // A backslash that escapes nothing is kept, and is no citation or a
+    // refused one, as before.
+    assert_eq!(
+        citations("[Record 20](..\\verifications\\20.%20A%20Probe%20Pass.md)"),
+        BTreeSet::new()
+    );
+    for cited in citations("[Record 20](../verifications/sub\\20.%20A%20Probe%20Pass.md)") {
+        assert_eq!(
+            normalised_citation(&cited),
+            Err(Refusal::Backslash),
+            "{cited}"
+        );
+    }
+
+    assert_eq!(without_escapes(r"a\#b\?c\/d\\e\f\"), r"a#b?c/d\e\f\");
 }
 
 /// #623. **Rule 6 judges a citation in the new forms as it judges any**: the
