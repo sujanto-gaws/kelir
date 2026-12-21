@@ -685,6 +685,13 @@ a major version (release process §1).
   `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
   advisories under *Known limitations* ignored.
 
+- **`serde`, `serde_core` and `serde_derive` move off their yanked 1.0.229**
+  ([#1200](https://github.com/sujanto-gaws/kelir/issues/1200), verification
+  record 30). They are on every shipped path, and `cargo audit` warned that
+  1.0.229 is yanked. A lock-only `cargo update -p serde -p serde_core -p
+  serde_derive` takes each to 1.0.230; nothing else moves. It was a warning,
+  not an advisory.
+
 - **`pin-project-lite` moves off its yanked 0.2.17**
   ([#1066](https://github.com/sujanto-gaws/kelir/issues/1066)). It is on a
   shipped path, through `event-listener` to `sqlx-core`, and `cargo audit`
