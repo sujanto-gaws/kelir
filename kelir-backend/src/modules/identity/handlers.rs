@@ -167,7 +167,10 @@ async fn deactivate_user(
 #[utoipa::path(
     post, path = "/api/v1/identity/users/{id}/password", tag = "identity",
     request_body = SetPasswordRequest,
-    responses((status = 204, description = "Password set; every refresh token for that user is revoked. An access token already issued remains valid until it expires, at most 15 minutes after issue.")),
+    responses(
+        (status = 204, description = "Password set; every refresh token for that user is revoked. An access token already issued remains valid until it expires, at most 15 minutes after issue."),
+        (status = 403, description = "The caller lacks `identity:user:update`, or is a service account: a person's password is set by a person")
+    ),
     security(("bearer" = []))
 )]
 async fn set_password(
