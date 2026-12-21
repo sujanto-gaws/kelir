@@ -12,11 +12,17 @@ a major version (release process §1).
 
 ### Upgrade notes
 
-- **A workflow whose guard or action has a priority outside 0–32767 is
-  refused at its next save or publish**
-  ([#1167](https://github.com/sujanto-gaws/kelir/issues/1167), JWSS R-30). A
-  published definition keeps running as it is. Before upgrading, find any
-  with, against the database:
+- **A workflow whose guard or action has a priority that is not a whole
+  number from 0 to 32767 is refused at its next save that sends the
+  definition, or at its publish**
+  ([#1167](https://github.com/sujanto-gaws/kelir/issues/1167), JWSS R-30;
+  [#1197](https://github.com/sujanto-gaws/kelir/issues/1197)).
+  A published definition keeps running as it is. **A save that does not send
+  the definition is not refused**: a new revision made with an empty body
+  copies the stored definition as it is, and an edit of the name alone leaves
+  it alone. Such a draft is refused when it is published, so nothing out of
+  range becomes active. Before upgrading, find any with, against the
+  database:
 
   ```sql
   SELECT DISTINCT d.tenant_id, d.workflow_key, d.version, d.status
@@ -24,11 +30,14 @@ a major version (release process §1).
          jsonb_array_elements(coalesce(d.definition_json -> 'transitions', '[]')) t,
          jsonb_array_elements(coalesce(t -> 'guards', '[]') || coalesce(t -> 'actions', '[]')) h
    WHERE d.deleted_at IS NULL
-     AND jsonb_typeof(h -> 'priority') = 'number'
-     AND ((h ->> 'priority')::numeric < 0 OR (h ->> 'priority')::numeric > 32767);
+     AND h ? 'priority'
+     AND (jsonb_typeof(h -> 'priority') <> 'number'
+          OR (h ->> 'priority')::numeric NOT BETWEEN 0 AND 32767
+          OR (h ->> 'priority')::numeric <> trunc((h ->> 'priority')::numeric));
   ```
 
-  Change each priority into the range before its next edit.
+  It lists a priority below 0, above 32767, with a fraction such as `1.5`, or
+  that is not a number. Change each into the range before its next edit.
 - **Copy the shipped `Caddyfile`, and recreate Caddy**
   ([#883](https://github.com/sujanto-gaws/kelir/issues/883)). The compose
   file mounts it from the app directory, and the image does not carry it.
@@ -79,7 +88,14 @@ a major version (release process §1).
   knows nothing of the kind: it lists a service account as an ordinary user,
   may offer it tasks and notify it, and lets an administrator give it an
   address and reset its password. An account set `INACTIVE` first is kept out
-  of most of that. A tenant created while rolled back has the six permissions
+  of most of that. **Two things `1.0.0` did then outlast the upgrade back**
+  ([#1195](https://github.com/sujanto-gaws/kelir/issues/1195);
+  read in the code, not run). An access token `1.0.0` issued to a service
+  account that signed in there works for up to 15 minutes after upgrading
+  again, with the permissions of the account's roles and no token's scope. And
+  a task `1.0.0` assigned to a service account by name can be decided with
+  that account's API token. Before upgrading again, reassign such tasks, and
+  wait 15 minutes after the last sign-in `1.0.0` gave one. A tenant created while rolled back has the six permissions
   on its `ROLE-ADMIN`, since `1.0.0` does not withhold them; revoke them after
   upgrading again.
 - **A tenant created before the upgrade, other than the system tenant, does
@@ -100,14 +116,25 @@ a major version (release process §1).
   integration that creates types with a hyphen, a space or more than 60
   characters in `typeCode`, or writes a `category` such as `Procurement`, now
   gets a 422: see *Changed*. Types already stored need no change. To list the
-  ones holding a value that could not be written today:
+  ones holding a value that could not be written today
+  ([#1197](https://github.com/sujanto-gaws/kelir/issues/1197)):
 
   ```sql
   SELECT tenant_id, type_code, category FROM document_types
   WHERE deleted_at IS NULL
-    AND (upper(type_code) !~ '^[A-Z][A-Z0-9_]*$' OR length(type_code) > 60
-         OR category !~ '^[A-Z][A-Z0-9_]*$');
+    AND (translate(type_code, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+           COLLATE "C" !~ '^[A-Z][A-Z0-9_]*$'
+         OR length(type_code) > 60
+         OR (btrim(category, E' \t\n\r') <> ''
+             AND btrim(category, E' \t\n\r') COLLATE "C" !~ '^[A-Z][A-Z0-9_]*$'));
   ```
+
+  The code is upper-cased in ASCII only, as the API does it, so a letter
+  outside ASCII is listed whatever the database's locale makes of it. A
+  category is trimmed first and an empty one is not listed, as the API takes
+  both. One difference remains: a category that is only invisible characters,
+  or padded with whitespace other than spaces, tabs and line ends, is listed
+  though the API would accept it.
 
 ### Added
 
@@ -211,7 +238,13 @@ a major version (release process §1).
   - **A scope holds only what the account and the issuer both hold**, and
     never `identity:service-account:*`.
   - **Ten refused tokens in a minute** block API tokens from that address for
-    15 minutes, 429, and nobody's sign-in.
+    15 minutes, 429, and nobody's sign-in. **A refused token need not be a
+    real one**: any credential starting `kelir_sat_` counts, so ten made-up
+    ones block every pipeline at that address
+    ([#1195](https://github.com/sujanto-gaws/kelir/issues/1195)).
+    Behind a reverse proxy, set `KELIR_TRUSTED_PROXY_HOPS` (Installation
+    guide §7.1), or every client is one address. The minute is a fixed
+    window, so up to 18 refusals across two of them pass.
   - Every route that takes an access token takes an API token, except
     `POST /auth/change-password`, `POST /identity/delegations` and
     `POST /identity/users/{id}/password`, which answer a service account 403.

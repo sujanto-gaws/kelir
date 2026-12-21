@@ -374,7 +374,7 @@ async fn list_delegations(
     request_body = CreateDelegationRequest,
     responses(
         (status = 201, description = "Opened, in the caller's own name", body = Delegation),
-        (status = 403, description = "Missing identity:delegation:create"),
+        (status = 403, description = "Missing identity:delegation:create, or the caller is a service account: it is given no task, so it has none to hand over"),
         (status = 422, description = "The delegate is not an active user in this tenant, \
                                       the window has already ended or ends before it starts, \
                                       or the scope names something this engine cannot honour")
