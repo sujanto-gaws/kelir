@@ -210,7 +210,10 @@ a major version (release process §1).
   published, carries the platform version, bumped with the other two (release
   process §1), and declares its ten runtime libraries as peer dependencies at
   exactly `kelir-frontend`'s ranges, with `ajv` an optional one for
-  `./testing`. Kelir makes no stability promise for its
+  `./testing`: a consumer that imports that subpath at all must install
+  `ajv`, the keyboard helper included
+  ([#1198](https://github.com/sujanto-gaws/kelir/issues/1198)).
+  Kelir makes no stability promise for its
   API. The image context, the one lock and CI's cache path are unchanged; the
   Dockerfile copies the package's manifest before `npm ci`.
 

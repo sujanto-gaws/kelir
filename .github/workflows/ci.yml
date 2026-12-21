@@ -665,7 +665,10 @@ jobs:
         # Kelir Studio packs it, installed from the tarball, and a consumer
         # importing every public subpath by package name -- no alias, no
         # `paths` -- is type-checked and built. The workspace link the steps
-        # above use cannot show that the `exports`, `files` and peers suffice.
+        # above use cannot show that the `exports` and `files` suffice. It
+        # does not show the declared peers suffice: they resolve from
+        # kelir-frontend's node_modules, which holds undeclared ones too
+        # (#1198). `boundary.spec.ts` holds the imports to the peers instead.
         run: npm run smoke:builders
 
   e2e:

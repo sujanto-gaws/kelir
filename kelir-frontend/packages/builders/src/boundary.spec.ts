@@ -8,6 +8,12 @@ import { describe, expect, it } from 'vitest'
  * in it imports the application by its `@/` alias or by a relative path out of
  * the package. A component that needs the application reads the host instead.
  *
+ * **And it imports by name only what it declares** (#1198): a peer of its
+ * `package.json`, or itself. So no router, store or HTTP client, which are
+ * not peers. A spec may also name the test runner and Node; `./testing` may
+ * name Node and the optional peer `ajv`, which a consumer that imports
+ * `./testing` must therefore install.
+ *
  * Every file is read, its specs included, because a spec reaching into the
  * application would fail where the package is packed and the application is
  * not there. The package's own `tsconfig.json` has no `paths`, so a stray `@/`
@@ -96,6 +102,49 @@ function reachesAlias(text: string): boolean {
   return specifiers(text).some((specifier) => specifier.replace(/^!/, '').startsWith('@/'))
 }
 
+/** The package a bare specifier names: `vue`, or `@scope/name` of `@scope/name/sub/path`. */
+function packageOf(specifier: string): string {
+  const [first, second] = specifier.split('/')
+
+  return first.startsWith('@') ? `${first}/${second}` : first
+}
+
+/** Whether a specifier names a package, and not a path, an alias or a URL. */
+function isBare(specifier: string): boolean {
+  return !/^(?:[./!]|@\/|[a-z]+:)/.test(specifier) || specifier.startsWith('node:')
+}
+
+const manifest = JSON.parse(files['../package.json']) as {
+  name: string
+  peerDependencies: Record<string, string>
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>
+}
+
+/** What a spec, and only a spec, may also import: the test runner and Node. */
+const SPEC_ONLY = ['vitest', '@vue/test-utils']
+
+/**
+ * The packages a file may import by name: the declared peers and the package
+ * itself; in a spec, the test runner and Node's own modules too. An optional
+ * peer is for `./testing` alone, since a consumer may not have it.
+ */
+function mayImport(path: string, named: string): boolean {
+  const name = packageOf(named)
+  const spec = path.endsWith('.spec.ts')
+
+  if (name.startsWith('node:')) {
+    return spec || path.startsWith('./testing/')
+  }
+  if (SPEC_ONLY.includes(name)) {
+    return spec
+  }
+  if (manifest.peerDependenciesMeta?.[name]?.optional === true) {
+    return spec || path.startsWith('./testing/')
+  }
+
+  return name === manifest.name || name in manifest.peerDependencies
+}
+
 describe('@kelir/builders’s boundary', () => {
   it('reads its files, so the checks below are not vacuous', () => {
     const paths = Object.keys(files)
@@ -139,6 +188,59 @@ describe('@kelir/builders’s boundary', () => {
       .map(([path]) => path)
 
     expect(offenders).toEqual([])
+  })
+
+  // #1198: the two checks above skip a bare specifier, so nothing refused
+  // `vue-router`, `pinia` or an HTTP client imported by name. A peer is what
+  // the package declares; anything else it names would resolve only where
+  // the application's own `node_modules` happens to hold it.
+  it.each([
+    ['a router', './form-builder/FormBuilder.vue', 'vue-router'],
+    ['a store', './renderer/JfssForm.vue', 'pinia'],
+    ['an HTTP client', './host/host.ts', 'axios'],
+    ['a subpath of one', './host/host.ts', 'axios/dist/axios.js'],
+    ['the test runner outside a spec', './host/host.ts', 'vitest'],
+    ['Node outside a spec and ./testing', './renderer/JfssForm.vue', 'node:fs'],
+    ['the optional peer outside ./testing', './renderer/JfssForm.vue', 'ajv'],
+  ])('refuses %s imported by name', (_name, path, specifier) => {
+    expect(isBare(specifier)).toBe(true)
+    expect(mayImport(path, specifier)).toBe(false)
+  })
+
+  it.each([
+    ['a peer', './renderer/JfssForm.vue', 'vue'],
+    ['a scoped peer’s stylesheet', './workflow-builder/graph.ts', '@vue-flow/core/dist/style.css'],
+    ['the package itself', './testing/keyboard.ts', '@kelir/builders/types'],
+    ['the optional peer in ./testing', './testing/metaSchema.ts', 'ajv'],
+    ['Node in ./testing', './testing/metaSchema.ts', 'node:fs'],
+    ['the test runner in a spec', './renderer/JfssForm.spec.ts', 'vitest'],
+  ])('admits %s imported by name', (_name, path, specifier) => {
+    expect(isBare(specifier)).toBe(true)
+    expect(mayImport(path, specifier)).toBe(true)
+  })
+
+  it('imports by name only its declared peers, and the optional one only from ./testing', () => {
+    const offenders: string[] = []
+    let bare = 0
+
+    for (const [path, text] of Object.entries(files)) {
+      if (path.startsWith('../')) {
+        continue
+      }
+      for (const named of specifiers(text)) {
+        if (!isBare(named)) {
+          continue
+        }
+        bare += 1
+        if (!mayImport(path, named)) {
+          offenders.push(`${path} → ${named}`)
+        }
+      }
+    }
+
+    expect(offenders).toEqual([])
+    // Not vacuous: `vue` alone is named in dozens of files.
+    expect(bare).toBeGreaterThan(100)
   })
 
   it('reaches nothing outside the package by a relative path, kelir-frontend/src included', () => {
