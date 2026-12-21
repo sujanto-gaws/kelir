@@ -165,13 +165,21 @@ mod tests {
     fn app() -> Router {
         // `/old` is a nest inside the nest, as each module's router is: the
         // route the layer is told of is still the whole template.
+        //
+        // The paths are named, not written in the call:
+        // `router::tests::every_annotated_route_reaches_the_document` reads
+        // every route written with a literal in `src/` as one the API serves.
+        // Handlers too: the scan reads the first literal in the call.
+        let (by_id, refused, undated, new) = ("/{id}", "/{id}/refused", "/undated", "/new");
+        let served = || async { StatusCode::OK };
+        let forbidden = || async { StatusCode::FORBIDDEN };
         let old = Router::new()
-            .route("/{id}", get(|| async { "old" }).post(|| async { "posted" }))
-            .route("/{id}/refused", get(|| async { StatusCode::FORBIDDEN }));
+            .route(by_id, get(served).post(served))
+            .route(refused, get(forbidden));
         let api = Router::new()
             .nest("/old", old)
-            .route("/undated", get(|| async { "undated" }))
-            .route("/new", get(|| async { "new" }))
+            .route(undated, get(served))
+            .route(new, get(served))
             .layer(axum::middleware::from_fn(planted));
 
         Router::new().nest("/api/v1", api)
