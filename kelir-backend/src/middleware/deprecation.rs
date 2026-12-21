@@ -3,8 +3,9 @@
 //!
 //! The policy announces a deprecation in `CHANGELOG.md` and by the OpenAPI
 //! document's `deprecated` flag. A client that reads neither was told nothing
-//! at run time. From here on every answer of a deprecated operation, a
-//! refusal included, carries:
+//! at run time. From here on every answer the API's routes give for a
+//! deprecated operation, a refusal included, and a `HEAD` as its `GET`,
+//! carries:
 //!
 //! - **`Deprecation: @<seconds>`** (RFC 9745): midnight UTC of the tag date
 //!   of the release that announced it, as a structured-field date;
@@ -27,9 +28,22 @@
 //! - **A browser script on another origin cannot read them**: the CORS layer
 //!   exposes no response header. Kelir's own frontend ships with the backend
 //!   and never meets a deprecated operation it still calls.
+//! - **Two answers are not the operation's and carry neither**: a CORS
+//!   preflight, which the CORS layer answers at the root, and the 503 a
+//!   request cut off at the shutdown deadline gets, from outside the router.
+//!   Nor does the 405 of another method on the path, or a 404.
 //! - **It does not check the window.** That a `sunset` is at least six months
 //!   and two minor releases after `since` (policy §3.1) is for review; the
 //!   test asks only that it is later.
+//!
+//! # Adding the first entry
+//!
+//! Three things in one change: the entry here; the handler's `#[deprecated]`,
+//! which utoipa turns into the document's flag; and `#[allow(deprecated)]`
+//! where the router registers that handler, since CI denies warnings and the
+//! registration is a use. **That a table path is the route's own template**,
+//! parameter names included, rests on `tests/served_routes_are_documented.rs`,
+//! which needs a database, and on the document test here.
 //!
 //! [#1205]: https://github.com/sujanto-gaws/kelir/issues/1205
 
@@ -90,18 +104,28 @@ pub fn headers_of(entry: &Deprecated) -> Option<(HeaderValue, Option<HeaderValue
 }
 
 /// The entry of `table` for an operation, by its method and matched route.
+///
+/// **`HEAD` is read as `GET`**: axum serves it from the `GET` route, the
+/// document lists no `HEAD` of its own, and RFC 9110 §9.3.2 has a `HEAD`
+/// answer carry the header fields its `GET` would.
 pub fn entry_for<'a>(
     table: &'a [Deprecated],
     method: &Method,
     route: &str,
 ) -> Option<&'a Deprecated> {
+    let method = if method == Method::HEAD {
+        Method::GET.as_str()
+    } else {
+        method.as_str()
+    };
+
     table
         .iter()
-        .find(|entry| entry.method == method.as_str() && entry.path == route)
+        .find(|entry| entry.method == method && entry.path == route)
 }
 
-/// The layer over a table. [`announce_deprecations`] is this over
-/// [`DEPRECATED`]; a test passes its own.
+/// The layer over a table. The router mounts it over [`DEPRECATED`]
+/// (`router::without_caching`); a test passes its own.
 pub async fn announce(table: &'static [Deprecated], request: Request, next: Next) -> Response {
     // The route's template, `/api/v1/rad/forms/{id}`, which is how the table
     // and the document name an operation. Absent where no route matched.
@@ -121,11 +145,6 @@ pub async fn announce(table: &'static [Deprecated], request: Request, next: Next
     }
 
     response
-}
-
-/// The layer on the `/api/v1` nest.
-pub async fn announce_deprecations(request: Request, next: Next) -> Response {
-    announce(DEPRECATED, request, next).await
 }
 
 #[cfg(test)]

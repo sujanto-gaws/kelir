@@ -318,8 +318,9 @@ under *Upgrade notes*: read them before deploying.
     notes on who may use it and on rollback.
 - **A deprecated operation says so in its answers**
   ([#1205](https://github.com/sujanto-gaws/kelir/issues/1205), API Stability
-  Policy §3.2). Every answer of an operation the OpenAPI document marks
-  `deprecated`, a refusal included, carries `Deprecation: @<seconds>` (RFC
+  Policy §3.2). Every answer the API's routes give for an operation the
+  OpenAPI document marks `deprecated`, a refusal included, and a `HEAD` as
+  its `GET`, carries `Deprecation: @<seconds>` (RFC
   9745), the tag date of the release that announced it, and `Sunset` (RFC
   8594) once the day it may stop working is known. One table states both
   dates, and a test holds it to the document's flags. **Nothing under

@@ -500,7 +500,13 @@ pub fn create_router(state: AppState) -> Router {
         // - `/api/docs/openapi.json`: the public contract.
         // A route moved into the nest gains the header. The layer is not on
         // the root router, where it would reach all four.
-        .nest("/api/v1", without_caching(api_v1_router(state.clone())))
+        .nest(
+            "/api/v1",
+            without_caching(
+                api_v1_router(state.clone()),
+                crate::middleware::deprecation::DEPRECATED,
+            ),
+        )
         // **The one path the nest cannot answer: its own prefix with a
         // trailing slash.** axum maps a nested `"/"` to `/api/v1` and the
         // nest's fallback to `/api/v1` and `/api/v1/{*rest}`, and `{*rest}`
@@ -540,7 +546,14 @@ pub fn create_router(state: AppState) -> Router {
 /// the contract does not move. Matching the `/api/v1` prefix in a root-level
 /// layer would also cover it, at the price of a path list that can drift from
 /// the nest it describes; this keeps the rule the router's shape.
-fn without_caching(api: Router<AppState>) -> Router<AppState> {
+///
+/// `deprecated` is the table the answers are marked from: the router passes
+/// [`DEPRECATED`](crate::middleware::deprecation::DEPRECATED), and a test its
+/// own, so the mounting is tested while the real table is empty.
+fn without_caching(
+    api: Router<AppState>,
+    deprecated: &'static [crate::middleware::deprecation::Deprecated],
+) -> Router<AppState> {
     api.fallback(api_not_found)
         // Under the header's layer, so its 422 carries `no-store` too. A
         // write with a stray `dryRun` is refused before it is routed (#1196).
@@ -550,9 +563,9 @@ fn without_caching(api: Router<AppState>) -> Router<AppState> {
         // `Deprecation` and `Sunset` on a deprecated operation's answers,
         // its refusals included (policy §3.2, #1205). Outside the layer
         // above, so a stray `dryRun`'s 422 on such an operation carries them.
-        .layer(axum::middleware::from_fn(
-            crate::middleware::deprecation::announce_deprecations,
-        ))
+        .layer(axum::middleware::from_fn(move |request, next| {
+            crate::middleware::deprecation::announce(deprecated, request, next)
+        }))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             NO_STORE,
@@ -1254,6 +1267,105 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    /// **The real nest marks a deprecated operation's answers** (#1205), by
+    /// the same `without_caching` the router mounts, over the real `/api/v1`
+    /// routes and a planted table: the real one is empty. Removing the layer
+    /// there, or moving it inside the dry-run refusal, reddens this.
+    ///
+    /// Each answer is a refusal, since nothing here has a database: the 401
+    /// of a request with no token, by `GET` and by `HEAD`, and the 422 of a
+    /// stray `dryRun`, which is refused before it is routed.
+    #[tokio::test]
+    async fn the_nest_marks_the_answers_of_a_deprecated_operation() {
+        use crate::middleware::deprecation::{Deprecated, DEPRECATION, SUNSET};
+
+        const PLANTED: &[Deprecated] = &[
+            Deprecated {
+                method: "GET",
+                path: "/api/v1/auth/me",
+                since: "2027-03-01",
+                sunset: Some("2027-09-01"),
+            },
+            Deprecated {
+                method: "POST",
+                path: "/api/v1/auth/logout",
+                since: "2027-03-01",
+                sunset: None,
+            },
+        ];
+
+        let state = test_state();
+        let app = Router::new()
+            .nest(
+                "/api/v1",
+                without_caching(api_v1_router(state.clone()), PLANTED),
+            )
+            .with_state(state);
+
+        let answer = |method: Method, uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .body(Body::empty())
+                            .expect("request builds"),
+                    )
+                    .await
+                    .expect("router responds");
+                let header = |name| {
+                    response
+                        .headers()
+                        .get(name)
+                        .map(|value| value.to_str().expect("text").to_owned())
+                };
+
+                (response.status(), header(DEPRECATION), header(SUNSET))
+            }
+        };
+        let since = Some("@1803859200".to_owned());
+        let sunset = Some("Wed, 01 Sep 2027 00:00:00 GMT".to_owned());
+
+        assert_eq!(
+            answer(Method::GET, "/api/v1/auth/me").await,
+            (StatusCode::UNAUTHORIZED, since.clone(), sunset.clone())
+        );
+        // `HEAD` is served by the `GET` route, and is the same operation.
+        assert_eq!(
+            answer(Method::HEAD, "/api/v1/auth/me").await,
+            (StatusCode::UNAUTHORIZED, since.clone(), sunset)
+        );
+        assert_eq!(
+            answer(Method::POST, "/api/v1/auth/logout?dryRun=true").await,
+            (StatusCode::UNPROCESSABLE_ENTITY, since, None)
+        );
+
+        // Not the operation: another method on its path, a neighbour, and a
+        // path no route matches.
+        for (method, uri, status) in [
+            (
+                Method::DELETE,
+                "/api/v1/auth/me",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (
+                Method::GET,
+                "/api/v1/auth/logout",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (Method::GET, "/api/v1/auth/me/", StatusCode::NOT_FOUND),
+            (Method::GET, "/api/v1/nope", StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(
+                answer(method.clone(), uri).await,
+                (status, None, None),
+                "{method} {uri}"
+            );
+        }
+    }
+
     /// **A route's own `Cache-Control` stands** (#881 AC6). No route sets one
     /// today, so the clause is pinned on a test-local route through the same
     /// `without_caching` the nest goes through; `overriding` in its place
@@ -1272,6 +1384,7 @@ mod tests {
                 })
                 .post(|| async { "plain" }),
             ),
+            &[],
         )
         .with_state(test_state());
 
