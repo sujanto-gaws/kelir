@@ -213,9 +213,16 @@ a major version (release process §1).
   - **Ten refused tokens in a minute** block API tokens from that address for
     15 minutes, 429, and nobody's sign-in.
   - Every route that takes an access token takes an API token, except
-    `POST /auth/change-password` and `POST /identity/delegations`, which
-    answer a service account 403. A document it submits into a step assigned
-    to the document's *owner* is refused, since it can be given no task.
+    `POST /auth/change-password`, `POST /identity/delegations` and
+    `POST /identity/users/{id}/password`, which answer a service account 403.
+    The third is so that a token scoped `identity:user:update` cannot set an
+    administrator's password and sign in as them
+    ([#1194](https://github.com/sujanto-gaws/kelir/issues/1194)). **That
+    permission still reaches a person's account**: a token holding it can
+    change a person's email address, and their reset link then goes there.
+    Grant it narrowly (User Manual §11.7).
+  - A document a service account submits into a step assigned to the
+    document's *owner* is refused, since it can be given no task.
   - There is no screen for it yet. See the User Manual §11.7, and the upgrade
     notes on who may use it and on rollback.
 - **A form or workflow definition write can be checked without storing it**
