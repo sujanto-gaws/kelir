@@ -547,6 +547,12 @@ fn without_caching(api: Router<AppState>) -> Router<AppState> {
         .layer(axum::middleware::from_fn(
             crate::middleware::dry_run::refuse_a_stray_dry_run,
         ))
+        // `Deprecation` and `Sunset` on a deprecated operation's answers,
+        // its refusals included (policy §3.2, #1205). Outside the layer
+        // above, so a stray `dryRun`'s 422 on such an operation carries them.
+        .layer(axum::middleware::from_fn(
+            crate::middleware::deprecation::announce_deprecations,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             NO_STORE,
