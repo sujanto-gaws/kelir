@@ -241,6 +241,16 @@ a major version (release process §1).
   `false` is the write as before; any other value is 422 `INVALID_TYPE` at
   `dryRun`. The flag and the `DryRunReport` answer are in the OpenAPI
   document on all six operations.
+  - **A flag that would be ignored is refused, so a caller who asked only to
+    check never writes**
+    ([#1196](https://github.com/sujanto-gaws/kelir/issues/1196)).
+    Every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/v1` answers 422
+    `NOT_ALLOWED`, naming the key as sent, when the query carries `dryRun` on
+    a route that does not take it (a publish, a delete, any other module's
+    write) or a key that reads as it (`dryrun`, `DryRun`, `dry_run`,
+    `dry-run`). Nothing is done. The refusal comes before authentication and
+    routing. A client that sent such a key by habit on other writes must
+    drop it.
 
 - **A published form revision can be deprecated**
   ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139), K3,

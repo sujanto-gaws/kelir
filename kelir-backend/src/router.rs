@@ -542,6 +542,11 @@ pub fn create_router(state: AppState) -> Router {
 /// the nest it describes; this keeps the rule the router's shape.
 fn without_caching(api: Router<AppState>) -> Router<AppState> {
     api.fallback(api_not_found)
+        // Under the header's layer, so its 422 carries `no-store` too. A
+        // write with a stray `dryRun` is refused before it is routed (#1196).
+        .layer(axum::middleware::from_fn(
+            crate::middleware::dry_run::refuse_a_stray_dry_run,
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             NO_STORE,
