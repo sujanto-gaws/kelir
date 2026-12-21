@@ -189,3 +189,146 @@ async fn a_dry_run_racing_a_real_write_neither_deadlocks_nor_stores() {
         assert_eq!(published.body["data"]["status"], "ACTIVE");
     }
 }
+
+/// One refusal: 422, naming the key as it was sent, `NOT_ALLOWED`.
+fn refused_as_stray(response: &common::TestResponse, key: &str, what: &str) {
+    assert_eq!(response.status, 422, "{what}: {}", response.body);
+    let details = response.body["error"]["details"]
+        .as_array()
+        .expect("details");
+    assert_eq!(details.len(), 1, "{what}: {}", response.body);
+    assert_eq!(details[0]["path"], key, "{what}");
+    assert_eq!(details[0]["code"], "NOT_ALLOWED", "{what}");
+}
+
+/// [#1196](https://github.com/sujanto-gaws/kelir/issues/1196): a caller who
+/// asked only to check never writes. The flag misspelt on a route that takes
+/// it, and the flag spelt right on a route that does not, are both refused
+/// with nothing done; the flag where it is taken still checks.
+#[tokio::test]
+async fn a_dry_run_flag_that_would_be_ignored_is_refused_and_nothing_is_written() {
+    let app = TestApp::spawn().await;
+    let token = app.administrator_token().await;
+    let form_id = stored(&app, &token, FORMS, form("stray_form", 1)).await;
+    let workflow_id = stored(&app, &token, DEFINITIONS, workflow("stray_flow")).await;
+    let before = ledger(&app).await;
+    let lists: i64 = sqlx::query_scalar("SELECT count(*) FROM rad_lists")
+        .fetch_one(&app.pool)
+        .await
+        .expect("count lists");
+
+    // Misspelt on the six, with a body the write would have stored.
+    for key in ["dryrun", "DryRun", "dry_run", "dry-run"] {
+        for (method, uri, body) in [
+            (Method::POST, FORMS.to_owned(), form("stray_other", 1)),
+            (
+                Method::PUT,
+                format!("{FORMS}/{form_id}"),
+                form("stray_form", 2),
+            ),
+            (
+                Method::POST,
+                format!("{FORMS}/{form_id}/revisions"),
+                form("stray_form", 2),
+            ),
+            (
+                Method::POST,
+                DEFINITIONS.to_owned(),
+                workflow("stray_flow_other"),
+            ),
+            (
+                Method::PUT,
+                format!("{DEFINITIONS}/{workflow_id}"),
+                workflow("stray_flow"),
+            ),
+            (
+                Method::POST,
+                format!("{DEFINITIONS}/{workflow_id}/revisions"),
+                workflow("stray_flow"),
+            ),
+        ] {
+            let uri = format!("{uri}?{key}=true");
+            let answer = app.send(method, &uri, Some(&token), Some(body)).await;
+            refused_as_stray(&answer, key, &uri);
+        }
+    }
+    // The right one beside a wrong one is still refused, for the wrong one.
+    let uri = format!("{FORMS}?dryRun=true&dryrun=true");
+    let answer = app
+        .send(
+            Method::POST,
+            &uri,
+            Some(&token),
+            Some(form("stray_other", 1)),
+        )
+        .await;
+    refused_as_stray(&answer, "dryrun", &uri);
+
+    // Spelt right where it is not taken: a publish, a delete, another module.
+    for (method, uri, body) in [
+        (Method::POST, format!("{FORMS}/{form_id}/publish"), None),
+        (Method::DELETE, format!("{FORMS}/{form_id}"), None),
+        (
+            Method::POST,
+            format!("{DEFINITIONS}/{workflow_id}/publish"),
+            None,
+        ),
+        (Method::DELETE, format!("{DEFINITIONS}/{workflow_id}"), None),
+        (
+            Method::POST,
+            "/api/v1/rad/lists".to_owned(),
+            Some(json!({})),
+        ),
+    ] {
+        let uri = dry(&uri);
+        let answer = app.send(method, &uri, Some(&token), body).await;
+        refused_as_stray(&answer, "dryRun", &uri);
+    }
+    // Whoever sent it: refused before the token is read.
+    let answer = app
+        .send(
+            Method::POST,
+            &dry("/api/v1/rad/lists"),
+            None,
+            Some(json!({})),
+        )
+        .await;
+    refused_as_stray(&answer, "dryRun", "no token");
+
+    assert_eq!(ledger(&app).await, before, "a refused write wrote");
+    let lists_after: i64 = sqlx::query_scalar("SELECT count(*) FROM rad_lists")
+        .fetch_one(&app.pool)
+        .await
+        .expect("count lists");
+    assert_eq!(lists_after, lists);
+    for uri in [
+        format!("{FORMS}/{form_id}"),
+        format!("{DEFINITIONS}/{workflow_id}"),
+    ] {
+        let read = app.send(Method::GET, &uri, Some(&token), None).await;
+        assert_eq!(read.status, 200, "{uri}: {}", read.body);
+        assert_eq!(read.body["data"]["status"], "DRAFT", "{uri}");
+    }
+
+    // The flag where it is taken still checks and stores nothing, and a read
+    // is not this rule's to refuse.
+    let checked = app
+        .send(
+            Method::POST,
+            &dry(FORMS),
+            Some(&token),
+            Some(form("stray_other", 1)),
+        )
+        .await;
+    reported(&checked, FORMS);
+    assert_eq!(ledger(&app).await, before);
+    let read = app
+        .send(
+            Method::GET,
+            &format!("{FORMS}/{form_id}?dryrun=true"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(read.status, 200, "{}", read.body);
+}
