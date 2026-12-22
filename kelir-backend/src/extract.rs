@@ -212,7 +212,10 @@ where
 /// parameter is given ([`query_rejection`], #122), so `?dryRun=yes` never stores what the caller
 /// meant only to check. Only `dryRun` is read: a query string these routes
 /// never took is still ignored, a NUL in another key included, so a write
-/// without the flag answers exactly as before. Not a [`QueryParams`] for that
+/// without the flag answers exactly as before. **A key that only reads as the
+/// flag, and the flag on a route without this extractor, never get this far**:
+/// `middleware::dry_run` refuses both on every write (#1196). Not a
+/// [`QueryParams`] for that
 /// reason, and because `list_route_refusals.rs` counts those as list routes.
 ///
 /// [#1140]: https://github.com/sujanto-gaws/kelir/issues/1140
@@ -227,7 +230,9 @@ pub struct DryRunQuery {
     /// `true`: check the write and store nothing. The answer is 200
     /// `DryRunReport` when the save would succeed, or the refusal the write
     /// itself would give. `true` and `false` are the only values; any other is
-    /// a 422 `INVALID_TYPE` at `dryRun`.
+    /// a 422 `INVALID_TYPE` at `dryRun`. A write that does not document this
+    /// parameter refuses it, and every write refuses a misspelling of it
+    /// (`dryrun`, `dry_run`), 422 `NOT_ALLOWED`: the flag is never ignored.
     pub dry_run: Option<bool>,
 }
 

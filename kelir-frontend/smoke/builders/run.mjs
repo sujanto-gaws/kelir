@@ -9,9 +9,12 @@
  *
  *     cd kelir-frontend && npm run smoke:builders
  *
- * What it proves is what the workspace link cannot: the `exports` map, the
- * `files` list and the peers are enough on their own, outside Kelir's Vite
- * config, its tsconfig and its source tree.
+ * What it proves is what the workspace link cannot: the `exports` map and the
+ * `files` list are enough on their own, outside Kelir's Vite config, its
+ * tsconfig and its source tree. **It does not prove the declared peers are
+ * enough** (#1198): kelir-frontend's `node_modules` holds every dependency of
+ * the application, so an undeclared one would resolve too. That is
+ * `packages/builders/src/boundary.spec.ts`'s check of the imports by name.
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'

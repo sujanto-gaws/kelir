@@ -167,7 +167,10 @@ async fn deactivate_user(
 #[utoipa::path(
     post, path = "/api/v1/identity/users/{id}/password", tag = "identity",
     request_body = SetPasswordRequest,
-    responses((status = 204, description = "Password set; every refresh token for that user is revoked. An access token already issued remains valid until it expires, at most 15 minutes after issue.")),
+    responses(
+        (status = 204, description = "Password set; every refresh token for that user is revoked. An access token already issued remains valid until it expires, at most 15 minutes after issue."),
+        (status = 403, description = "The caller lacks `identity:user:update`, or is a service account: a person's password is set by a person")
+    ),
     security(("bearer" = []))
 )]
 async fn set_password(
@@ -371,7 +374,7 @@ async fn list_delegations(
     request_body = CreateDelegationRequest,
     responses(
         (status = 201, description = "Opened, in the caller's own name", body = Delegation),
-        (status = 403, description = "Missing identity:delegation:create"),
+        (status = 403, description = "Missing identity:delegation:create, or the caller is a service account: it is given no task, so it has none to hand over"),
         (status = 422, description = "The delegate is not an active user in this tenant, \
                                       the window has already ended or ends before it starts, \
                                       or the scope names something this engine cannot honour")

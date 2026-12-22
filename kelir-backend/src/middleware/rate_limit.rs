@@ -47,7 +47,10 @@ use crate::state::AppState;
 /// hits the lockout — which explains itself — rather than a bare 429.
 pub const MAX_ATTEMPTS: u32 = 10;
 
-/// The sliding window failures are counted in.
+/// The window failures are counted in. **Fixed, not sliding** (#1195): it
+/// starts at a key's first failure and the count resets when it ends, so up
+/// to `2 * (MAX_ATTEMPTS - 1)` failures across two windows pass. See
+/// [`RateLimiter`].
 pub const WINDOW: Duration = Duration::from_secs(60);
 
 /// How long a key stays blocked once it exceeds the limit.

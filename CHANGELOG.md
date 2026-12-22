@@ -12,11 +12,17 @@ a major version (release process §1).
 
 ### Upgrade notes
 
-- **A workflow whose guard or action has a priority outside 0–32767 is
-  refused at its next save or publish**
-  ([#1167](https://github.com/sujanto-gaws/kelir/issues/1167), JWSS R-30). A
-  published definition keeps running as it is. Before upgrading, find any
-  with, against the database:
+- **A workflow whose guard or action has a priority that is not a whole
+  number from 0 to 32767 is refused at its next save that sends the
+  definition, or at its publish**
+  ([#1167](https://github.com/sujanto-gaws/kelir/issues/1167), JWSS R-30;
+  [#1197](https://github.com/sujanto-gaws/kelir/issues/1197)).
+  A published definition keeps running as it is. **A save that does not send
+  the definition is not refused**: a new revision made with an empty body
+  copies the stored definition as it is, and an edit of the name alone leaves
+  it alone. Such a draft is refused when it is published, so nothing out of
+  range becomes active. Before upgrading, find any with, against the
+  database:
 
   ```sql
   SELECT DISTINCT d.tenant_id, d.workflow_key, d.version, d.status
@@ -24,11 +30,14 @@ a major version (release process §1).
          jsonb_array_elements(coalesce(d.definition_json -> 'transitions', '[]')) t,
          jsonb_array_elements(coalesce(t -> 'guards', '[]') || coalesce(t -> 'actions', '[]')) h
    WHERE d.deleted_at IS NULL
-     AND jsonb_typeof(h -> 'priority') = 'number'
-     AND ((h ->> 'priority')::numeric < 0 OR (h ->> 'priority')::numeric > 32767);
+     AND h ? 'priority'
+     AND (jsonb_typeof(h -> 'priority') <> 'number'
+          OR (h ->> 'priority')::numeric NOT BETWEEN 0 AND 32767
+          OR (h ->> 'priority')::numeric <> trunc((h ->> 'priority')::numeric));
   ```
 
-  Change each priority into the range before its next edit.
+  It lists a priority below 0, above 32767, with a fraction such as `1.5`, or
+  that is not a number. Change each into the range before its next edit.
 - **Copy the shipped `Caddyfile`, and recreate Caddy**
   ([#883](https://github.com/sujanto-gaws/kelir/issues/883)). The compose
   file mounts it from the app directory, and the image does not carry it.
@@ -79,7 +88,14 @@ a major version (release process §1).
   knows nothing of the kind: it lists a service account as an ordinary user,
   may offer it tasks and notify it, and lets an administrator give it an
   address and reset its password. An account set `INACTIVE` first is kept out
-  of most of that. A tenant created while rolled back has the six permissions
+  of most of that. **Two things `1.0.0` did then outlast the upgrade back**
+  ([#1195](https://github.com/sujanto-gaws/kelir/issues/1195);
+  read in the code, not run). An access token `1.0.0` issued to a service
+  account that signed in there works for up to 15 minutes after upgrading
+  again, with the permissions of the account's roles and no token's scope. And
+  a task `1.0.0` assigned to a service account by name can be decided with
+  that account's API token. Before upgrading again, reassign such tasks, and
+  wait 15 minutes after the last sign-in `1.0.0` gave one. A tenant created while rolled back has the six permissions
   on its `ROLE-ADMIN`, since `1.0.0` does not withhold them; revoke them after
   upgrading again.
 - **A tenant created before the upgrade, other than the system tenant, does
@@ -100,14 +116,25 @@ a major version (release process §1).
   integration that creates types with a hyphen, a space or more than 60
   characters in `typeCode`, or writes a `category` such as `Procurement`, now
   gets a 422: see *Changed*. Types already stored need no change. To list the
-  ones holding a value that could not be written today:
+  ones holding a value that could not be written today
+  ([#1197](https://github.com/sujanto-gaws/kelir/issues/1197)):
 
   ```sql
   SELECT tenant_id, type_code, category FROM document_types
   WHERE deleted_at IS NULL
-    AND (upper(type_code) !~ '^[A-Z][A-Z0-9_]*$' OR length(type_code) > 60
-         OR category !~ '^[A-Z][A-Z0-9_]*$');
+    AND (translate(type_code, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+           COLLATE "C" !~ '^[A-Z][A-Z0-9_]*$'
+         OR length(type_code) > 60
+         OR (btrim(category, E' \t\n\r') <> ''
+             AND btrim(category, E' \t\n\r') COLLATE "C" !~ '^[A-Z][A-Z0-9_]*$'));
   ```
+
+  The code is upper-cased in ASCII only, as the API does it, so a letter
+  outside ASCII is listed whatever the database's locale makes of it. A
+  category is trimmed first and an empty one is not listed, as the API takes
+  both. One difference remains: a category that is only invisible characters,
+  or padded with whitespace other than spaces, tabs and line ends, is listed
+  though the API would accept it.
 
 ### Added
 
@@ -183,7 +210,10 @@ a major version (release process §1).
   published, carries the platform version, bumped with the other two (release
   process §1), and declares its ten runtime libraries as peer dependencies at
   exactly `kelir-frontend`'s ranges, with `ajv` an optional one for
-  `./testing`. Kelir makes no stability promise for its
+  `./testing`: a consumer that imports that subpath at all must install
+  `ajv`, the keyboard helper included
+  ([#1198](https://github.com/sujanto-gaws/kelir/issues/1198)).
+  Kelir makes no stability promise for its
   API. The image context, the one lock and CI's cache path are unchanged; the
   Dockerfile copies the package's manifest before `npm ci`.
 
@@ -211,11 +241,24 @@ a major version (release process §1).
   - **A scope holds only what the account and the issuer both hold**, and
     never `identity:service-account:*`.
   - **Ten refused tokens in a minute** block API tokens from that address for
-    15 minutes, 429, and nobody's sign-in.
+    15 minutes, 429, and nobody's sign-in. **A refused token need not be a
+    real one**: any credential starting `kelir_sat_` counts, so ten made-up
+    ones block every pipeline at that address
+    ([#1195](https://github.com/sujanto-gaws/kelir/issues/1195)).
+    Behind a reverse proxy, set `KELIR_TRUSTED_PROXY_HOPS` (Installation
+    guide §7.1), or every client is one address. The minute is a fixed
+    window, so up to 18 refusals across two of them pass.
   - Every route that takes an access token takes an API token, except
-    `POST /auth/change-password` and `POST /identity/delegations`, which
-    answer a service account 403. A document it submits into a step assigned
-    to the document's *owner* is refused, since it can be given no task.
+    `POST /auth/change-password`, `POST /identity/delegations` and
+    `POST /identity/users/{id}/password`, which answer a service account 403.
+    The third is so that a token scoped `identity:user:update` cannot set an
+    administrator's password and sign in as them
+    ([#1194](https://github.com/sujanto-gaws/kelir/issues/1194)). **That
+    permission still reaches a person's account**: a token holding it can
+    change a person's email address, and their reset link then goes there.
+    Grant it narrowly (User Manual §11.7).
+  - A document a service account submits into a step assigned to the
+    document's *owner* is refused, since it can be given no task.
   - There is no screen for it yet. See the User Manual §11.7, and the upgrade
     notes on who may use it and on rollback.
 - **A form or workflow definition write can be checked without storing it**
@@ -234,6 +277,16 @@ a major version (release process §1).
   `false` is the write as before; any other value is 422 `INVALID_TYPE` at
   `dryRun`. The flag and the `DryRunReport` answer are in the OpenAPI
   document on all six operations.
+  - **A flag that would be ignored is refused, so a caller who asked only to
+    check never writes**
+    ([#1196](https://github.com/sujanto-gaws/kelir/issues/1196)).
+    Every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/v1` answers 422
+    `NOT_ALLOWED`, naming the key as sent, when the query carries `dryRun` on
+    a route that does not take it (a publish, a delete, any other module's
+    write) or a key that reads as it (`dryrun`, `DryRun`, `dry_run`,
+    `dry-run`). Nothing is done. The refusal comes before authentication and
+    routing. A client that sent such a key by habit on other writes must
+    drop it.
 
 - **A published form revision can be deprecated**
   ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139), K3,
@@ -363,6 +416,17 @@ a major version (release process §1).
   stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
   nothing Kelir accepts or refuses changes.
 
+- **PMS 1.1.0 closes its last three open points**, all on code plugins (PMS
+  R-3, §2.1, S5 and S6), by the product owner's rulings of 2026-12-21. Every
+  regular file in a code plugin's built package is in the checksum listing,
+  and a package holding a symlink is refused. A path in a built package is
+  segments of ASCII letters, digits, `.`, `_` and `-` joined by `/`, and two
+  paths that differ only in letter case are refused. An `events` entry
+  requires a `backend` entrypoint, in a manifest that declares 1.0.x as well.
+  No point of 1.1.0 is open. The version
+  stays 1.1.0 and the meta-schema is unchanged; no Kelir code reads PMS, so
+  nothing Kelir accepts or refuses changes.
+
 ### Fixed
 
 - **A `regex` rule's `flags` holds only `i`, `m` and `s`, each at most once**
@@ -391,8 +455,8 @@ a major version (release process §1).
   Each now reads back inside its transaction, before the commit; opening a
   delegation window, whose insert committed on its own, is now one
   transaction. Shapes, statuses, refusals and audit events are unchanged.
-  Submitting a document and creating one still read back after the commit,
-  and #1061 stays open for them.
+  Submitting a document and creating one were left as they were by this
+  change; the next entry moves them too, and closes #1061.
 
 - **Nothing that can fail stands between a commit and its audit row, and
   five deletes record what they deleted**
@@ -624,6 +688,25 @@ a major version (release process §1).
   `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
   advisories under *Known limitations* ignored.
 
+- **`parse5` and `semver` move past two advisories published after the
+  freeze** ([#836](https://github.com/sujanto-gaws/kelir/issues/836); found by
+  the `v1.1.0` run's audit on 2026-12-22). `parse5` 8.0.1 to 8.1.1 closes
+  GHSA-wp8c-jm64-5g84, a denial of service rated high, and `semver` 7.8.5 to
+  7.8.6 closes GHSA-rfgr-cjwv-66j6, a regular-expression denial of service.
+  Both are development dependencies: `parse5` is reached through `jsdom`, the
+  unit tests' browser, and `semver` through `eslint-plugin-vue`. **Neither
+  reaches the built bundle**, and `npm audit --omit=dev` found nothing before
+  or after. A lock-only change, with `entities` moving to 9.0.0 under
+  `parse5`; no declared range changes. `npm audit` is back to the four under
+  *Known limitations*.
+
+- **`serde`, `serde_core` and `serde_derive` move off their yanked 1.0.229**
+  ([#1200](https://github.com/sujanto-gaws/kelir/issues/1200), verification
+  record 30). They are on every shipped path, and `cargo audit` warned that
+  1.0.229 is yanked. A lock-only `cargo update -p serde -p serde_core -p
+  serde_derive` takes each to 1.0.230; nothing else moves. It was a warning,
+  not an advisory.
+
 - **`pin-project-lite` moves off its yanked 0.2.17**
   ([#1066](https://github.com/sujanto-gaws/kelir/issues/1066)). It is on a
   shipped path, through `event-listener` to `sqlx-core`, and `cargo audit`
@@ -709,6 +792,32 @@ a major version (release process §1).
   as CommonMark has it, only on a line of its opener's character, at least as
   long, with nothing after it but spaces or tabs; it still opens on any fence
   line. No commit message on `main` changes verdict.
+
+- **Two record gates read six more citation forms and eight more split
+  labels** ([#1192](https://github.com/sujanto-gaws/kelir/issues/1192),
+  [#1193](https://github.com/sujanto-gaws/kelir/issues/1193), verification
+  record 30's findings 1 and 2). The release gate's rules 6, 13 and 14
+  returned no citation for an angle-bracket path whose fragment or query
+  holds `href=`, and for a destination with a backslash escape before `#`,
+  `?` or `/`. The sprint-report gate's status rule 1 read *author-verified*
+  where a renderer shows *author-unverified* or two words: across a block
+  nested in a tight list item, across a `<br>`, an `<img>` or a Markdown
+  image, across an element the reading drops, and where a `</span>` sits
+  inside an attribute. Each form is pinned by a test with controls. No
+  record or report on `main` had any of them. Release-gate controls, with no
+  SRS requirement.
+
+- **The API Stability Policy says what is built**
+  ([#1199](https://github.com/sujanto-gaws/kelir/issues/1199), verification
+  record 30's finding 8). Five statements went further than the code or the
+  sister documents: §4.1's "the one exception" is three (§4.2, §5 and §1.2's
+  two refusals), and Release Process §1 names the same three; §1.4 names the
+  answers that come before an empty 404 or 405; §2.3 says a paged list adds
+  `meta`, and three lists answer an array alone; Naming Convention §5 no
+  longer says "without exception"; and the two follow-ups the policy names
+  have issues, [#1205](https://github.com/sujanto-gaws/kelir/issues/1205) and
+  [#1206](https://github.com/sujanto-gaws/kelir/issues/1206), both open at this
+  release. Text only.
 
 - **Rule 10 refuses a block-quoted follow-ups label with no list marker**
   ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)). Test tooling
@@ -811,7 +920,7 @@ a major version (release process §1).
 
 - **A render detail on the opening sort's key or direction is shown under its
   input** ([#871](https://github.com/sujanto-gaws/kelir/issues/871),
-  FR-RAD-004). `render::plan` names `defaultSort.0.key` or `defaultSort.0.dir`
+  FR-RAD-003). `render::plan` names `defaultSort.0.key` or `defaultSort.0.dir`
   when it refuses one half of the sort, and the List Builder showed only a
   detail on `defaultSort` itself, so these were in the render panel alone. The
   key's detail is now under *Opens sorted by* and the direction's under
@@ -1015,6 +1124,32 @@ a major version (release process §1).
   shipped (`sqlx-sqlite` is off), and its fix needs a newer `sqlx`.
   `chrono` RUSTSEC-2026-0543 and `humantime` RUSTSEC-2026-0542 (still through
   `object_store`) are *unmaintained* warnings with no patched version.
+- **Limitations of 1.0.0 that still stand.** `[1.0.0]`'s *Known
+  limitations* gives each in full; these are the ones this release does not
+  close, read on 2026-12-22:
+  - PostgreSQL 16 and 17 are the only databases, and Safari is untested
+    (decision **D-153**).
+  - NFR-AVA-004's 99.5% uptime is an operating target, not drilled (decision
+    **D-148**).
+  - Restore time grows with the number of objects
+    ([#1038](https://github.com/sujanto-gaws/kelir/issues/1038)).
+  - FR-RAD-001's entity definitions are tables only (decision **D-124**).
+  - No walk holds a 403 on every API operation, and CI runs no dependency
+    audit, secret scan or TLS check
+    ([#838](https://github.com/sujanto-gaws/kelir/issues/838),
+    [#839](https://github.com/sujanto-gaws/kelir/issues/839), decision
+    **D-151** C).
+  - An engine-driven status change writes no audit row on the document
+    ([#1005](https://github.com/sujanto-gaws/kelir/issues/1005), decision
+    **D-156**, NFR-AUD-001).
+  - [#1067](https://github.com/sujanto-gaws/kelir/issues/1067) and
+    [#1080](https://github.com/sujanto-gaws/kelir/issues/1080) are open as
+    `[1.0.0]` describes them.
+  - Two backends are not a supported shipped configuration.
+
+  The claim race of [#909](https://github.com/sujanto-gaws/kelir/issues/909) is no
+  longer waiting for a lock: decision **D-165** A builds none, and the
+  finder of #893, under *Fixed*, is the remedy.
 - **Four moderate npm advisories stay, all dev-only and in the unit tests'
   tooling** ([#836](https://github.com/sujanto-gaws/kelir/issues/836),
   [#1066](https://github.com/sujanto-gaws/kelir/issues/1066), 2026-12-12).

@@ -28,7 +28,8 @@
 //! | the prefix and the secret matched in any case | `a_secret_is_matched_exactly_and_takes_no_other_credential_with_it` |
 //! | a refused token not audited | `a_refusal_is_audited_under_the_account_and_no_row_or_later_answer_holds_the_secret`, `a_token_is_rotated_with_both_live_and_the_old_one_stops_when_it_is_revoked` |
 //! | the secret stored as the token's name | `a_refusal_is_audited_under_the_account_and_no_row_or_later_answer_holds_the_secret`, `a_token_is_refused_without_an_expiry_in_range_or_with_a_scope_either_side_lacks` |
-//! | `require_person` admits everybody | `a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_password`, `a_service_account_holding_a_role_is_neither_told_of_its_tasks_nor_offered_them` |
+//! | `require_person` admits everybody | `a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_password`, `a_service_account_holding_a_role_is_neither_told_of_its_tasks_nor_offered_them`, `a_token_that_may_update_users_cannot_set_a_persons_password` |
+//! | `set_password` without `require_person` | `a_token_that_may_update_users_cannot_set_a_persons_password` |
 //! | the withheld list without the family | `a_provisioned_tenants_administrator_is_created_without_the_family` |
 //! | `PERSON` dropped from `find_credentials_by_username`; or `set_password_hash` | `a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_password` |
 //! | `PERSON` dropped from the email search of `list_users`; or `count_users` | `an_account_is_created_read_changed_and_deleted_and_each_is_audited_with_its_values` |
@@ -805,6 +806,50 @@ async fn a_service_account_is_counted_where_a_reference_is_protected_and_not_whe
 
 /// One approval, assigned as `assignment` says, and a document submitted into
 /// it by `submitter`. The submission's answer and the document's id.
+/// [#1194](https://github.com/sujanto-gaws/kelir/issues/1194): the permission
+/// is not enough when a token holds it. The password it was refused is not the
+/// administrator's, the one they had still is, and nothing was audited. A
+/// person holding the same permission still sets one.
+#[tokio::test]
+async fn a_token_that_may_update_users_cannot_set_a_persons_password() {
+    let (app, admin, _, _) = ready("ci.reset").await;
+    let updater = role(&app, "ROLE-USER-UPDATER", &["identity:user:update"]).await;
+    let ci = account(&app, &admin, "ci.updater", &[updater]).await;
+    let (_, secret) = token(&app, &admin, ci, &["identity:user:update"]).await;
+    let target = person(&app, SYSTEM_TENANT_ID, "set.target", &[]).await;
+    let named = "SELECT id FROM users WHERE tenant_id = $1 AND username = $2";
+    let administrator: Uuid = sqlx::query_scalar(named)
+        .bind(SYSTEM_TENANT_ID)
+        .bind(ADMIN_USERNAME)
+        .fetch_one(&app.pool)
+        .await
+        .expect("the administrator");
+
+    let changed = "SELECT count(*) FROM audit_events \
+                   WHERE object_id = $1 AND event_type = 'User.PasswordChanged'";
+    for id in [administrator, target] {
+        let uri = format!("{USERS}/{id}/password");
+        let body = json!({ "password": "a-password-from-a-token" });
+        must(&app, &secret, POST, &uri, body, 403).await;
+        assert_eq!(one::<i64>(&app, changed, id).await, 0, "{id}");
+    }
+    let body = json!({ "username": ADMIN_USERNAME, "password": "a-password-from-a-token" });
+    assert_eq!(app.post(LOGIN, None, body).await.status, 401);
+    let body = json!({ "username": ADMIN_USERNAME, "password": ADMIN_PASSWORD });
+    assert_eq!(app.post(LOGIN, None, body).await.status, 200);
+
+    // The token is live and its scope is read: what it may do, it does.
+    let uri = format!("{USERS}/{target}");
+    let body = json!({ "displayName": "Renamed By A Pipeline" });
+    must(&app, &secret, PUT, &uri, body, 200).await;
+
+    // A person with the permission is not refused.
+    let uri = format!("{USERS}/{target}/password");
+    let body = json!({ "password": "a-password-from-a-person" });
+    must(&app, &admin, POST, &uri, body, 204).await;
+    assert_eq!(one::<i64>(&app, changed, target).await, 1);
+}
+
 async fn submitted(
     app: &TestApp,
     admin: &str,

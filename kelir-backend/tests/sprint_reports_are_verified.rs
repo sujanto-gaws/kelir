@@ -723,6 +723,12 @@ fn verified_sprints() -> BTreeSet<u32> {
 /// counted, shown or not. A label in a code span or a fenced block is shown,
 /// and is said.
 ///
+/// **What stands between two words keeps them apart** (#1193): the start and
+/// the end of every block, a `<br>`, a picture, and an element this reading
+/// drops. So a label split by any of them is not said, and
+/// `author-<span style="…">un</span>verified`, which GitHub shows as
+/// `author-unverified`, is not read as the label.
+///
 /// **Two limits, both of which refuse a label a reader sees.** The raw text of
 /// an HTML block is not read, so `<p>author-verified</p>` does not say it; and
 /// a line that *starts* with a comment is an HTML block to its end, so the
@@ -964,6 +970,17 @@ impl Reader {
         }
     }
 
+    /// Something stands here that is not text: a picture, a line break, or
+    /// an element this reading drops. The words either side do not join.
+    fn mark(&mut self) {
+        self.rendered.whole.push(' ');
+
+        if self.in_scope {
+            self.rendered.visible.push(' ');
+            self.rendered.prose.push(' ');
+        }
+    }
+
     fn open_link(&mut self, anchor: bool, target: Option<String>) {
         self.links.push(OpenLink {
             anchor,
@@ -1003,8 +1020,10 @@ impl Reader {
     /// a quiet pass. An `<a href>` is read as a Markdown link is: its `href` is
     /// a target and its text a label.
     fn html(&mut self, html: &str) {
-        let tag =
-            Regex::new(r"<(/?)([A-Za-z][A-Za-z0-9-]*)([^>]*)>").expect("the tag pattern compiles");
+        // **An attribute's value may hold a `>`** (#1193): `<b title="x></span>">`
+        // is one tag, and the `</span>` inside its quotes closes nothing.
+        let tag = Regex::new(r#"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>"#)
+            .expect("the tag pattern compiles");
         let hides = Regex::new(r"(?i)\b(?:hidden|style)\b").expect("the hiding pattern compiles");
         let href = Regex::new(r#"(?i)\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
             .expect("the href pattern compiles");
@@ -1013,11 +1032,22 @@ impl Reader {
             let closing = !found[1].is_empty();
             let name = found[2].to_ascii_lowercase();
             let attributes = &found[3];
-            let opens = !closing && !VOID_ELEMENTS.contains(&name.as_str());
+            let void = VOID_ELEMENTS.contains(&name.as_str());
+            let opens = !closing && !void;
+
+            // A void element stands where it is written: `<br>` ends the
+            // line and an `<img>` is a picture between the words either side
+            // (#1193). `<wbr>` alone shows nothing and joins them.
+            if void && name != "wbr" {
+                self.mark();
+            }
 
             if closing {
                 if let Some(at) = self.hidden.iter().rposition(|open| *open == name) {
                     self.hidden.truncate(at);
+                    if self.hidden.is_empty() {
+                        self.mark();
+                    }
                 } else if name == "a" && self.hidden.is_empty() {
                     self.close_link(true);
                 }
@@ -1028,6 +1058,11 @@ impl Reader {
             } else if opens
                 && (UNRENDERED_ELEMENTS.contains(&name.as_str()) || hides.is_match(attributes))
             {
+                // What is dropped leaves a mark, so the words either side of
+                // it do not join into one the reader never saw (#1193):
+                // GitHub strips `style`, and shows `author-unverified` where
+                // `author-<span style="…">un</span>verified` is typed.
+                self.mark();
                 self.hidden.push(name);
             } else if name == "a" && opens {
                 let target = href.captures(attributes).map(|found| {
@@ -1076,7 +1111,10 @@ fn rendered(report: &str) -> Rendered {
             Event::Start(Tag::Heading {
                 level: HeadingLevel::H1 | HeadingLevel::H2,
                 ..
-            }) => reader.heading = Some(String::new()),
+            }) => {
+                reader.gap();
+                reader.heading = Some(String::new());
+            }
             Event::End(TagEnd::Heading(HeadingLevel::H1 | HeadingLevel::H2)) => {
                 if let Some(heading) = reader.heading.take() {
                     reader.in_scope = heading.trim().starts_with("Scope Status");
@@ -1088,7 +1126,10 @@ fn rendered(report: &str) -> Rendered {
             }
             Event::Text(text) => reader.text(&text, false),
             Event::Code(code) => reader.text(&code, true),
-            Event::Start(Tag::HtmlBlock) => reader.html_block = Some(String::new()),
+            Event::Start(Tag::HtmlBlock) => {
+                reader.gap();
+                reader.html_block = Some(String::new());
+            }
             Event::End(TagEnd::HtmlBlock) => {
                 if let Some(block) = reader.html_block.take() {
                     reader.html(&block);
@@ -1104,9 +1145,31 @@ fn rendered(report: &str) -> Rendered {
                 reader.open_link(false, Some(dest_url.into_string()));
             }
             Event::End(TagEnd::Link) => reader.close_link(false),
-            Event::Start(Tag::Image { .. }) => reader.in_image += 1,
+            Event::Start(Tag::Image { .. }) => {
+                reader.mark();
+                reader.in_image += 1;
+            }
             Event::End(TagEnd::Image) => reader.in_image = reader.in_image.saturating_sub(1),
-            Event::Start(Tag::CodeBlock(_)) => reader.in_code_block += 1,
+            Event::Start(Tag::CodeBlock(_)) => {
+                reader.gap();
+                reader.in_code_block += 1;
+            }
+            // **A block starts on a line of its own, as it ends on one**
+            // (#1193). A tight list item holds text with no paragraph around
+            // it, so a list, quote, heading or fenced block nested in the
+            // item used to join the item's last word.
+            Event::Start(
+                Tag::Paragraph
+                | Tag::Heading { .. }
+                | Tag::BlockQuote(_)
+                | Tag::List(_)
+                | Tag::Item
+                | Tag::Table(_)
+                | Tag::TableHead
+                | Tag::TableRow
+                | Tag::TableCell
+                | Tag::FootnoteDefinition(_),
+            ) => reader.gap(),
             Event::End(TagEnd::CodeBlock) => {
                 reader.in_code_block = reader.in_code_block.saturating_sub(1);
                 reader.gap();
@@ -1538,6 +1601,21 @@ fn a_label_split_across_two_blocks_is_not_said() {
         "Closes author-\n===\n\nverified",
         "```\nauthor-\n```\n\nverified",
         "author-\nverified",
+        // #1193, record 30's finding 2: a block nested in a tight list item,
+        // a break, a picture, and what the reading drops.
+        "- author-\n  - verified",
+        "- author-\n  ```\n  verified\n  ```",
+        "- author-\n  > verified",
+        "- author-\n  # verified",
+        "> author-\n> - verified",
+        "author-<br>verified",
+        "author-<br/>verified",
+        "author-<img src=\"./y.png\">verified",
+        "author-<span style=\"color:red\">un</span>verified",
+        "author-<span hidden>un</span>verified",
+        "author-![x](./y.png)verified",
+        "<span hidden><b title=\"x></span>\">author-verified</b></span>",
+        "<span hidden><b title='x></span>'>author-verified</b></span>",
     ] {
         assert_eq!(
             silent_reports(&unverified_report(split), &no_record),
@@ -1550,6 +1628,22 @@ fn a_label_split_across_two_blocks_is_not_said() {
         silent_reports(&unverified_report("author-*verified*"), &no_record).is_empty(),
         "emphasis inside a label does not break the line it stands on"
     );
+
+    // What shows as one word still says it: an inline element that hides
+    // nothing, a `<wbr>`, and a label whole inside a nested block.
+    for shown in [
+        "author-<b>verified</b>",
+        "author-<wbr>verified",
+        "<b title=\"x>\">author-verified</b>",
+        "- closes\n  - author-verified",
+        "- closes\n  > author-verified",
+        "![a chart](./y.png) author-verified",
+    ] {
+        assert!(
+            silent_reports(&unverified_report(shown), &no_record).is_empty(),
+            "a label a reader sees was refused:\n{shown}"
+        );
+    }
 }
 
 /// #468 A. **A phrase in an HTML comment renders as nothing**, so it is not

@@ -5004,12 +5004,13 @@ async fn claimed_while_decidable(
 
 /// Asserts what a write the API accepted left behind on `task`, claimed by
 /// `first_id` while it could be decided: the gate no longer shows it to its
-/// holder, and `second`'s claim answers 422 with the single
+/// holder, it is off their inbox, its page is 404 and each decision they ask
+/// for is refused; and `second`'s claim answers 422 with the single
 /// `allowedBy`/`ASSIGNMENT_UNRESOLVED` detail and writes nothing. `before` is
 /// [`task_holding`] as read before the write, which the write left alone too.
 async fn assert_stranded_by_the_write(
     app: &TestApp,
-    first_id: Uuid,
+    (first_id, first): (Uuid, &str),
     second: &str,
     task: Uuid,
     before: &(Option<Uuid>, String, String, i64),
@@ -5019,6 +5020,21 @@ async fn assert_stranded_by_the_write(
         !is_visible_to(app, first_id, task).await,
         "{case}: the task is still shown to its holder"
     );
+
+    // What Installation guide §9 tells an operator, asked of the API and not
+    // only of the gate (#1200): off the holder's inbox, its page 404, and
+    // every decision refused.
+    for scope in ["open", "overdue"] {
+        let page = inbox_of(app, first, &format!("scope={scope}")).await;
+        assert_eq!(page.status, StatusCode::OK, "{case}: {}", page.body);
+        assert!(
+            !ids_in(&page.body["data"]).contains(&task),
+            "{case}: the task is still on its holder's inbox, ?scope={scope}"
+        );
+    }
+    let page = app.get(&format!("{TASKS}/{task}"), Some(first)).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{case}: {}", page.body);
+    assert_every_decision_refused(app, first, task).await;
 
     let held = task_holding(app, task).await;
     assert_eq!(
@@ -5168,7 +5184,7 @@ async fn a_user_delete_after_a_claim_leaves_a_claimed_task_nobody_can_decide() {
             deleted.body
         );
 
-        assert_stranded_by_the_write(&app, first_id, &second, task, &before, case).await;
+        assert_stranded_by_the_write(&app, (first_id, &first), &second, task, &before, case).await;
     }
 }
 
@@ -5266,7 +5282,7 @@ async fn a_department_delete_after_a_claim_leaves_a_claimed_task_nobody_can_deci
             deleted.body
         );
 
-        assert_stranded_by_the_write(&app, first_id, &second, task, &before, case).await;
+        assert_stranded_by_the_write(&app, (first_id, &first), &second, task, &before, case).await;
     }
 }
 
@@ -5348,7 +5364,15 @@ async fn a_creator_moved_out_of_their_department_after_a_claim_leaves_a_claimed_
         moved.body
     );
 
-    assert_stranded_by_the_write(&app, first_id, &second, task, &before, "OWNER_DEPARTMENT").await;
+    assert_stranded_by_the_write(
+        &app,
+        (first_id, &first),
+        &second,
+        task,
+        &before,
+        "OWNER_DEPARTMENT",
+    )
+    .await;
 }
 
 // ---------------------------------------------------------------------------

@@ -355,6 +355,11 @@ pub async fn set_password(
     new_password: &str,
 ) -> Result<(), AppError> {
     caller.require("identity:user:update")?;
+    // A person's password is set by a person (#1194). An API token scoped
+    // `identity:user:update` could otherwise set an administrator's and sign
+    // in as them, which turns a stored secret into every permission that
+    // person holds, the `identity:service-account:*` family included.
+    caller.require_person()?;
     validate_password_value(new_password)?;
 
     let password = new_password.to_owned();
