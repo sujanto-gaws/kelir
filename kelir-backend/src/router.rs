@@ -477,6 +477,13 @@ impl utoipa::Modify for BearerCredentials {
 /// `/api/v1` (naming convention §5). Phase 2 mounts the module routers onto
 /// `api_v1_router`.
 pub fn create_router(state: AppState) -> Router {
+    // Bound here so the nest below stays on one line:
+    // `tests/caddy_proxies_every_root_route.rs` reads it from this source.
+    let api = without_caching(
+        api_v1_router(state.clone()),
+        crate::middleware::deprecation::DEPRECATED,
+    );
+
     Router::new()
         .route("/health", get(health::healthcheck))
         .route("/health/live", get(health::liveness))
@@ -500,13 +507,7 @@ pub fn create_router(state: AppState) -> Router {
         // - `/api/docs/openapi.json`: the public contract.
         // A route moved into the nest gains the header. The layer is not on
         // the root router, where it would reach all four.
-        .nest(
-            "/api/v1",
-            without_caching(
-                api_v1_router(state.clone()),
-                crate::middleware::deprecation::DEPRECATED,
-            ),
-        )
+        .nest("/api/v1", api)
         // **The one path the nest cannot answer: its own prefix with a
         // trailing slash.** axum maps a nested `"/"` to `/api/v1` and the
         // nest's fallback to `/api/v1` and `/api/v1/{*rest}`, and `{*rest}`
