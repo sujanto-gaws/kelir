@@ -455,8 +455,8 @@ a major version (release process §1).
   Each now reads back inside its transaction, before the commit; opening a
   delegation window, whose insert committed on its own, is now one
   transaction. Shapes, statuses, refusals and audit events are unchanged.
-  Submitting a document and creating one still read back after the commit,
-  and #1061 stays open for them.
+  Submitting a document and creating one were left as they were by this
+  change; the next entry moves them too, and closes #1061.
 
 - **Nothing that can fail stands between a commit and its audit row, and
   five deletes record what they deleted**
@@ -781,6 +781,32 @@ a major version (release process §1).
   long, with nothing after it but spaces or tabs; it still opens on any fence
   line. No commit message on `main` changes verdict.
 
+- **Two record gates read six more citation forms and eight more split
+  labels** ([#1192](https://github.com/sujanto-gaws/kelir/issues/1192),
+  [#1193](https://github.com/sujanto-gaws/kelir/issues/1193), verification
+  record 30's findings 1 and 2). The release gate's rules 6, 13 and 14
+  returned no citation for an angle-bracket path whose fragment or query
+  holds `href=`, and for a destination with a backslash escape before `#`,
+  `?` or `/`. The sprint-report gate's status rule 1 read *author-verified*
+  where a renderer shows *author-unverified* or two words: across a block
+  nested in a tight list item, across a `<br>`, an `<img>` or a Markdown
+  image, across an element the reading drops, and where a `</span>` sits
+  inside an attribute. Each form is pinned by a test with controls. No
+  record or report on `main` had any of them. Release-gate controls, with no
+  SRS requirement.
+
+- **The API Stability Policy says what is built**
+  ([#1199](https://github.com/sujanto-gaws/kelir/issues/1199), verification
+  record 30's finding 8). Five statements went further than the code or the
+  sister documents: §4.1's "the one exception" is three (§4.2, §5 and §1.2's
+  two refusals), and Release Process §1 names the same three; §1.4 names the
+  answers that come before an empty 404 or 405; §2.3 says a paged list adds
+  `meta`, and three lists answer an array alone; Naming Convention §5 no
+  longer says "without exception"; and the two follow-ups the policy names
+  have issues, [#1205](https://github.com/sujanto-gaws/kelir/issues/1205) and
+  [#1206](https://github.com/sujanto-gaws/kelir/issues/1206), both open at this
+  release. Text only.
+
 - **Rule 10 refuses a block-quoted follow-ups label with no list marker**
   ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)). Test tooling
   only. `releases_are_independently_verified.rs` still asked a quoted line for
@@ -882,7 +908,7 @@ a major version (release process §1).
 
 - **A render detail on the opening sort's key or direction is shown under its
   input** ([#871](https://github.com/sujanto-gaws/kelir/issues/871),
-  FR-RAD-004). `render::plan` names `defaultSort.0.key` or `defaultSort.0.dir`
+  FR-RAD-003). `render::plan` names `defaultSort.0.key` or `defaultSort.0.dir`
   when it refuses one half of the sort, and the List Builder showed only a
   detail on `defaultSort` itself, so these were in the render panel alone. The
   key's detail is now under *Opens sorted by* and the direction's under
@@ -1086,6 +1112,32 @@ a major version (release process §1).
   shipped (`sqlx-sqlite` is off), and its fix needs a newer `sqlx`.
   `chrono` RUSTSEC-2026-0543 and `humantime` RUSTSEC-2026-0542 (still through
   `object_store`) are *unmaintained* warnings with no patched version.
+- **Limitations of 1.0.0 that still stand.** `[1.0.0]`'s *Known
+  limitations* gives each in full; these are the ones this release does not
+  close, read on 2026-12-22:
+  - PostgreSQL 16 and 17 are the only databases, and Safari is untested
+    (decision **D-153**).
+  - NFR-AVA-004's 99.5% uptime is an operating target, not drilled (decision
+    **D-148**).
+  - Restore time grows with the number of objects
+    ([#1038](https://github.com/sujanto-gaws/kelir/issues/1038)).
+  - FR-RAD-001's entity definitions are tables only (decision **D-124**).
+  - No walk holds a 403 on every API operation, and CI runs no dependency
+    audit, secret scan or TLS check
+    ([#838](https://github.com/sujanto-gaws/kelir/issues/838),
+    [#839](https://github.com/sujanto-gaws/kelir/issues/839), decision
+    **D-151** C).
+  - An engine-driven status change writes no audit row on the document
+    ([#1005](https://github.com/sujanto-gaws/kelir/issues/1005), decision
+    **D-156**, NFR-AUD-001).
+  - [#1067](https://github.com/sujanto-gaws/kelir/issues/1067) and
+    [#1080](https://github.com/sujanto-gaws/kelir/issues/1080) are open as
+    `[1.0.0]` describes them.
+  - Two backends are not a supported shipped configuration.
+
+  The claim race of [#909](https://github.com/sujanto-gaws/kelir/issues/909) is no
+  longer waiting for a lock: decision **D-165** A builds none, and the
+  finder of #893, under *Fixed*, is the remedy.
 - **Four moderate npm advisories stay, all dev-only and in the unit tests'
   tooling** ([#836](https://github.com/sujanto-gaws/kelir/issues/836),
   [#1066](https://github.com/sujanto-gaws/kelir/issues/1066), 2026-12-12).
