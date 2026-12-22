@@ -15,7 +15,8 @@ The `docs/` folder contains the full design documentation set (see [docs/README.
 - `docs/concepts/` — conceptual foundation: the document-based platform concept, attachments/comments/activity-log design, master data governance (hybrid golden-record + workflow model), and a consolidated sample data structure.
 - `docs/architectures/` — architecture decisions: framework concept, the Kelir module breakdown (backend and frontend), the external-system integration layer, the plugin/extension platform, the OFBiz-style Party master-data model (adopted for supplier, customer, and employee master data), and — as a draft with nothing scheduled — the layering an ERP built on Kelir would take.
 - `docs/requirements/srs.md` — the Software Requirements Specification (FR/NFR IDs, MVP acceptance criteria), v0.5.
-- `docs/design/` — the System Design Document (architecture, stack, module structure, database design, workflow/RAD/integration/plugin/security/API/deployment design, roadmap), v0.1 — the successor of the Solution Blueprint formerly bundled in srs.md — and the Database Schema (column-level DDL for all 95 tables across 16 migrations).
+- `docs/design/` — the System Design Document (architecture, stack, module structure, database design, workflow/RAD/integration/plugin/security/API/deployment design, roadmap), v0.1 — the successor of the Solution Blueprint formerly bundled in srs.md — and the Database Schema (column-level DDL for every table; its own §4 mapping table and closing table count are the authoritative migration list and total, and this file does not restate them). Beside them, a Technical Overview, a Developer Guide and an API Reference, all three derived from the code.
+- `docs/operations/` — installation and deployment, a quick start, and the user manual.
 - `docs/schema/` — the JSON standards family: the JSON Form Schema Standard (JFSS v2.0.1) with its normative meta-schema and rule registries (Calculation v1.7.3, Validation v1.9.0), plus the Workflow Schema (JWSS), Lifecycle Hook Contract (LHCS), Event Envelope Schema (EES), and Document Type Definition Schema (DTDS), each v1.0.0, and the Plugin Manifest Schema (PMS), v1.1.0.
 - `docs/standards/` — the coding standard (Rust backend, Vue 3 frontend, SQL, git), the naming convention (code, database, API, permissions, events, identifiers), the commit message convention (Conventional Commits), the release process (SemVer, changelog, deploy, rollback), and the git workflow (trunk-based branches, PRs, review, squash merges).
 
@@ -62,42 +63,55 @@ The MVP focuses on:
 │   │   ├── 03. Kelir Modules for Interfacing with External Systems.md
 │   │   ├── 04. Kelir Plugin and Extension Management Concept.md
 │   │   ├── 05. Core - Master Data - Party.md
-│   │   └── 06. Building an ERP on Kelir.md
+│   │   ├── 06. Building an ERP on Kelir.md
+│   │   ├── 07. Entity and Business Metadata.md
+│   │   └── adr/                # architecture decision records; docs/README.md indexes them
 │   ├── requirements/
 │   │   └── srs.md
 │   ├── design/
 │   │   ├── 01. System Design Document.md
-│   │   └── 02. Database Schema.md
+│   │   ├── 02. Database Schema.md
+│   │   ├── 03. Technical Overview.md
+│   │   ├── 04. Developer Guide.md
+│   │   └── 05. API Reference.md
+│   ├── operations/
+│   │   ├── 01. Installation and Deployment.md
+│   │   ├── 02. Quick Start.md
+│   │   └── 03. User Manual.md
 │   ├── schema/
 │   │   ├── JSON Form Schema.md
 │   │   ├── jfss-meta-v2.0.1.json
 │   │   ├── JFSS Calculation Rule Registry.md
 │   │   ├── JFSS Validation Rule Registry.md
 │   │   ├── JSON Workflow Schema.md
+│   │   ├── jwss-meta-v1.0.0.json
 │   │   ├── Lifecycle Hook Contract.md
+│   │   ├── lhcs-meta-v1.0.0.json
 │   │   ├── Plugin Manifest Schema.md
 │   │   ├── Event Envelope Schema.md
-│   │   └── Document Type Definition Schema.md
+│   │   ├── Document Type Definition Schema.md
+│   │   └── dtds-meta-v1.0.0.json
 │   └── standards/
 │       ├── 01. Coding Standard.md
 │       ├── 02. Naming Convention.md
 │       ├── 03. Commit Message Convention.md
 │       ├── 04. Release Process.md
-│       └── 05. Git Workflow.md
-├── projects/
+│       ├── 05. Git Workflow.md
+│       ├── 06. Architecture Decision Records.md
+│       └── 07. API Stability Policy.md
+├── projects/                   # see projects/README.md for its own index
 │   ├── README.md
 │   ├── planning/
-│   │   ├── 01. Sprint Plan.md
-│   │   └── 02. Product Backlog.md
 │   ├── status/
-│   │   ├── 00. Status Report Template.md
-│   │   └── 01. Sprint 0 Status.md
 │   ├── retrospectives/
-│   │   └── 00. Retrospective Template.md
-│   └── releases/
-│       └── 00. Release Checklist Template.md
+│   ├── releases/
+│   ├── spikes/
+│   ├── security/
+│   └── verifications/
 ├── kelir-backend/
-│   ├── Cargo.toml
+│   ├── Cargo.toml              # [workspace] root and the kelir-backend package
+│   ├── kelir-schema/           # workspace member: the tenant-free validators (ADR-0053)
+│   ├── .sqlx/                  # the offline query cache the release image builds from
 │   ├── migrations/
 │   │   ├── 0001_core.sql
 │   │   ├── 0002_identity.sql
@@ -119,18 +133,26 @@ The MVP focuses on:
 │   │   ├── 0018_party_code_is_not_released.sql
 │   │   ├── 0019_audit_hash_covers_the_payload.sql
 │   │   ├── 0020_numbering_buckets.sql
-│   │   └── …                   # workflow, attachment, comment, activity/audit,
-│   │                           # notification, integration, plugin — each takes
-│   │                           # the next free number when it is written. The
-│   │                           # Database Schema mapping table is the sequence;
-│   │                           # this tree does not restate it.
+│   │   └── …                   # workflow, attachment, comment, activity,
+│   │                           # notification, outbox, integration, service
+│   │                           # accounts — each took the next free number when
+│   │                           # it was written. The Database Schema mapping
+│   │                           # table is the sequence; this tree does not
+│   │                           # restate it.
 │   └── src/
 │       ├── main.rs
+│       ├── lib.rs
 │       ├── config.rs
 │       ├── db.rs
 │       ├── error.rs
 │       ├── health.rs
 │       ├── router.rs
+│       ├── server.rs
+│       ├── state.rs
+│       ├── extract.rs
+│       ├── response.rs
+│       ├── mail.rs
+│       ├── detached.rs
 │       ├── middleware/
 │       ├── modules/
 │       │   ├── auth/
@@ -143,6 +165,8 @@ The MVP focuses on:
 │       │   ├── document/
 │       │   ├── workflow/
 │       │   ├── task_inbox/
+│       │   ├── hook/
+│       │   ├── outbox/
 │       │   ├── attachment/
 │       │   ├── comment/
 │       │   ├── activity/
@@ -154,10 +178,14 @@ The MVP focuses on:
 │       │   └── plugin/
 │       └── utils/
 ├── kelir-frontend/
-│   ├── package.json
+│   ├── package.json            # an npm workspace root
 │   ├── vite.config.ts
 │   ├── tsconfig.json
 │   ├── index.html
+│   ├── packages/
+│   │   └── builders/           # @kelir/builders: the builders and the form renderer (ADR-0056)
+│   ├── smoke/
+│   │   └── builders/           # the smoke consumer: npm run smoke:builders
 │   └── src/
 │       ├── main.ts
 │       ├── App.vue
@@ -165,15 +193,21 @@ The MVP focuses on:
 │       ├── components/
 │       ├── composables/
 │       ├── features/
+│       │   ├── activity/
+│       │   ├── admin/
+│       │   ├── attachments/
 │       │   ├── auth/
+│       │   ├── comments/
 │       │   ├── dashboard/
 │       │   ├── documents/
-│       │   ├── workflow/
-│       │   ├── tasks/
+│       │   ├── integration/
 │       │   ├── master-data/
-│       │   ├── admin/
 │       │   ├── notifications/
-│       │   └── settings/
+│       │   ├── rad/
+│       │   ├── settings/
+│       │   ├── tasks/
+│       │   ├── workflow/
+│       │   └── workflow-builder/
 │       ├── layouts/
 │       ├── pages/
 │       ├── router/
@@ -192,19 +226,24 @@ The MVP focuses on:
 │   └── view/
 ├── parity/
 │   ├── cases.json
-│   └── expectations.json
+│   ├── expectations.json
+│   ├── forms.json
+│   └── README.md
+├── scripts/                    # CI guard scripts
+├── spikes/                     # throwaway experiments kept for their evidence
 └── deploy/
     ├── docker/
     │   └── docker-compose.yml
-    └── env/
-        └── .env.example
+    ├── env/
+    │   └── .env.example
+    └── staging/                # provisioning, deploy, backup and rehearsal scripts
 ```
 
-Migrations `0001`–`0029` exist. The authoritative
-migration list is the mapping table at the top of
-[docs/design/02. Database Schema.md](docs/design/02.%20Database%20Schema.md) —
-numbers follow the order migrations are applied, so an early arrival shifts
-every later file down.
+The migrations that exist, and their order, are the mapping table at the top of
+[docs/design/02. Database Schema.md](docs/design/02.%20Database%20Schema.md),
+which is the authority; this file deliberately gives no count, because the one
+it gave (`0001`–`0029`) went stale. Numbers follow the order migrations are
+applied, so an early arrival shifts every later file down.
 
 ## Local Development
 
@@ -315,7 +354,7 @@ Done:
 - **Frontend foundation** (Sprint 2) — app shell with navigation and a dark theme, a typed API client that unwraps the response envelope and normalises every failure into an `ApiError`, a login page, and the Tailwind v4 + shadcn-vue baseline
 - **Working repository** (Sprint 0) — protected `main`, CI running fmt, clippy, tests and builds on both stacks plus commit-message validation, and 29 tracked issues across two phase milestones
 
-- **Documentation set** — 26 documents: SRS v0.5, System Design Document v0.1, the column-level database schema (95 tables across 16 migrations), 8 JSON standards, 5 architecture documents, 5 engineering standards, 4 concept documents
+- **Documentation set** — 26 documents: SRS v0.5, System Design Document v0.1, the column-level database schema (its counts are its own §4 and closing total), 8 JSON standards, 5 architecture documents, 5 engineering standards, 4 concept documents
 - **Planning** — sprint plan mapping SDD §14 onto 26 sprints, and a product backlog assigning all 167 functional requirements to epics, items and sprints (144 scheduled, 23 explicitly unscheduled)
 - **Scope decisions D-1…D-5 resolved** (2026-08-11) — MVP milestone moved to `v0.6.0` to satisfy SRS §9; RAD split so its metadata and form renderer land in Phase 4; priority separated from MVP scope in SRS v0.5; ClamAV chosen for attachment scanning; six proposed NFR targets baselined
 - Documentation consistency audit (2026-08-05): unified naming (Kelir), permission format `module:resource:action`, dotted event names, `mdm_*` tables, aligned health endpoints
@@ -328,7 +367,7 @@ Not done:
 - **No staging environment**, and none scheduled — retired by decision **D-9**; releases are verified against the compose stack built from release images (#12 closed as not planned)
 - **No master-data UI.** The party endpoints exist; the list and detail screens over them are Sprint 6 with FR-MDM-008
 - **No role-filtered endpoints.** A party can be given a SUPPLIER role with a supplier profile, but `/master-data/suppliers`, `/customers` and `/employees` — the views that list parties by role — are Sprint 6, with the list UI that consumes them
-- **Most module trees under `src/modules/` are still stubs**, filled in phase by phase. `auth`, `identity`, `organization`, `audit` and `master_data` are real; the rest are not
+- ~~**Most module trees under `src/modules/` are still stubs**, filled in phase by phase. `auth`, `identity`, `organization`, `audit` and `master_data` are real; the rest are not~~ Every module under `src/modules/` is built except `plugin`, `roles` and `search`, which are one-line scaffolds: plugins are unscheduled since **D-94**, roles live in `identity`, and search is each list's `search` parameter (corrected 2026-12-22)
 
 ## Next Implementation Steps
 

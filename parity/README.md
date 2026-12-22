@@ -47,7 +47,7 @@ Three things about how it compares:
 - **A refused case has `secure: null` and a `refusedPaths` list.** That is decision **D-24** across both sides: a division by zero renders blank in the browser and refuses the submission on the server, naming the field. Each side is held to its own half.
 - **Every definition carries a submit button, and that is not decoration.** `JfssForm` gates the action on the definition's own rules, so a case that cannot be submitted in a browser cannot claim parity with what the server stores either.
 
-**The frontend half lives in `features/rad/` rather than beside `jsonlogic.parity.spec.ts`**, which deliberately contains no Vue: that file is about the engine, and the client's answer to a whole form is a *rendered form's* answer.
+**The frontend half is `formParity.spec.ts`, in `@kelir/builders`' `src/form-builder/`, rather than beside `jsonlogic.parity.spec.ts` in `src/engine/`**, which deliberately contains no Vue: that file is about the engine, and the client's answer to a whole form is a *rendered form's* answer. *(Corrected 2026-12-22: this line said `features/rad/`.)*
 
 ## How it runs
 
@@ -88,7 +88,7 @@ which is not a gate. Editing it is editing what the product promises.
 ## The configuration both sides build
 
 Listed here because it is the one thing that is written twice — once in
-`modules/rad/evaluator.rs` and once in `@kelir/builders`' `engine/jsonlogic.ts` — so a change to one
+`kelir-backend/kelir-schema/src/rad/evaluator.rs` and once in `@kelir/builders`' `engine/jsonlogic.ts` — so a change to one
 is visibly a change to both. It expresses the registry's mandated
 normalizations as engine configuration rather than as a wrapper each
 environment hand-writes, which is how two environments end up subtly different.
