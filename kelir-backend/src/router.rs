@@ -477,13 +477,6 @@ impl utoipa::Modify for BearerCredentials {
 /// `/api/v1` (naming convention §5). Phase 2 mounts the module routers onto
 /// `api_v1_router`.
 pub fn create_router(state: AppState) -> Router {
-    // Bound here so the nest below stays on one line:
-    // `tests/caddy_proxies_every_root_route.rs` reads it from this source.
-    let api = without_caching(
-        api_v1_router(state.clone()),
-        crate::middleware::deprecation::DEPRECATED,
-    );
-
     Router::new()
         .route("/health", get(health::healthcheck))
         .route("/health/live", get(health::liveness))
@@ -507,7 +500,7 @@ pub fn create_router(state: AppState) -> Router {
         // - `/api/docs/openapi.json`: the public contract.
         // A route moved into the nest gains the header. The layer is not on
         // the root router, where it would reach all four.
-        .nest("/api/v1", api)
+        .nest("/api/v1", without_caching(api_v1_router(state.clone())))
         // **The one path the nest cannot answer: its own prefix with a
         // trailing slash.** axum maps a nested `"/"` to `/api/v1` and the
         // nest's fallback to `/api/v1` and `/api/v1/{*rest}`, and `{*rest}`
@@ -548,10 +541,17 @@ pub fn create_router(state: AppState) -> Router {
 /// layer would also cover it, at the price of a path list that can drift from
 /// the nest it describes; this keeps the rule the router's shape.
 ///
-/// `deprecated` is the table the answers are marked from: the router passes
-/// [`DEPRECATED`](crate::middleware::deprecation::DEPRECATED), and a test its
-/// own, so the mounting is tested while the real table is empty.
-fn without_caching(
+/// **The call in `create_router` keeps its one argument and its one line**:
+/// `tests/caddy_proxies_every_root_route.rs` and
+/// `tests/served_routes_are_documented.rs` both read it from this source.
+fn without_caching(api: Router<AppState>) -> Router<AppState> {
+    without_caching_marking(api, crate::middleware::deprecation::DEPRECATED)
+}
+
+/// [`without_caching`] over a table of deprecated operations. The router's is
+/// [`DEPRECATED`](crate::middleware::deprecation::DEPRECATED), and a test
+/// passes its own, so the mounting is tested while the real table is empty.
+fn without_caching_marking(
     api: Router<AppState>,
     deprecated: &'static [crate::middleware::deprecation::Deprecated],
 ) -> Router<AppState> {
@@ -1269,7 +1269,7 @@ mod tests {
     }
 
     /// **The real nest marks a deprecated operation's answers** (#1205), by
-    /// the same `without_caching` the router mounts, over the real `/api/v1`
+    /// the `without_caching_marking` that the router's `without_caching` is, over the real `/api/v1`
     /// routes and a planted table: the real one is empty. Removing the layer
     /// there, or moving it inside the dry-run refusal, reddens this.
     ///
@@ -1299,7 +1299,7 @@ mod tests {
         let app = Router::new()
             .nest(
                 "/api/v1",
-                without_caching(api_v1_router(state.clone()), PLANTED),
+                without_caching_marking(api_v1_router(state.clone()), PLANTED),
             )
             .with_state(state);
 
@@ -1385,7 +1385,6 @@ mod tests {
                 })
                 .post(|| async { "plain" }),
             ),
-            &[],
         )
         .with_state(test_state());
 
