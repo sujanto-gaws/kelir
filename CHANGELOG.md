@@ -688,6 +688,18 @@ a major version (release process §1).
   `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
   advisories under *Known limitations* ignored.
 
+- **`parse5` and `semver` move past two advisories published after the
+  freeze** ([#836](https://github.com/sujanto-gaws/kelir/issues/836); found by
+  the `v1.1.0` run's audit on 2026-12-22). `parse5` 8.0.1 to 8.1.1 closes
+  GHSA-wp8c-jm64-5g84, a denial of service rated high, and `semver` 7.8.5 to
+  7.8.6 closes GHSA-rfgr-cjwv-66j6, a regular-expression denial of service.
+  Both are development dependencies: `parse5` is reached through `jsdom`, the
+  unit tests' browser, and `semver` through `eslint-plugin-vue`. **Neither
+  reaches the built bundle**, and `npm audit --omit=dev` found nothing before
+  or after. A lock-only change, with `entities` moving to 9.0.0 under
+  `parse5`; no declared range changes. `npm audit` is back to the four under
+  *Known limitations*.
+
 - **`serde`, `serde_core` and `serde_derive` move off their yanked 1.0.229**
   ([#1200](https://github.com/sujanto-gaws/kelir/issues/1200), verification
   record 30). They are on every shipped path, and `cargo audit` warned that
