@@ -1,6 +1,6 @@
 # Kelir Documentation
 
-**Status:** Living · **Last updated:** 2026-12-19
+**Status:** Living · **Last updated:** 2026-12-22
 
 Kelir is a metadata-driven, document-centric, workflow-enabled full-stack framework for building enterprise business applications rapidly — Rust (Axum + SQLx + PostgreSQL) on the backend, Vue 3 (Vite + Pinia + shadcn-vue + Tailwind CSS v4) on the frontend. This folder is the complete documentation set; this file is its map.
 
@@ -127,6 +127,9 @@ Architecture decision records — one file per architecturally significant choic
 |---|---|
 | [01. System Design Document.md](design/01.%20System%20Design%20Document.md) | The SDD: architecture overview, stacks, module map, table groups, workflow/RAD/integration/plugin/security design, roadmap |
 | [02. Database Schema.md](design/02.%20Database%20Schema.md) | Column-level DDL for every table, with conventions, indexes, and enum vocabularies. **Its own §4 mapping table is the authoritative migration list, and its own table count is the authoritative total** — both are deliberately not restated here, because the pair written on this line went stale twice (Sprint 4 to 2026-08-27, and again by Sprint 10) and a number that is only ever adjusted by whoever remembers is a number nobody can check |
+| [03. Technical Overview.md](design/03.%20Technical%20Overview.md) | One consolidated map of the whole system for an engineer new to Kelir: stack, topology, module map, data model, request and document lifecycles, security, deployment, testing, release. **A map, not an authority** — it cites the documents that govern each topic, and its §17 lists where they and the code disagree |
+| [04. Developer Guide.md](design/04.%20Developer%20Guide.md) | Code-level guide written from the source: repository layout, backend start-up and shared infrastructure file by file, module anatomy and a module-by-module walkthrough, one request traced end to end, the frontend and `@kelir/builders`, recipes, and the test layout. Descriptive — the Coding Standard keeps the rules |
+| [05. API Reference.md](design/05.%20API%20Reference.md) | Endpoint-by-endpoint reference derived from `router.rs` and the handlers: conventions, every permission string, and every served route with its parameters, body fields, response shape and refusals; error-code and path indexes. Derived — the code and the SDD keep authority, and the [API Stability Policy](standards/07.%20API%20Stability%20Policy.md) governs change |
 
 ### schema/
 
@@ -151,7 +154,7 @@ The JSON standards family. Each specification carries its own version, RFC 2119 
 |---|---|
 | [01. Installation and Deployment.md](operations/01.%20Installation%20and%20Deployment.md) | Running Kelir: the development stack, deploying to an IP for testing, provisioning and deploying staging on Ubuntu 24.04, the full configuration reference, backup and restore, troubleshooting |
 | [02. Quick Start.md](operations/02.%20Quick%20Start.md) | **One path, start to finish**: clone, bring the development stack up with a first administrator, and raise, submit and approve a document. Document 01 is the reference and wins where the two could disagree; this is the route through it that answers *does this work* |
-| [03. User Manual.md](operations/03.%20User%20Manual.md) | Using a running Kelir: documents, tasks, attachments, comments, notifications, master data, and the configuration and administration screens. **It describes the screens that exist** — a capability that is real over the API and has no screen says so in place, and §12 collects them |
+| [03. User Manual.md](operations/03.%20User%20Manual.md) | Using a running Kelir: signing in and the session limits, the permission behind each page, documents (with a first-document walkthrough), tasks, attachments, comments, notifications, master data, and the configuration and administration screens. Each everyday screen has step-by-step procedures, its controls and when they are absent, its statuses, every message it shows with the cause and the remedy, and an *if something looks wrong* list. **It describes the screens that exist** — a capability that is real over the API and has no screen says so in place, and §12 collects them |
 
 ### standards/
 
