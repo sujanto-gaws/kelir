@@ -132,9 +132,12 @@ a major version (release process §1).
   The code is upper-cased in ASCII only, as the API does it, so a letter
   outside ASCII is listed whatever the database's locale makes of it. A
   category is trimmed first and an empty one is not listed, as the API takes
-  both. One difference remains: a category that is only invisible characters,
-  or padded with whitespace other than spaces, tabs and line ends, is listed
-  though the API would accept it.
+  both. Two differences remain, and each lists a value the API would accept:
+  a category that is only invisible characters, or padded with whitespace
+  other than spaces, tabs and line ends; and a stored `type_code` with
+  whitespace at an edge, which a create trims before it checks
+  ([#1228](https://github.com/sujanto-gaws/kelir/issues/1228), verification
+  record 31).
 
 ### Added
 
@@ -277,16 +280,24 @@ a major version (release process §1).
   `false` is the write as before; any other value is 422 `INVALID_TYPE` at
   `dryRun`. The flag and the `DryRunReport` answer are in the OpenAPI
   document on all six operations.
-  - **A flag that would be ignored is refused, so a caller who asked only to
-    check never writes**
+  - **A flag that would be ignored is refused, where the key reads as
+    `dryRun`**
     ([#1196](https://github.com/sujanto-gaws/kelir/issues/1196)).
-    Every `POST`, `PUT`, `PATCH` and `DELETE` under `/api/v1` answers 422
-    `NOT_ALLOWED`, naming the key as sent, when the query carries `dryRun` on
-    a route that does not take it (a publish, a delete, any other module's
-    write) or a key that reads as it (`dryrun`, `DryRun`, `dry_run`,
-    `dry-run`). Nothing is done. The refusal comes before authentication and
-    routing. A client that sent such a key by habit on other writes must
-    drop it.
+    A `POST`, `PUT`, `PATCH` or `DELETE` under `/api/v1` answers 422
+    `NOT_ALLOWED`, naming the key as decoded, when the query carries `dryRun`
+    on a route that does not take it (a publish, a delete, any other module's
+    write) or a key that reads as it: `dryRun` in any case, with or without
+    `_` and `-` (`dryrun`, `DryRun`, `dry_run`, `dry-run`). Nothing is done.
+    The refusal comes before authentication and routing. A client that sent
+    such a key by habit on other writes must drop it. **It is not a promise
+    that a caller who meant only to check never writes**
+    ([#1223](https://github.com/sujanto-gaws/kelir/issues/1223),
+    [#1224](https://github.com/sujanto-gaws/kelir/issues/1224), verification
+    record 31): any other key (`dry.run`, `dry run`, `validateOnly`,
+    `isDryRun`), a key written after a `;`, and a header such as `X-Dry-Run`
+    are not read as the flag, and the write is real. `POST /api/v1/`
+    itself, with nothing after the slash, answers its empty 404 whatever its
+    query.
 
 - **A published form revision can be deprecated**
   ([#1139](https://github.com/sujanto-gaws/kelir/issues/1139), K3,
@@ -694,7 +705,9 @@ a major version (release process §1).
   GHSA-wp8c-jm64-5g84, a denial of service rated high, and `semver` 7.8.5 to
   7.8.6 closes GHSA-rfgr-cjwv-66j6, a regular-expression denial of service.
   Both are development dependencies: `parse5` is reached through `jsdom`, the
-  unit tests' browser, and `semver` through `eslint-plugin-vue`. **Neither
+  unit tests' browser, and `semver` through four development packages,
+  `eslint-plugin-vue`, `vue-eslint-parser`,
+  `@typescript-eslint/typescript-estree` and `editorconfig`. **Neither
   reaches the built bundle**, and `npm audit --omit=dev` found nothing before
   or after. A lock-only change, with `entities` moving to 9.0.0 under
   `parse5`; no declared range changes. `npm audit` is back to the four under
@@ -814,10 +827,11 @@ a major version (release process §1).
   two refusals), and Release Process §1 names the same three; §1.4 names the
   answers that come before an empty 404 or 405; §2.3 says a paged list adds
   `meta`, and three lists answer an array alone; Naming Convention §5 no
-  longer says "without exception"; and the two follow-ups the policy names
-  have issues, [#1205](https://github.com/sujanto-gaws/kelir/issues/1205) and
+  longer says "without exception"; and two of the three follow-ups the policy
+  names have issues, [#1205](https://github.com/sujanto-gaws/kelir/issues/1205) and
   [#1206](https://github.com/sujanto-gaws/kelir/issues/1206), both open at this
-  release. Text only.
+  release. The third, §6's mechanical check of the OpenAPI document, has no
+  issue. Text only.
 
 - **Rule 10 refuses a block-quoted follow-ups label with no list marker**
   ([#1064](https://github.com/sujanto-gaws/kelir/issues/1064)). Test tooling
@@ -1146,6 +1160,9 @@ a major version (release process §1).
     [#1080](https://github.com/sujanto-gaws/kelir/issues/1080) are open as
     `[1.0.0]` describes them.
   - Two backends are not a supported shipped configuration.
+  - A dragged card shows no sortable ghost in Firefox under Playwright, and
+    whether the harness or the product is the cause is not known
+    ([#1032](https://github.com/sujanto-gaws/kelir/issues/1032)).
 
   The claim race of [#909](https://github.com/sujanto-gaws/kelir/issues/909) is no
   longer waiting for a lock: decision **D-165** A builds none, and the
