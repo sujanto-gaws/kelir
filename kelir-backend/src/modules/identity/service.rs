@@ -90,6 +90,13 @@ pub async fn create_user(
     request: CreateUserRequest,
 ) -> Result<User, AppError> {
     caller.require("identity:user:create")?;
+    // A person's roles are given by a person (#1222). An API token scoped
+    // `identity:user:create` could otherwise create a person holding
+    // `ROLE-ADMIN`, with a password it chose, and sign in as them. A token
+    // still creates a person who holds no role.
+    if !request.role_ids.is_empty() {
+        caller.require_person()?;
+    }
     validate_create_user(&request)?;
 
     let tenant_id = caller.tenant_id();
@@ -174,6 +181,14 @@ pub async fn update_user(
     request: UpdateUserRequest,
 ) -> Result<User, AppError> {
     caller.require("identity:user:update")?;
+    // Likewise on an edit (#1222): a token scoped `identity:user:update`
+    // could otherwise make an accomplice an administrator, or strip every
+    // administrator's roles. **A present `roleIds` is refused whatever it
+    // holds**, the empty list and the roles the person already has included:
+    // a body that leaves the member out changes no role.
+    if request.role_ids.is_some() {
+        caller.require_person()?;
+    }
     // A present `email` or `displayName` is held to the create rules (#610);
     // a repeated role id is refused as on create (#469). All before anything
     // is read or written.

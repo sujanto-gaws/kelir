@@ -30,6 +30,7 @@
 //! | the secret stored as the token's name | `a_refusal_is_audited_under_the_account_and_no_row_or_later_answer_holds_the_secret`, `a_token_is_refused_without_an_expiry_in_range_or_with_a_scope_either_side_lacks` |
 //! | `require_person` admits everybody | `a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_password`, `a_service_account_holding_a_role_is_neither_told_of_its_tasks_nor_offered_them`, `a_token_that_may_update_users_cannot_set_a_persons_password` |
 //! | `set_password` without `require_person` | `a_token_that_may_update_users_cannot_set_a_persons_password` |
+//! | `create_user` or `update_user` without its `require_person`; or one that refuses a token every create or edit | `a_token_that_may_create_or_update_users_cannot_give_a_person_a_role` |
 //! | the withheld list without the family | `a_provisioned_tenants_administrator_is_created_without_the_family` |
 //! | `PERSON` dropped from `find_credentials_by_username`; or `set_password_hash` | `a_service_account_cannot_sign_in_refresh_or_reset_even_with_a_known_password` |
 //! | `PERSON` dropped from the email search of `list_users`; or `count_users` | `an_account_is_created_read_changed_and_deleted_and_each_is_audited_with_its_values` |
@@ -880,6 +881,74 @@ async fn a_token_that_may_update_users_cannot_set_a_persons_password() {
     let body = json!({ "password": "a-password-from-a-person" });
     must(&app, &admin, POST, &uri, body, 204).await;
     assert_eq!(one::<i64>(&app, changed, target).await, 1);
+}
+
+/// [#1222](https://github.com/sujanto-gaws/kelir/issues/1222): neither user
+/// permission lets a token give a person a role. A create that names a role
+/// and an edit that carries `roleIds`, the empty list and the person's own
+/// roles included, answer 403, and nothing is stored or audited. What a token
+/// may still do, it does: create a person who holds no role, and edit one
+/// without the member. A person holding the same permissions is not refused.
+#[tokio::test]
+async fn a_token_that_may_create_or_update_users_cannot_give_a_person_a_role() {
+    let (app, admin, _, _) = ready("ci.roles").await;
+    let codes = ["identity:user:create", "identity:user:update"];
+    let manager = role(&app, "ROLE-USER-MANAGER", &codes).await;
+    let harmless = role(&app, "ROLE-HARMLESS", &[]).await;
+    let ci = account(&app, &admin, "ci.manager", &[manager]).await;
+    let (_, secret) = token(&app, &admin, ci, &codes).await;
+    let target = person(&app, SYSTEM_TENANT_ID, "role.target", &[harmless]).await;
+
+    let roles_of = "SELECT count(*) FROM user_roles WHERE user_id = $1";
+    let audited = "SELECT count(*) FROM audit_events WHERE object_id = $1";
+    let named = "SELECT count(*) FROM users WHERE tenant_id = $1 AND username = 'made.by.token'";
+    let new = |roles: Value| {
+        json!({ "username": "made.by.token", "email": "made@example.test",
+                "password": "a-password-from-a-token", "displayName": "Made",
+                "roleIds": roles })
+    };
+
+    // A create that names a role: refused, and no person is made.
+    for roles in [json!([manager]), json!([harmless]), json!([Uuid::now_v7()])] {
+        must(&app, &secret, POST, USERS, new(roles), 403).await;
+    }
+    assert_eq!(one::<i64>(&app, named, SYSTEM_TENANT_ID).await, 0);
+
+    // An edit that carries the member: refused whatever it lists.
+    let uri = format!("{USERS}/{target}");
+    let before = one::<i64>(&app, audited, target).await;
+    for roles in [json!([manager]), json!([]), json!([harmless])] {
+        let body = json!({ "displayName": "Raised", "roleIds": roles });
+        must(&app, &secret, PUT, &uri, body, 403).await;
+    }
+    assert_eq!(one::<i64>(&app, roles_of, target).await, 1);
+    assert_eq!(one::<i64>(&app, audited, target).await, before);
+    let read = must(&app, &admin, GET, &uri, Value::Null, 200).await;
+    assert_ne!(read["displayName"], "Raised");
+
+    // The token is live and its scope is read: what it may do, it does.
+    must(
+        &app,
+        &secret,
+        PUT,
+        &uri,
+        json!({ "displayName": "Renamed" }),
+        200,
+    )
+    .await;
+    assert_eq!(one::<i64>(&app, roles_of, target).await, 1);
+    let made = id_of(&must(&app, &secret, POST, USERS, new(json!([])), CREATED).await);
+    assert_eq!(one::<i64>(&app, roles_of, made).await, 0);
+
+    // A person with the permissions is not refused, on either write.
+    let body = json!({ "roleIds": [harmless, manager] });
+    must(&app, &admin, PUT, &uri, body, 200).await;
+    assert_eq!(one::<i64>(&app, roles_of, target).await, 2);
+    let mut body = new(json!([harmless]));
+    body["username"] = json!("made.by.person");
+    body["email"] = json!("person@example.test");
+    let made = id_of(&must(&app, &admin, POST, USERS, body, CREATED).await);
+    assert_eq!(one::<i64>(&app, roles_of, made).await, 1);
 }
 
 async fn submitted(
