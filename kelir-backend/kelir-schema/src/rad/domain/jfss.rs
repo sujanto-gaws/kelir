@@ -62,6 +62,22 @@ use crate::error::ValidationDetail;
 /// asserts the two are byte-identical, so the duplicate cannot drift quietly.
 const META_SCHEMA: &str = include_str!("../jfss-meta-v2.0.1.json");
 
+/// The JFSS versions this crate carries, oldest first (ADR-0057, #1206). A
+/// definition is judged by the entry of the version it declares, or by the
+/// last one: [`crate::versions`]. A tightening adds an entry here and a
+/// meta-schema file beside this one, and never edits an entry in place.
+pub const CARRIED: &[crate::versions::Carried] = &[crate::versions::Carried {
+    version: "2.0.1",
+    meta_schema: META_SCHEMA,
+}];
+
+/// The carried JFSS version that judges `definition`.
+pub fn judged_as(definition: &Value) -> &'static str {
+    crate::versions::judging(CARRIED, definition["version"].as_str())
+        .1
+        .version
+}
+
 /// Operators approved for `calculate` (Calculation Rule Registry §2.1, §2.2).
 ///
 /// §2.2's `sum` is here because Kelir registers it as a custom operator in both
@@ -123,17 +139,27 @@ pub(crate) const CONDITIONAL_OPERATORS: &[&str] = &[
     "missing_some",
 ];
 
-/// The compiled meta-schema. Compiled once — it is ~12 KB of JSON Schema, and
-/// compiling it per request would put that on the save path of every form.
-fn validator() -> &'static jsonschema::Validator {
-    static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
+/// The compiled meta-schema that judges `definition`: its declared version's,
+/// or the newest (ADR-0057). Each is compiled once — one is ~12 KB of JSON
+/// Schema, and compiling it per request would put that on the save path of
+/// every form.
+fn validator(definition: &Value) -> &'static jsonschema::Validator {
+    static VALIDATORS: OnceLock<Vec<jsonschema::Validator>> = OnceLock::new();
 
-    VALIDATOR.get_or_init(|| {
-        let schema: Value =
-            serde_json::from_str(META_SCHEMA).expect("the vendored JFSS meta-schema is valid JSON");
+    let compiled = VALIDATORS.get_or_init(|| {
+        CARRIED
+            .iter()
+            .map(|entry| {
+                let schema: Value = serde_json::from_str(entry.meta_schema)
+                    .expect("the vendored JFSS meta-schema is valid JSON");
 
-        jsonschema::validator_for(&schema).expect("the vendored JFSS meta-schema compiles")
-    })
+                jsonschema::validator_for(&schema).expect("the vendored JFSS meta-schema compiles")
+            })
+            .collect()
+    });
+    let (at, _) = crate::versions::judging(CARRIED, definition["version"].as_str());
+
+    &compiled[at]
 }
 
 /// Validates a form definition, returning every problem rather than the first.
@@ -154,7 +180,7 @@ pub fn validate_definition(definition: &Value) -> Vec<ValidationDetail> {
 
 /// Meta-schema violations, as validation details naming the JSON path.
 fn shape_errors(definition: &Value) -> Vec<ValidationDetail> {
-    validator()
+    validator(definition)
         .iter_errors(definition)
         .map(|error| {
             // `instance_path` is a JSON Pointer (`/components/0/key`); the

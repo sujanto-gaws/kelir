@@ -20,6 +20,18 @@ a major version (release process §1).
   learned that its token had expired from the 401. A new member of a response
   object is a change a client tolerates (API Stability Policy §2.1).
 
+- **A form or workflow definition is judged by the specification version it
+  declares** ([#1206](https://github.com/sujanto-gaws/kelir/issues/1206),
+  ADR-0057, API Stability Policy §4.2). `kelir-schema` carries a table of
+  versions for JFSS and for JWSS, and a definition declaring a carried version
+  is judged by that version's meta-schema. One declaring another version of
+  the accepted major is judged by the newest carried, as before. **Each table
+  holds one version today, `2.0.1` and `1.0.0`, so no definition is judged
+  differently.** What it changes is the next tightening: it takes a new minor
+  version of its specification, applies at once to a definition that declares
+  it, and reaches the others when the older version is removed after the
+  policy's window.
+
 ## [1.1.0] — 2026-12-24
 
 `v1.1.0` is the first minor release after 1.0, cut at a named milestone and
