@@ -113,7 +113,8 @@ under *Upgrade notes*: read them before deploying.
   address and reset its password. An account set `INACTIVE` first is kept out
   of most of that. **Two things `1.0.0` did then outlast the upgrade back**
   ([#1195](https://github.com/sujanto-gaws/kelir/issues/1195);
-  read in the code, not run). An access token `1.0.0` issued to a service
+  the first was run at the release rehearsal, the second read in the code).
+  An access token `1.0.0` issued to a service
   account that signed in there works for up to 15 minutes after upgrading
   again, with the permissions of the account's roles and no token's scope. And
   a task `1.0.0` assigned to a service account by name can be decided with
