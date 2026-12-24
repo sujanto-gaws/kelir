@@ -153,7 +153,7 @@ The JSON standards family. Each specification carries its own version, RFC 2119 
 
 | Document | Content |
 |---|---|
-| [01. Installation and Deployment.md](operations/01.%20Installation%20and%20Deployment.md) | Running Kelir: the development stack, deploying to an IP for testing, provisioning and deploying staging on Ubuntu 24.04, the full configuration reference, backup and restore, troubleshooting |
+| [01. Installation and Deployment.md](operations/01.%20Installation%20and%20Deployment.md) | Running Kelir: prerequisites and hardware (measured figures and an estimated sizing), the development stack, deploying to an IP for testing, provisioning and deploying staging on Ubuntu 24.04, the full configuration reference, backup and restore, troubleshooting |
 | [02. Quick Start.md](operations/02.%20Quick%20Start.md) | **One path, start to finish**: clone, bring the development stack up with a first administrator, and raise, submit and approve a document. Document 01 is the reference and wins where the two could disagree; this is the route through it that answers *does this work* |
 | [03. User Manual.md](operations/03.%20User%20Manual.md) | Using a running Kelir: signing in and the session limits, the permission behind each page, documents (with a first-document walkthrough), tasks, attachments, comments, notifications, master data, and the configuration and administration screens. Each everyday screen has step-by-step procedures, its controls and when they are absent, its statuses, every message it shows with the cause and the remedy, and an *if something looks wrong* list. **It describes the screens that exist** — a capability that is real over the API and has no screen says so in place, and §12 collects them |
 
