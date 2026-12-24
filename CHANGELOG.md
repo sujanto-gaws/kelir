@@ -10,6 +10,16 @@ a major version (release process §1).
 
 ## [Unreleased]
 
+### Added
+
+- **`GET /api/v1/auth/me` tells an API token when it expires**
+  ([#1182](https://github.com/sujanto-gaws/kelir/issues/1182)). The response
+  gains `tokenExpiresAt`: the expiry the token's own record gives, when the
+  caller is an API token, and `null` for a signed-in person. A token cannot
+  read its record without `identity:service-account:read`, so a pipeline
+  learned that its token had expired from the 401. A new member of a response
+  object is a change a client tolerates (API Stability Policy §2.1).
+
 ## [1.1.0] — 2026-12-24
 
 `v1.1.0` is the first minor release after 1.0, cut at a named milestone and

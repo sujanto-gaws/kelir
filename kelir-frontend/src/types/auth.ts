@@ -26,6 +26,12 @@ export interface CurrentUser {
   roles: string[]
   /** Permission codes in `module:resource:action` form. */
   permissions: string[]
+  /**
+   * When the API token that made the request expires. The API always sends
+   * it, and `null` for a signed-in person, which is every caller of this
+   * client, so nothing here reads it.
+   */
+  tokenExpiresAt?: string | null
 }
 
 /** Credentials posted to `/auth/login`. */

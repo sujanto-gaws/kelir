@@ -4,6 +4,7 @@
 //!
 //! [#1143]: https://github.com/sujanto-gaws/kelir/issues/1143
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::delegation_repository::user_is_available;
@@ -47,7 +48,7 @@ pub async fn authenticate(
     state: &AppState,
     secret: &str,
     ip_address: &str,
-) -> Result<AccessClaims, AppError> {
+) -> Result<(AccessClaims, DateTime<Utc>), AppError> {
     let Some(token) = repo::find_presented_token(&state.pool, &hash_refresh_token(secret)).await?
     else {
         tracing::warn!(
@@ -85,7 +86,7 @@ pub async fn authenticate(
         return Err(AppError::Unauthorized);
     }
 
-    Ok(AccessClaims {
+    let claims = AccessClaims {
         sub: token.user_id,
         tenant_id: token.tenant_id,
         username: token.username,
@@ -93,7 +94,11 @@ pub async fn authenticate(
         permissions: token.permissions,
         exp: token.expires_at.timestamp(),
         iat: token.created_at.timestamp(),
-    })
+    };
+
+    // The stored time goes beside the claims: `exp` is whole seconds, and
+    // `/auth/me` answers what the token's own record does.
+    Ok((claims, token.expires_at))
 }
 
 pub async fn list_service_accounts(
