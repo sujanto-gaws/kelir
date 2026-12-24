@@ -44,6 +44,17 @@ a major version (release process §1).
   field or parameter gets no header. A client must ignore response headers
   it does not know (policy §2.1).
 
+- **A test holds `/api/v1` to the last release's OpenAPI document**
+  (`kelir-backend/tests/api_is_stable.rs`, API Stability Policy §6). It fails
+  when the document loses an operation, a parameter, a field, an enum value
+  or a response status, changes a type or a format, makes a request field or
+  parameter required, tightens what a request accepts, or lets a response
+  field be `null` or absent. An allowed break is listed, with its reason, in
+  `kelir-backend/tests/api_baseline/accepted-breaks.txt`. It reads the
+  document only: a rule in a handler, an `error.code` and a permission are
+  still held by review. The release commit replaces the baseline (Release
+  Process §4 step 4). Nothing the API does changes.
+
 ## [1.1.0] — 2026-12-24
 
 `v1.1.0` is the first minor release after 1.0, cut at a named milestone and

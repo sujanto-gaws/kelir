@@ -1,0 +1,10 @@
+# Breaking changes to /api/v1 that the API stability policy allows now
+# (docs/standards/07. API Stability Policy.md).
+#
+# One finding to a line, word for word as tests/api_is_stable.rs prints it,
+# under a comment that says why the policy allows it, and names the issue:
+# it closes a vulnerability (§5); it tightens a definition shape whose window
+# has ended (§4.2); it removes /api/v1 itself after its window, in a major
+# release (§4.1); or the document changed and the wire did not.
+# A blank line ends a comment's reach. An entry that no longer matches a
+# finding fails the test, so this list is empty after each release.
