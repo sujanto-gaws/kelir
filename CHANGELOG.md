@@ -10,6 +10,29 @@ a major version (release process §1).
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-24
+
+`v1.1.0` is the first minor release after 1.0, cut at a named milestone and
+not at a phase end (decision **D-162** B): the seven prerequisites of Kelir
+Studio, K1 to K7 (decision **D-123**). A pipeline can call the API without a
+password, through service accounts and API tokens (FR-AUTH-009); a form or
+workflow definition write can be checked without storing it (FR-API-009); a
+published form revision can be deprecated (FR-RAD-014); the tenant-free
+validators are a crate of their own, `kelir-schema`; the builders and the
+form renderer are a package of their own, `@kelir/builders`; and PMS 1.1.0
+lets a plugin package be configuration-only. **`/api/v1` has a stability
+policy, and its promise starts at this tag** (FR-API-010,
+[API Stability Policy](docs/standards/07.%20API%20Stability%20Policy.md)
+§1.2). Nothing is deprecated in this release. The fixes made since `v1.0.0`
+ship here; no `v1.0.1` was cut.
+
+**Two refusals are new for a client of `v1.0.0`**, and each has a query under
+*Upgrade notes* that lists the stored rows it would meet: a workflow hook's
+priority outside 0 to 32767, and a document type's code or category outside
+its pattern. They ship without `/api/v2` because the stability promise
+starts here (policy §1.2). **The upgrade from `v1.0.0` has required steps**,
+under *Upgrade notes*: read them before deploying.
+
 ### Upgrade notes
 
 - **A workflow whose guard or action has a priority that is not a whole
@@ -383,8 +406,8 @@ a major version (release process §1).
   API credential for a non-interactive client, limited to a subset of permissions (K2, [#1143](https://github.com/sujanto-gaws/kelir/issues/1143)); FR-RAD-014, deprecating
   a published form definition revision (K3, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139)); FR-API-009, asking whether a form or workflow definition write
   would be accepted without storing it (K5, [#1140](https://github.com/sujanto-gaws/kelir/issues/1140)); and FR-API-010, a published stability policy for `/api/v1` (K6, [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
-  NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. ~~Nothing is built yet.~~ FR-RAD-014 has since been built
-  (K3, under *Added*), ~~the other three are not~~ and so have FR-API-009 (K5) and FR-AUTH-009 (K2), under *Added*; ~~the other two are~~ ~~FR-API-010 is not~~ and so has FR-API-010 (K6), under *Added* (restated 2026-12-16, 2026-12-17 and 2026-12-20, [#1139](https://github.com/sujanto-gaws/kelir/issues/1139), [#1143](https://github.com/sujanto-gaws/kelir/issues/1143), [#1144](https://github.com/sujanto-gaws/kelir/issues/1144)).
+  NFR-SEC-002 is unchanged. SRS v0.11, 171 FRs; MVP scope is unchanged. Decision **D-164**. All four are built in this
+  release, under *Added*.
 
 - **The document-type API and DTDS agree on a type's code, category, name
   and priorities** ([#1153](https://github.com/sujanto-gaws/kelir/issues/1153),
@@ -704,6 +727,22 @@ a major version (release process §1).
   `object_store` brings `reqwest` 0.13 beside the integration client's 0.12;
   `hyper` and `rustls` stay one copy each. `cargo audit` is clean with the four
   advisories under *Known limitations* ignored.
+
+- **`axios` and `postcss-selector-parser` move past two advisories the
+  release run's audit found** ([#836](https://github.com/sujanto-gaws/kelir/issues/836);
+  2026-12-24, after the freeze, admitted by the product owner's ruling of
+  that day). `axios` 1.21.1 to 1.22.0 closes GHSA-26pv-57r2-4g6r, rated
+  moderate: with a base URL that is only a slash, a request path an attacker
+  controls could send the request, and its bearer token, to another host.
+  **`axios` is in the built bundle.** The shipped bundle's base URL is
+  `/api/v1`, not a lone slash, so the advisory is judged not reachable; that
+  was read from the configuration and not tested. `postcss-selector-parser` 7.1.6 to 7.1.8 closes
+  GHSA-67xj-gfww-g738, a slow selector parse, and is a development
+  dependency. A lock-only change: `proxy-from-env` and `cssesc`, which the
+  two no longer ask for, leave the lock, and no declared range changes.
+  `npm audit --omit=dev` reports nothing again, and `npm audit` the four
+  under *Known limitations*. The audit of 2026-12-22 had not reported
+  either.
 
 - **`parse5` and `semver` move past two advisories published after the
   freeze** ([#836](https://github.com/sujanto-gaws/kelir/issues/836); found by
@@ -7553,7 +7592,8 @@ outstanding. Treat `0.1.0` as cut, not proven.
 - No business endpoints. `/api/v1` is mounted and empty.
 - No production environment, image registry, or rehearsed database restore.
 
-[Unreleased]: https://github.com/sujanto-gaws/kelir/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/sujanto-gaws/kelir/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v1.1.0
 [1.0.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v1.0.0
 [0.9.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.9.0
 [0.8.0]: https://github.com/sujanto-gaws/kelir/releases/tag/v0.8.0
