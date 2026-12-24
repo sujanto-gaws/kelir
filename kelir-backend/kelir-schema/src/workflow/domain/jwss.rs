@@ -105,6 +105,25 @@ use crate::rad::domain::jfss::{check_operators, CONDITIONAL_OPERATORS};
 /// the two, so the duplicate cannot drift quietly.
 const META_SCHEMA: &str = include_str!("../jwss-meta-v1.0.0.json");
 
+/// The JWSS versions this crate carries, oldest first (ADR-0057, #1206), as
+/// [`jfss::CARRIED`][crate::rad::domain::jfss::CARRIED] is. **`1.0.0` is the
+/// rules as they stood at `v1.1.0`**: the revisions JWSS R-31 lists narrowed
+/// it in place before ADR-0057, here and in the checks below, and nothing
+/// carries the rules before them. **A check below that comes to differ
+/// between versions asks [`judged_as`]**; nothing else holds it to that. The LHCS
+/// entry inside a definition is judged with the JWSS version that holds it.
+pub const CARRIED: &[crate::versions::Carried] = &[crate::versions::Carried {
+    version: "1.0.0",
+    meta_schema: META_SCHEMA,
+}];
+
+/// The carried JWSS version that judges `definition`.
+pub fn judged_as(definition: &Value) -> &'static str {
+    crate::versions::judging(CARRIED, definition["version"].as_str())
+        .1
+        .version
+}
+
 /// The platform statuses a state may map onto (§6.6's `CHECK`, JWSS §3).
 ///
 /// Listed here as well as in the meta-schema because S9 needs to reason about
@@ -207,19 +226,29 @@ pub const OWNER_DEPARTMENT_SCOPE: &str = "OWNER_DEPARTMENT";
 pub const RESERVED_DEPARTMENT_SCOPES: &[&str] =
     &[REQUESTED_DEPARTMENT_SCOPE, OWNER_DEPARTMENT_SCOPE];
 
-/// The compiled meta-schema. Compiled once — compiling it per request would put
-/// ~6 KB of JSON Schema on the save path of every workflow.
-fn validator() -> &'static jsonschema::Validator {
-    static VALIDATOR: OnceLock<jsonschema::Validator> = OnceLock::new();
+/// The compiled meta-schema that judges `definition`: its declared version's,
+/// or the newest (ADR-0057). Each is compiled once — compiling one per request
+/// would put ~6 KB of JSON Schema on the save path of every workflow.
+fn validator(definition: &Value) -> &'static jsonschema::Validator {
+    static VALIDATORS: OnceLock<Vec<jsonschema::Validator>> = OnceLock::new();
 
-    VALIDATOR.get_or_init(|| {
-        let schema: Value =
-            serde_json::from_str(META_SCHEMA).expect("the vendored JWSS meta-schema is valid JSON");
+    let compiled = VALIDATORS.get_or_init(|| {
+        CARRIED
+            .iter()
+            .map(|entry| {
+                let schema: Value = serde_json::from_str(entry.meta_schema)
+                    .expect("the vendored JWSS meta-schema is valid JSON");
 
-        // Its `guards` and `actions` entries are LHCS's `hookRegistrationEntry`
-        // (#1167), so LHCS's meta-schema is registered alongside.
-        crate::hook::compile_with_lhcs(&schema)
-    })
+                // Its `guards` and `actions` entries are LHCS's
+                // `hookRegistrationEntry` (#1167), so LHCS's meta-schema is
+                // registered alongside.
+                crate::hook::compile_with_lhcs(&schema)
+            })
+            .collect()
+    });
+    let (at, _) = crate::versions::judging(CARRIED, definition["version"].as_str());
+
+    &compiled[at]
 }
 
 /// Validates a workflow definition, returning every problem rather than the
@@ -286,7 +315,7 @@ fn task_type_errors(definition: &Value) -> Vec<ValidationDetail> {
 
 /// Meta-schema violations, as validation details naming the JSON path.
 fn shape_errors(definition: &Value) -> Vec<ValidationDetail> {
-    validator()
+    validator(definition)
         .iter_errors(definition)
         .map(|error| {
             // `instance_path` is a JSON Pointer (`/states/0/code`); the

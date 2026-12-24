@@ -21,6 +21,7 @@ pub mod document_type;
 pub mod error;
 pub mod hook;
 pub mod rad;
+pub mod versions;
 pub mod workflow;
 
 /// Kelir's release version, which this crate carries rather than one of its
