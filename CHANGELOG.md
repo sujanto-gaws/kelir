@@ -259,7 +259,13 @@ a major version (release process §1).
     ([#1194](https://github.com/sujanto-gaws/kelir/issues/1194)). **That
     permission still reaches a person's account**: a token holding it can
     change a person's email address, and their reset link then goes there.
-    Grant it narrowly (User Manual §11.7).
+    **Either user permission is an administrator's** (verification record
+    31, [#1222](https://github.com/sujanto-gaws/kelir/issues/1222)): a token
+    scoped `identity:user:create` alone can create a person holding any
+    role, and one scoped `identity:user:update` alone can give any person
+    any role and set their status. No token is refused `roleIds` in this
+    release; that refusal is for a later one, by the product owner's ruling
+    of 2026-12-24. Grant both narrowly (User Manual §11.7).
   - A document a service account submits into a step assigned to the
     document's *owner* is refused, since it can be given no task.
   - There is no screen for it yet. See the User Manual §11.7, and the upgrade
@@ -1160,6 +1166,12 @@ a major version (release process §1).
     [#1080](https://github.com/sujanto-gaws/kelir/issues/1080) are open as
     `[1.0.0]` describes them.
   - Two backends are not a supported shipped configuration.
+  - **In multi-tenant mode nobody resets a password by mail**
+    ([#1222](https://github.com/sujanto-gaws/kelir/issues/1222), verification
+    record 31). `POST /auth/forgot-password` takes no tenant code, so with
+    `KELIR_MULTI_TENANT` set it resolves no tenant, answers 202 and sends
+    nothing. An administrator sets the password instead. This is as it was
+    in 1.0.0, and was not written down.
   - A dragged card shows no sortable ghost in Firefox under Playwright, and
     whether the harness or the product is the cause is not known
     ([#1032](https://github.com/sujanto-gaws/kelir/issues/1032)).
