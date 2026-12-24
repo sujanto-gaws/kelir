@@ -9,7 +9,7 @@ members = ["kelir-schema"]
 # release PR bumps it here. It must stay this file's first `^version = "`
 # line: CI reads that one.
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 
 # The dependencies both packages name, so the server and the crate ask for one
 # requirement each.
