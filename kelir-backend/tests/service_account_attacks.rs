@@ -302,17 +302,15 @@ async fn a_token_that_gives_its_own_role_the_family_cannot_use_it() {
         .await
         .expect("count");
     assert_eq!(held, 6);
-    // Nor do the user routes reach the account, to give it another role.
+    // Nor do the user routes reach the account, to give it another role. A
+    // token is refused `roleIds` there before anything is looked up (#1222),
+    // and an edit a token may make finds no user under the account's id.
     let roles = json!({ "roleIds": [fixtures::ADMIN_ROLE_ID] });
-    must(
-        &app,
-        &secret,
-        PUT,
-        &format!("{USERS}/{id}"),
-        roles.clone(),
-        404,
-    )
-    .await;
+    let user = format!("{USERS}/{id}");
+    must(&app, &secret, PUT, &user, roles.clone(), 403).await;
+    must(&app, &admin, PUT, &user, roles.clone(), 404).await;
+    let rename = json!({ "displayName": "Reached" });
+    must(&app, &secret, PUT, &user, rename, 404).await;
 
     let one = format!("{ACCOUNTS}/{id}");
     let another = json!({ "username": "ci.successor", "displayName": "S" });

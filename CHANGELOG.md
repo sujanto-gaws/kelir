@@ -10,6 +10,30 @@ a major version (release process §1).
 
 ## [Unreleased]
 
+### Security
+
+- **An API token can no longer give a person a role**
+  ([#1222](https://github.com/sujanto-gaws/kelir/issues/1222), verification
+  record 31, ADR-0054 §4). In `v1.1.0` a token scoped `identity:user:create`
+  alone could create a person holding any role, an administrator's included,
+  with a password it chose, and one scoped `identity:user:update` alone could
+  give any person any role. Two writes now answer a service account 403:
+  - `POST /api/v1/identity/users` when `roleIds` names a role. A token still
+    creates a person who holds none.
+  - `PUT /api/v1/identity/users/{id}` when the body carries `roleIds`,
+    whatever it lists, the empty list and the person's present roles
+    included. A token's edit leaves the member out, and no role changes.
+
+  **This is a breaking change for a client that is an API token**, shipped
+  without the deprecation window under API Stability Policy §5. **What such
+  a client must change**: stop sending `roleIds` on those two writes, and have
+  a signed-in person holding `identity:user:create` or `identity:user:update`
+  assign the roles. A signed-in person is not affected. **Still open to a
+  token holding `identity:user:update`**: a person's status, so it can
+  deactivate an administrator, and a person's email address, which in
+  single-tenant mode is where their reset link then goes. Keep that scope
+  narrow.
+
 ### Added
 
 - **`GET /api/v1/auth/me` tells an API token when it expires**
